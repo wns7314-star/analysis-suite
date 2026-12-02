@@ -11,6 +11,46 @@ from .panels import Session
 from . import theme
 from .preview import Preview
 from .core import IMAGE_TYPES, Project, discover, open_local, project_list, start_tool, user_dir, workspace, write_json
+from . import panels
+from . import case_results
+
+
+REPORT_FORMATS=[('Excel',['xlsx']),('PPT (회사 보고서 양식)',['pptx']),('Excel + PPT',['xlsx','pptx'])]
+
+
+def ask_report_options(parent,case_name,current=None):
+    """Ask which report files to make and the purpose line.  Returns (formats, purpose) or None."""
+    win=tk.Toplevel(parent)
+    win.title('통합 보고서 만들기')
+    win.transient(parent)
+    win.resizable(False,False)
+    body=ttk.Frame(win,padding=18)
+    body.pack(fill='both',expand=True)
+    ttk.Label(body,text=f'{case_name} · 저장된 결과를 한 파일로 묶습니다.',font=(theme.font_family(win),11,'bold')).pack(anchor='w')
+    ttk.Label(body,text='만들 형식',padding=(0,12,0,4)).pack(anchor='w')
+    labels=[label for label,_ in REPORT_FORMATS]
+    choice=tk.StringVar(win,value=next((label for label,f in REPORT_FORMATS if f==current),labels[0]))
+    for label in labels:
+        ttk.Radiobutton(body,text=label,value=label,variable=choice).pack(anchor='w',pady=1)
+    ttk.Label(body,text='보고 목적 (선택 · PPT 첫 장과 Excel 요약에 표시)',padding=(0,12,0,4)).pack(anchor='w')
+    purpose=tk.StringVar(win)
+    entry=ttk.Entry(body,textvariable=purpose,width=56)
+    entry.pack(anchor='w')
+    ttk.Label(body,text='비워 두면 ‘분석 건의 분석 결과를 단계별로 정리해 보고’로 작성합니다.',foreground=theme.MUTED).pack(anchor='w',pady=(4,0))
+    result={}
+    def ok():
+        result['value']=(dict(REPORT_FORMATS)[choice.get()],purpose.get().strip() or None)
+        win.destroy()
+    buttons=ttk.Frame(body)
+    buttons.pack(fill='x',pady=(16,0))
+    ttk.Button(buttons,text='취소',command=win.destroy).pack(side='right')
+    ttk.Button(buttons,text='만들기',style='Primary.TButton',command=ok).pack(side='right',padx=(0,6))
+    win.bind('<Return>',lambda _:ok())
+    win.bind('<Escape>',lambda _:win.destroy())
+    entry.focus_set()
+    win.grab_set()
+    parent.wait_window(win)
+    return result.get('value')
 
 
 class Hub:
@@ -32,7 +72,7 @@ class Hub:
         self.status=tk.StringVar(value='새 분석 건을 만들거나 기존 건을 선택하세요.')
         self.project_label=tk.StringVar()
         self.tool_info=tk.StringVar()
-        root.title('분석 결과 통합 시스템 · 1.6.0')
+        root.title('분석 결과 통합 시스템 · 1.7.0')
         width=min(1320,root.winfo_screenwidth()-24)
         height=min(850,root.winfo_screenheight()-80)
         root.geometry(f'{width}x{height}')
@@ -42,6 +82,8 @@ class Hub:
         self.reload_projects()
         self.poll_timer=root.after(1500,self._poll)
         root.protocol("WM_DELETE_WINDOW",self.request_close)
+        panels.NAVIGATOR=self.open_in_tool
+        self.report_choice=['xlsx']
 
     def _widgets(self):
         theme.apply(self.root)
@@ -53,11 +95,13 @@ class Hub:
         theme.mark(brand, rail=True).pack(side='left')
         tk.Label(brand,text='분석 워크스페이스',bg=theme.RAIL,fg=theme.RAIL_INK,
                  font=(theme.font_family(self.root),12,'bold')).pack(side='left',padx=4)
-        self.home_button=ttk.Button(left,text='시료 개요 · 분석 결과',command=self.show_overview)
+        self.home_button=ttk.Button(left,text='진행 현황 · 결과',command=self.show_overview)
         self.home_button.pack(fill='x',pady=(0,16))
-        tk.Label(left,text='분석 도구',bg=theme.RAIL,fg=theme.RAIL_MUTED).pack(anchor='w',padx=8,pady=(0,6))
+        tk.Label(left,text='작업 순서',bg=theme.RAIL,fg=theme.RAIL_MUTED).pack(anchor='w',padx=8,pady=(0,6))
         self.tool_tree=ttk.Treeview(left,show='tree',style='Rail.Treeview',height=5,selectmode='browse')
-        self.tool_tree.column('#0',width=156,minwidth=80)
+        self.tool_tree.column('#0',width=176,minwidth=80)
+        self.tool_tree.tag_configure('group',foreground=theme.RAIL_MUTED,font=(theme.font_family(self.root),9))
+        self.tool_tree.tag_configure('done',foreground='#1e7b4f')
         scroll=ttk.Scrollbar(left,orient='vertical',command=self.tool_tree.yview)
         def scroll_tools(first,last):
             if float(first)>0 or float(last)<1:
@@ -76,10 +120,10 @@ class Hub:
         self.combo.pack(side='left',fill='x',expand=True)
         self.combo.bind('<<ComboboxSelected>>',lambda _:self.select_project(self.combo.current()))
         ttk.Button(bar,text='새 분석 건',style='Primary.TButton',command=lambda:self.guard(self.new_project)).pack(side='left',padx=6)
-        ttk.Button(bar,text='저장 위치 변경',command=lambda:self.guard(self.change_store)).pack(side='left')
-        self.help_button=ttk.Button(bar,text='도구 사용법',command=self.show_guide)
+        ttk.Button(bar,text='보관 폴더 변경',command=lambda:self.guard(self.change_store)).pack(side='left')
+        self.help_button=ttk.Button(bar,text='사용법',command=self.show_guide)
         self.help_button.pack(side='left',padx=(6,0))
-        self.reset_button=ttk.Button(bar,text='도구 전체 초기화',command=lambda:self.guard(self.reset_tools))
+        self.reset_button=ttk.Button(bar,text='작업 화면 초기화',command=lambda:self.guard(self.reset_tools))
         self.reset_button.pack(side='left',padx=(6,0))
         self.deck=ttk.Frame(shell,style='Page.TFrame')
         self.deck.pack(fill='both',expand=True)
@@ -93,25 +137,39 @@ class Hub:
         tk.Label(left,textvariable=self.tool_info,wraplength=175,justify='left',anchor='w',bg=theme.RAIL,fg=theme.RAIL_MUTED).pack(fill='x',pady=(12,7))
         self.launch_button=ttk.Button(left,text='현재 도구 닫기',command=lambda:self.guard(self.tool_action))
         self.launch_button.pack(fill='x',pady=3)
-        ttk.Button(left,text='도구 목록 새로고침',command=lambda:self.guard(self.reload_tools)).pack(fill='x',pady=3)
-        tk.Label(right,textvariable=self.project_label,bg=theme.BG,fg=theme.INK,
-                 font=(theme.font_family(self.root),17,'bold')).pack(anchor='w',pady=(0,8))
-        cards=tk.Frame(right,bg=theme.BG)
-        cards.pack(fill='x',pady=(0,8))
-        self.metrics=[]
-        for i,(title,color,background) in enumerate([
-                ('등록 원본',theme.BLUE,'#e5efff'),('저장 결과',theme.TEAL,'#ddf4f0'),
-                ('사용 가능 도구','#565a99','#eeedfa')]):
-            box=tk.Frame(cards,bg=background,padx=12,pady=6)
-            box.grid(row=0,column=i,sticky='ew',padx=(0,6 if i<2 else 0))
-            cards.columnconfigure(i,weight=1,uniform='count')
-            tk.Label(box,text=title,bg=background,fg=theme.INK).pack(side='left')
-            value=tk.StringVar(value='0')
-            self.metrics.append(value)
-            tk.Label(box,textvariable=value,bg=background,fg=color,
-                     font=(theme.font_family(self.root),17,'bold')).pack(side='right')
-        self.preview=Preview(right)
-        self.preview.panel.pack(fill='x',pady=(0,9))
+        family=theme.font_family(self.root)
+        head=tk.Frame(right,bg=theme.BG)
+        head.pack(fill='x',pady=(0,6))
+        tk.Label(head,textvariable=self.project_label,bg=theme.BG,fg=theme.INK,
+                 font=(family,17,'bold')).pack(side='left')
+        self.report_button=ttk.Button(head,text='통합 보고서 만들기',style='Primary.TButton',
+                                      command=lambda:self.guard(self.make_report))
+        self.report_button.pack(side='right')
+        self.folder_button=ttk.Button(head,text='결과 폴더 열기',command=lambda:self.guard(self.open_results_folder))
+        self.folder_button.pack(side='right',padx=(0,6))
+        self.metrics=[tk.StringVar(value='0') for _ in range(3)]
+        self.counts=tk.StringVar()
+        tk.Label(right,textvariable=self.counts,bg=theme.BG,fg=theme.MUTED,anchor='w').pack(fill='x')
+        self.next_text=tk.StringVar()
+        tk.Label(right,textvariable=self.next_text,bg='#e5efff',fg='#123f76',anchor='w',justify='left',
+                 padx=12,pady=8,font=(family,10,'bold'),wraplength=900).pack(fill='x',pady=(6,8))
+        self.step_cards={}
+        grid=tk.Frame(right,bg=theme.BG)
+        grid.pack(fill='x',pady=(0,8))
+        for i,(group,tool_id) in enumerate(case_results.STEPS):
+            card=tk.Frame(grid,bg=theme.PAPER,highlightbackground=theme.LINE,highlightthickness=1,
+                          padx=12,pady=8,cursor='hand2')
+            card.grid(row=i//3,column=i%3,sticky='nsew',padx=(0,6 if i%3<2 else 0),pady=(0,6))
+            grid.columnconfigure(i%3,weight=1,uniform='step')
+            step=tk.Label(card,text=f'{i+1}. {group}',bg=theme.PAPER,fg=theme.MUTED,anchor='w')
+            step.pack(fill='x')
+            title=tk.Label(card,text=tool_id,bg=theme.PAPER,fg=theme.INK,anchor='w',font=(family,11,'bold'))
+            title.pack(fill='x')
+            state=tk.Label(card,text='',bg=theme.PAPER,fg=theme.MUTED,anchor='w',justify='left',wraplength=250)
+            state.pack(fill='x',pady=(3,0))
+            for widget in (card,step,title,state):
+                widget.bind('<Button-1>',lambda _e,t=tool_id:self.guard(lambda:self.open_in_tool(t)))
+            self.step_cards[tool_id]=(card,title,state)
         ttk.Label(shell,textvariable=self.status,style='Page.TLabel').pack(side='bottom',before=self.deck,anchor='w',fill='x',pady=(5,0))
         self.tabs=ttk.Notebook(right)
         self.tabs.pack(fill='both',expand=True)
@@ -119,13 +177,17 @@ class Hub:
         self.results_tab=ttk.Frame(self.tabs,padding=8)
         self.tabs.add(self.inputs_tab,text='원본 파일')
         self.tabs.add(self.results_tab,text='분석 결과')
+        side=ttk.Frame(self.inputs_tab)
+        side.pack(side='right',fill='y',padx=(8,0))
+        self.preview=Preview(side,histogram=False)
+        self.preview.panel.pack(fill='both',expand=True)
         self.input_tree=self.table(self.inputs_tab,[('파일명',185),('상태',68),('원본 경로',235)])
         self.result_tree=self.table(self.results_tab,[('결과 파일',180),('분석 도구',110),('저장 시각',125)])
         self.input_tree.bind('<<TreeviewSelect>>',self.show_selection)
         self.result_tree.bind('<Double-1>',lambda _:self.guard(self.open_result))
         self.buttons=[]
         for parent,items in [(self.inputs_tab,[('파일 추가',self.add_files),('이미지 폴더 추가',self.add_folder),('목록에서 제외',self.remove_inputs)]),
-                             (self.results_tab,[('결과 열기',self.open_result),('결과 폴더 열기',self.open_results_folder),('통합 목록 저장',self.save_index),('새로고침',self.refresh)])]:
+                             (self.results_tab,[('결과 열기',self.open_result),('결과 폴더 열기',self.open_results_folder),('결과 목록(HTML) 저장',self.save_index)])]:
             row=ttk.Frame(parent)
             row.pack(side='bottom',before=parent.winfo_children()[0],fill='x',pady=(8,0))
             for label,command in items:
@@ -162,14 +224,90 @@ class Hub:
         previous=self.tool_tree.selection()
         self.tools,errors=discover()
         self.tool_tree.delete(*self.tool_tree.get_children())
-        for tool in self.tools:
-            self.tool_tree.insert('','end',iid=tool.id,text=tool.title)
+        steps=dict((tool,group) for group,tool in case_results.STEPS)
+        order={tool:i for i,(_,tool) in enumerate(case_results.STEPS)}
+        groups=[]
+        for tool in sorted(self.tools,key=lambda t:(order.get(t.id,99),t.order,t.title)):
+            group=steps.get(tool.id,'기타')
+            if group not in groups:
+                groups.append(group)
+                self.tool_tree.insert('','end',iid='group:'+group,text=f'{len(groups)}  {group}',open=True,tags=('group',))
+            self.tool_tree.insert('group:'+group,'end',iid=tool.id,text='   '+tool.title)
         if previous and self.tool_tree.exists(previous[0]):
             self.tool_tree.selection_set(previous[0])
         self.tool_description()
-        self.metrics[2].set(str(len(self.tools)))
-        self.status.set('등록한 도구 %d개'%len(self.tools) if not errors else '등록 오류 · '+' / '.join(errors))
+        titles={t.id:t.title for t in self.tools}
+        for tool_id,(_,title,_) in self.step_cards.items():
+            title.configure(text=titles.get(tool_id,tool_id))
+        self.status.set('사용할 도구를 왼쪽에서 고르거나 아래 단계 카드를 누르세요.' if not errors else '등록 오류 · '+' / '.join(errors))
         self.last_view=None
+
+    def update_progress(self):
+        """Refresh the step cards, menu check marks and the next-step hint."""
+        if not self.project:
+            self.next_text.set('왼쪽 위 ‘새 분석 건’으로 시료 또는 분석 건을 만들어 시작하세요.')
+            for tool_id,(card,title,state) in self.step_cards.items():
+                state.configure(text='',fg=theme.MUTED)
+            return
+        try:
+            status=case_results.case_status(self.project)
+        except Exception as exc:
+            self.status.set(f'진행 현황을 읽지 못했습니다 · {exc}')
+            return
+        done=0
+        for tool_id,(card,title,state) in self.step_cards.items():
+            st=status.get(tool_id,{})
+            if st.get('done'):
+                done+=1
+                state.configure(text='✓ 완료 · '+st.get('summary',''),fg='#1e7b4f')
+                card.configure(highlightbackground='#8cc9a8')
+            else:
+                state.configure(text='미진행 · 필요할 때만 사용',fg=theme.MUTED)
+                card.configure(highlightbackground=theme.LINE)
+        titles={t.id:t.title for t in self.tools}
+        for tool_id in titles:
+            if self.tool_tree.exists(tool_id):
+                ok=status.get(tool_id,{}).get('done')
+                self.tool_tree.item(tool_id,text=('✓ ' if ok else '   ')+titles[tool_id],tags=('done',) if ok else ())
+        self.metrics[2].set(f'{done}/{len(self.step_cards)}')
+        self.counts.set(f'원본 {self.metrics[0].get()}개 · 저장 결과 {self.metrics[1].get()}개 · 완료 단계 {done}/{len(self.step_cards)}')
+        self.next_text.set('다음 할 일 · '+case_results.next_step(self.project,status))
+        self.report_button.configure(state='normal' if done else 'disabled')
+
+    def make_report(self):
+        if not self.project:
+            return
+        options=ask_report_options(self.root,self.project.name,self.report_choice)
+        if not options:
+            return
+        formats,purpose=options
+        self.report_choice=formats
+        self.status.set('통합 보고서를 만드는 중입니다…')
+        self.root.update_idletasks()
+        titles={t.id:t.title for t in self.tools}
+        paths=[]
+        if 'xlsx' in formats:
+            paths.append(case_results.build_report(self.project,titles,purpose=purpose))
+        if 'pptx' in formats:
+            from .case_pptx import build_pptx
+            paths.append(build_pptx(self.project,titles,purpose=purpose))
+        self.last_view=None
+        self.refresh()
+        names='\n'.join(p.name for p in paths)
+        self.status.set('통합 보고서 저장 · '+' / '.join(p.name for p in paths))
+        if messagebox.askyesno('통합 보고서',f'통합 보고서를 저장했습니다.\n\n{names}\n\n지금 열어 볼까요?',parent=self.root):
+            for path in paths:
+                open_local(path)
+
+    def open_in_tool(self,tool_id,path=None):
+        """Switch the work area to a tool; optionally open one file there."""
+        if not self.project or not self.tool_tree.exists(tool_id):
+            return
+        self.tool_tree.selection_set(tool_id)
+        self.tool_tree.see(tool_id)
+        self.choose_tool()
+        if path is not None and self.active and self.active.tool.id==tool_id and hasattr(self.active.app,'open_path'):
+            self.active.app.open_path(path)
 
     def selected_tool(self):
         selected=self.tool_tree.selection()
@@ -177,7 +315,7 @@ class Hub:
 
     def tool_description(self):
         t=self.selected_tool()
-        self.tool_info.set(f'{t.title} · {t.version}\n{t.description}' if t else '')
+        self.tool_info.set(t.description if t else '')
 
     def reload_projects(self,preferred=None):
         self.projects,errors=project_list(self.store)
@@ -195,8 +333,11 @@ class Hub:
             self.combo.current(idx)
         else:
             self.combo.set('')
-        for button in [self.home_button,self.reset_button,*self.buttons]:
+        for button in [self.home_button,self.reset_button,self.folder_button,*self.buttons]:
             button.configure(state='normal' if self.project else 'disabled')
+        if not self.project:
+            self.report_button.configure(state='disabled')
+            self.update_progress()
         self.last_view=None
         self.refresh()
         self.status.set(f'저장 위치 · {self.project.folder if self.project else self.store}')
@@ -250,6 +391,7 @@ class Hub:
         self.tabs.tab(0,text=f'원본 파일 ({len(self.input_rows)})')
         self.tabs.tab(1,text=f'분석 결과 ({len(self.result_rows)})')
         labels={t.id:t.title for t in self.tools}
+        labels[case_results.REPORT_TOOL]='통합 보고서'
         for tree in (self.input_tree,self.result_tree):
             tree.delete(*tree.get_children())
         for n,(p,ok) in enumerate(zip(self.input_rows,present)):
@@ -262,6 +404,7 @@ class Hub:
 
         self.metrics[0].set(str(len(self.input_rows)))
         self.metrics[1].set(str(len(self.result_rows)))
+        self.update_progress()
         self.show_selection()
 
     def show_selection(self,event=None):
@@ -328,7 +471,7 @@ class Hub:
         prompt=(f'「{project.name}」의 모든 도구를 초기화할까요?\n\n'
                 '저장 전 입력·정렬·검토 결과를 비우고 작업 옵션을 기본값으로 되돌립니다.\n'
                 '등록한 원본, 저장한 결과, EDS 이력·자재 기준은 보관합니다. 다른 분석 건은 그대로입니다.')
-        if not messagebox.askyesno('현재 분석 건 · 도구 전체 초기화',prompt,parent=self.root,default='no'):
+        if not messagebox.askyesno('현재 분석 건 · 작업 화면 초기화',prompt,parent=self.root,default='no'):
             return
         if self.project is not project:
             return
@@ -363,12 +506,18 @@ class Hub:
 
     def pick_row(self,event):
         row=self.tool_tree.identify_row(event.y)
+        if row.startswith('group:'):
+            return
         if self.reading_guide and self.project and row and self.tool_tree.selection()==(row,):
             self.guard(self.choose_tool)
         elif self.project and row and self.tool_tree.selection()!=(row,):
             self.tool_tree.selection_set(row)
 
     def choose_tool(self):
+        selected=self.tool_tree.selection()
+        if selected and selected[0].startswith('group:'):
+            self.tool_tree.selection_remove(selected[0])
+            return
         tool=self.selected_tool()
         self.tool_description()
         if not tool:
@@ -451,6 +600,8 @@ class Hub:
         for session in self.sessions.values():
             session.close()
         self.sessions.clear()
+        if getattr(panels.NAVIGATOR,'__self__',None) is self:
+            panels.NAVIGATOR=None
         self.root.destroy()
 
     def _poll(self):

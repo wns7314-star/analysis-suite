@@ -45,7 +45,7 @@ def csv_safe(x):
 
 def export_csv(result):
  s=io.StringIO();w=csv.writer(s)
- w.writerow(['EDS Compare Studio',VERSION]);w.writerow(['Sample',csv_safe(result['context']['sample'])]);w.writerow(['Status',result['status']]);w.writerow(['Basis',result['input']['basis']]);w.writerow(['Element','Input Mass/%','Input Norm.mass/%','Input Norm.atomic/%','Calculated wt%','Calculated at%'])
+ w.writerow(['EDS 성분 분석',VERSION]);w.writerow(['Sample',csv_safe(result['context']['sample'])]);w.writerow(['Status',result['status']]);w.writerow(['Basis',result['input']['basis']]);w.writerow(['Element','Input Mass/%','Input Norm.mass/%','Input Norm.atomic/%','Calculated wt%','Calculated at%'])
  for r in result['input']['rows']:
   e=r['element'];w.writerow([e,*[r[k] if r[k] is not None else '' for k in ('mass','norm_mass','norm_atomic')],result['input']['mass'][e],result['input']['atomic'][e]])
  w.writerow([]);w.writerow(['Candidate','Similarity score (not probability)','Type','Process material hypothesis','Missing required elements'])

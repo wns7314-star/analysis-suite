@@ -13,7 +13,7 @@ class GuideView(ttk.Frame):
         self.rowconfigure(2, weight=1)
         heading = ttk.Frame(self)
         heading.grid(row=0, column=0, sticky='ew', pady=(0, 12))
-        ttk.Label(heading, text='도구 사용법', font=(theme.font_family(self), 18, 'bold')).pack(side='left')
+        ttk.Label(heading, text='사용법', font=(theme.font_family(self), 18, 'bold')).pack(side='left')
         self.back = ttk.Button(heading, text='작업으로 돌아가기', command=on_back)
         self.back.pack(side='right')
         picker = ttk.Frame(self)

@@ -1,15 +1,17 @@
-# AnalysisSuite v1.6.0
+# AnalysisSuite v1.7.0
 
-Windows x64용 분석 결과 통합 프로그램입니다. 분석 건에 시료와 입력 파일을 등록한 뒤 왼쪽에서 도구를 선택하면 오른쪽 작업 화면이 바뀝니다. 저장한 결과는 해당 분석 건에서 다시 열 수 있습니다.
+Windows x64용 분석 결과 통합 프로그램입니다. 분석 건에 사진·EDS 결과·측정 표를 등록하고, 필요한 도구만 골라 사용합니다. **진행 현황** 화면이 단계별 완료 여부와 다음 할 일을 보여 주고, **통합 보고서 만들기**로 저장된 결과를 Excel 또는 회사 양식 PPT(빨강→흰색 그라데이션 제목 띠 + 목적·결과 두 줄 + 내용)로 묶습니다.
 
-| 도구 | 소스 경로 | 작업 |
-| --- | --- | --- |
-| 이미지 Excel 정리 | `modules/image` | 이미지를 시료와 위치별로 정리해 Excel로 내보내기 |
-| FIB/SEM OCR | `modules/ocr` | 이미지에 표기된 측정값을 읽고 검토한 뒤 Excel로 내보내기 |
-| EDS Assistant | `modules/eds` | 원소 조성과 물질 후보 검토 |
-| FIB/SEM 직접 측정 | `modules/metrology` | 이미지별 스케일 바를 보정하고 길이와 각도 측정 |
-| 정상부·불량부 비교 | `modules/comparison` | 정상부와 불량부 이미지의 보정된 측정값 비교 |
-| 측정 데이터 분석 | `modules/statistics_tool` | DIDOV 단계별 데이터 진단, 통계, 시각화 |
+| 단계 | 도구 | 소스 경로 | 작업 |
+| --- | --- | --- | --- |
+| 정리 | 이미지 Excel 정리 | `modules/image` | 사진을 파일명 순서로 배치한 사진 대장. 저장된 측정값을 사진 옆에 함께 넣기(선택) |
+| 측정 | 측정값 자동 읽기 | `modules/ocr` | 사진에 표시된 치수·각도를 읽고 검토한 뒤 Excel로 저장. 확인 필요 이미지는 직접 측정으로 바로 연결 |
+| 측정 | 직접 측정 | `modules/metrology` | 스케일바로 축척을 맞추고 길이·각도·면적 측정 |
+| 성분 | EDS 성분 분석 | `modules/eds` | 물질 후보, 정상부·불량부 성분 비교 |
+| 비교·판단 | 정상·불량 이미지 비교 | `modules/comparison` | 두 사진을 같은 실제 크기로 비교하고 차이 저장 |
+| 비교·판단 | 측정 데이터 분석 | `modules/statistics_tool` | 간단 설정 → 판단 요약(결론·근거·주의·다음 확인). 세부 DIDOV 단계는 고급 설정·상세 탭 |
+
+진행 현황·사진·측정값 대장·Excel 보고서는 `suite/case_results.py`, PPT 보고서는 `suite/case_pptx.py`, 판단 요약 문구는 `modules/statistics_tool/data_verdict.py`에 있습니다.
 
 ## Windows 빌드와 실행
 

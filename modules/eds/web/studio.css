@@ -345,3 +345,15 @@ input[type=checkbox],.cmp-controls input[type=checkbox] {accent-color:#1761cc}
 .suite-embedded .studio-brand>span:last-child {display:none}
 .suite-embedded .studio-topbar {border-radius:0}
 .suite-embedded .suite-project {margin-bottom:12px}
+
+/* Analysis suite: match the hub's colours (navy / blue / teal) instead of the
+   stand-alone purple theme, and hide controls the hub already provides. */
+html.suite-embedded{--purple:#1761cc;--purple-dark:#114c9c;--purple-soft:#e5efff;--soft:#e5efff;--border:#cfdae4;--line:#cfdae4;--ink:#172d42;--muted:#52677b}
+html.suite-embedded body{background:#f0f5f8}
+html.suite-embedded .cmp-input-table tfoot th,html.suite-embedded .cmp-input-table tfoot td,html.suite-embedded .studio-delta>b{background:#eaf1f6;color:#172d42}
+html.suite-embedded #cmp-tabs button.active{background:#e5efff;color:#123f76;border-color:#1761cc}
+html.suite-embedded .hero{background:#15243b}html.suite-embedded .hero .pill{background:#24395a;border-color:#4d6b91;color:#dbe9fb}
+html.suite-embedded .hero .score b{color:#bfe3ff}html.suite-embedded .hero p,html.suite-embedded .score span{color:#c9d7e6}
+html.suite-embedded input[type=checkbox],html.suite-embedded input[type=radio]{accent-color:#1761cc}
+html.suite-embedded #quit{display:none}
+html.suite-embedded .cmp-editor-tools select{background:#f3f7fb;border-color:#b9cbdc;color:#123f76}

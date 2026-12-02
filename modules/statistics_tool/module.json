@@ -1,1 +1,11 @@
-{"schema":1,"id":"statistics_tool","title":"측정 데이터 분석","version":"1.0.0","order":60,"description":"분석 단위를 확인하고 조건별 차이와 관계를 DIDOV 단계로 검토합니다.","entry":"panel.py","panel_entry":"panel.py","runtime":"python"}
+{
+  "schema": 1,
+  "id": "statistics_tool",
+  "title": "측정 데이터 분석",
+  "version": "1.0.0",
+  "order": 60,
+  "description": "측정 표에서 차이·관계·규격 이탈을 분석하고 판단 요약을 보여 줍니다.",
+  "entry": "panel.py",
+  "panel_entry": "panel.py",
+  "runtime": "python"
+}

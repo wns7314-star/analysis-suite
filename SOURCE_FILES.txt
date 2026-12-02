@@ -16,6 +16,7 @@ checks/selfcheck.py
 checks/test_comparison.py
 checks/test_data_analysis.py
 checks/test_metrology.py
+checks/test_user_flow.py
 modules/comparison/comparison_data.py
 modules/comparison/guide.json
 modules/comparison/module.json
@@ -75,6 +76,7 @@ modules/statistics_tool/data_charts.py
 modules/statistics_tool/data_input.py
 modules/statistics_tool/data_report.py
 modules/statistics_tool/data_stats.py
+modules/statistics_tool/data_verdict.py
 modules/statistics_tool/guide.json
 modules/statistics_tool/module.json
 modules/statistics_tool/panel.py
@@ -84,6 +86,8 @@ start.py
 suite/__init__.py
 suite/adapters.py
 suite/boot.py
+suite/case_pptx.py
+suite/case_results.py
 suite/core.py
 suite/guides.py
 suite/panels.py

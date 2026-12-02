@@ -760,8 +760,12 @@ def create_excel(
     image_row_height: float = IMAGE_ROW_HEIGHT,
     manual_order: Sequence[str | os.PathLike[str]] | None = None,
     cancel_check: CancelCheck | None = None,
+    extend_workbook: Callable[[object, Sequence[ImageResult]], int] | None = None,
 ) -> GenerationSummary:
     """선택 이미지를 정렬해 XLSX를 만들고 검증한다.
+
+    ``extend_workbook``을 주면 같은 통합문서에 시트를 더 쓴다(예: 사진·측정값 대장).
+    반환값은 그 시트에 추가로 넣은 이미지 수이며 최종 무결성 검사에 반영한다.
 
     ``image_column_width``와 ``image_row_height``는 이미지 셀의 표시 크기다.
     이미지 원본 픽셀은 그대로 유지하고 XlsxWriter의 표시 배율만 바꾼다.
@@ -801,6 +805,7 @@ def create_excel(
     temporary_output = output.with_name(f".{output.stem}.{uuid.uuid4().hex}.tmp.xlsx")
     results: list[ImageResult] = []
     inserted_count = 0
+    extra_images = 0
 
     try:
         with tempfile.TemporaryDirectory(prefix="excel_image_organizer_") as conversion_dir:
@@ -1045,6 +1050,8 @@ def create_excel(
                             progress(completed, selected_count, item.path.name)
 
                 _write_result_sheet(workbook, results)
+                if extend_workbook is not None:
+                    extra_images = int(extend_workbook(workbook, results) or 0)
                 workbook.set_properties(
                     {
                         "title": "이미지 자동 정리 결과",
@@ -1054,7 +1061,7 @@ def create_excel(
                     }
                 )
 
-        verify_xlsx_package(temporary_output, expected_image_anchors=inserted_count)
+        verify_xlsx_package(temporary_output, expected_image_anchors=inserted_count + extra_images)
         os.replace(temporary_output, output)
     except Exception:
         try:
@@ -1281,6 +1288,8 @@ class ImageOrganizerApp:
     def __init__(self, root: tk.Tk, *, on_export=None, project_name=None, settings_file=None) -> None:
         self.project_name = project_name
         self.on_export = on_export
+        # Set by the analysis suite: returns a create_excel(extend_workbook=...) callable or None.
+        self.workbook_extension = None
         self.root = root
         self.settings_file = settings_file
         if isinstance(root, (tk.Tk, tk.Toplevel)):
@@ -1408,9 +1417,10 @@ class ImageOrganizerApp:
         self.drop_hint = ttk.Label(
             file_frame,
             text=(
-                "탐색기 파일 드래그앤드롭 사용 가능"
+                "탐색기에서 이미지를 끌어다 놓을 수 있습니다."
                 if DND_AVAILABLE
-                else "드래그앤드롭: tkinterdnd2 설치 시 사용 가능 (기존 파일 선택은 정상 사용 가능)"
+                else ("" if self.project_name is not None
+                      else "드래그앤드롭: tkinterdnd2 설치 시 사용 가능 (기존 파일 선택은 정상 사용 가능)")
             ),
             foreground="#666666",
         )
@@ -1467,6 +1477,7 @@ class ImageOrganizerApp:
 
         option_frame = ttk.Frame(output_frame)
         option_frame.grid(row=4, column=1, columnspan=2, sticky="w", padx=8, pady=(8, 0))
+        self.output_frame = output_frame
         self.remember_check = ttk.Checkbutton(
             option_frame, text="마지막 설정 기억", variable=self.remember_settings
         )
@@ -1497,13 +1508,14 @@ class ImageOrganizerApp:
         status = ttk.Label(outer, textvariable=self.status_text, wraplength=850)
         status.grid(row=5, column=0, sticky="w", pady=(8, 0))
 
-        decoder_text = ", ".join(
-            f"{name}: {'사용 가능' if enabled else '선택 설치 필요'}"
-            for name, enabled in OPTIONAL_DECODERS.items()
-        )
-        ttk.Label(outer, text=f"추가 형식 — {decoder_text}", foreground="#666666").grid(
-            row=6, column=0, sticky="w", pady=(5, 0)
-        )
+        if self.project_name is None:
+            decoder_text = ", ".join(
+                f"{name}: {'사용 가능' if enabled else '선택 설치 필요'}"
+                for name, enabled in OPTIONAL_DECODERS.items()
+            )
+            ttk.Label(outer, text=f"추가 형식 — {decoder_text}", foreground="#666666").grid(
+                row=6, column=0, sticky="w", pady=(5, 0)
+            )
 
     def _register_drag_and_drop(self) -> None:
         if not DND_AVAILABLE or DND_FILES is None:
@@ -1513,7 +1525,10 @@ class ImageOrganizerApp:
             self.file_list.drop_target_register(DND_FILES)  # type: ignore[attr-defined]
             self.file_list.dnd_bind("<<Drop>>", self._on_drop_files)  # type: ignore[attr-defined]
         except (AttributeError, tk.TclError):
-            self.drop_hint.configure(text="드래그앤드롭 초기화 실패 — 파일 선택 버튼을 사용해 주세요.")
+            self.drop_hint.configure(
+                text="" if self.project_name is not None
+                else "드래그앤드롭 초기화 실패 — 파일 선택 버튼을 사용해 주세요."
+            )
 
     def _on_drop_files(self, event: object) -> None:
         raw_data = getattr(event, "data", "")
@@ -1717,6 +1732,7 @@ class ImageOrganizerApp:
         self.status_text.set("이미지를 변환하고 Excel을 만드는 중입니다...")
         paths = tuple(self.selected_paths)
         manual_order = tuple(self.manual_order) if self.manual_order else None
+        extension = self.workbook_extension() if self.workbook_extension else None
 
         def report_progress(current: int, total: int, filename: str) -> None:
             self.events.put(("progress", (current, total, filename)))
@@ -1732,6 +1748,7 @@ class ImageOrganizerApp:
                     image_row_height=image_row_height,
                     manual_order=manual_order,
                     cancel_check=self.cancel_event.is_set,
+                    extend_workbook=extension,
                 )
                 self.events.put(("done", summary))
             except GenerationCancelled as exc:

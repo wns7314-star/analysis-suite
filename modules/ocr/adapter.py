@@ -9,13 +9,25 @@ def build(context,root):
     app=MeasurementAutomatorApp(root,project_name=context["name"],output_dir=context['output_dir'],on_export=output_callback(project,'ocr',root))
     app._add_paths([Path(p) for p in context['inputs']])
     if hasattr(root,"title"):
-        root.title(f"{context['name']} · FIB/SEM OCR v2.3.0")
+        root.title(f"{context['name']} · 측정값 자동 읽기")
     return app
 
 
 def build_panel(parent, project, tool):
     import json
+    from tkinter import ttk
+    from suite import panels
     app = build(json.loads(project.context(tool).read_text("utf-8")), parent)
+
+    def measure_selected():
+        selected = app.path_tree.selection()
+        if not selected:
+            app.status_var.set("직접 측정할 이미지를 목록에서 선택하세요. 노란 줄은 판독 확인이 필요한 이미지입니다.")
+            return
+        panels.navigate("metrology", app.paths[int(selected[0])])
+
+    app.measure_button = ttk.Button(app.actions, text="선택 이미지 직접 측정", command=measure_selected)
+    app.measure_button.pack(side="left", padx=(12, 0))
     return app
 
 

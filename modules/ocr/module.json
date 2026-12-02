@@ -1,10 +1,10 @@
 {
   "schema": 1,
   "id": "ocr",
-  "title": "FIB/SEM OCR",
+  "title": "측정값 자동 읽기",
   "version": "2.3.0",
   "order": 20,
-  "description": "치수와 각도를 읽고 검토한 측정값을 Excel로 정리합니다.",
+  "description": "FIB/SEM 사진에 표시된 치수·각도를 읽어 검토하고 Excel로 정리합니다.",
   "entry": "adapter.py",
   "runtime": "python",
   "panel_entry": "adapter.py"

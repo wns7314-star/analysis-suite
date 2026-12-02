@@ -70,7 +70,7 @@ class Metrology:
     def build(self):
         frame=ttk.Frame(self.parent,padding=(7,4))
         frame.pack(fill='both',expand=True)
-        theme.banner(frame,'FIB/SEM 직접 측정',self.project.name)
+        theme.banner(frame,'직접 측정',self.project.name)
         top=ttk.Frame(frame,padding=(0,6))
         top.pack(fill='x')
         self.picker=ttk.Combobox(top,textvariable=self.filename,state='readonly',width=23)
@@ -159,6 +159,17 @@ class Metrology:
             self.open(self.files[0],0)
         else:
             self.clear_image()
+
+    def open_path(self,path):
+        """Open one image (e.g. sent from the OCR tool), registering it in the case if needed."""
+        path=Path(path).resolve()
+        if path.suffix.lower() not in FORMATS or not path.is_file():
+            self.note.set(f'{path.name} · 직접 측정할 수 없는 파일입니다.')
+            return
+        self.project.add_inputs([path])
+        self.panel_shown()
+        self.open(path,0)
+        self.note.set(f'{path.name} · 측정값 자동 읽기에서 넘어왔습니다. 축척을 확인한 뒤 측정하세요.')
 
     def clear_image(self):
         self.cancel_probe()
@@ -577,7 +588,7 @@ def build_panel(parent,project,tool):
 
 if __name__=='__main__':
     from suite.core import Project,load_context
-    root=tk.Tk();root.title('FIB/SEM 직접 측정')
+    root=tk.Tk();root.title('직접 측정')
     root.geometry('1060x740');theme.apply(root)
     app=build_panel(root,Project(load_context()['project_dir']),None)
     def quit_app():

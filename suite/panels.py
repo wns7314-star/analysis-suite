@@ -1,8 +1,34 @@
 """Mount and retain a registered tool for one analysis case."""
+import gc
 import importlib.util
 import sys
 import tkinter as tk
 from tkinter import ttk
+
+
+# Set by the hub: callable(tool_id, path) that switches the right-hand work area to
+# another tool and opens ``path`` there.  None when a tool runs on its own.
+NAVIGATOR = None
+
+
+def navigate(tool_id, path=None):
+    if NAVIGATOR is None:
+        return False
+    NAVIGATOR(tool_id, path)
+    return True
+
+
+def release_import_tracebacks():
+    """Collect reference cycles left by importing a tool, on the main thread.
+
+    Importing matplotlib (DIDOV charts) leaves pyparsing exceptions whose tracebacks
+    form reference cycles with the hub's call frames, keeping the hub and its Tk
+    variables alive.  If the garbage collector frees them later on a worker thread
+    (e.g. while a chart is drawn), Tk objects are deleted off the main thread, which
+    can abort Tcl ("async handler deleted by the wrong thread").  Collecting here
+    frees them on the main thread.
+    """
+    gc.collect()
 
 
 class Session:
@@ -37,6 +63,7 @@ class Session:
                     raise
             self.app = module.build_panel(self.mount, project, tool)
             self.module = module
+            release_import_tracebacks()
         except Exception:
             self.frame.destroy()
             raise

@@ -1,0 +1,193 @@
+"""Plain-language verdict for one DIDOV result.
+
+The detailed DIDOV stages stay available, but a user first needs one answer:
+"Is there a difference? Is it within spec? Can I decide yet?"  This module turns
+an analysis result (the dict returned by ``data_stats.analyze`` or saved as
+재현기록.json) into that answer.  It adds no new statistics: every number shown
+is already in the result.
+"""
+from __future__ import annotations
+
+import math
+
+# Same strings as data_stats.MODES (a test keeps them in sync) so the suite's case
+# report can import this file without loading scipy.
+DIST, GROUP, PAIR, CORR, TIME, MAP, CROSS, MATRIX = (
+    "분포", "조건별 비교", "대응 비교", "연속형 관계", "시간 추이", "면내 분포", "범주 교차", "상관 행렬",
+)
+
+# level: what colour the card uses.  clear = a definite finding, calm = nothing
+# notable, hold = cannot decide yet, info = description only.
+CLEAR, CALM, HOLD, INFO = "clear", "calm", "hold", "info"
+ALPHA = 0.05
+
+
+def num(v, digits=3):
+    if v is None:
+        return "-"
+    try:
+        f = float(v)
+    except (TypeError, ValueError):
+        return str(v)
+    if not math.isfinite(f):
+        return "-"
+    if f != 0 and (abs(f) >= 1e5 or abs(f) < 1e-3):
+        return f"{f:.3g}"
+    text = f"{f:.{digits}f}".rstrip("0").rstrip(".")
+    return "0" if text in ("-0", "") else text
+
+
+def ptext(p):
+    if p is None:
+        return "p값 없음"
+    return "p < 0.001" if p < 0.001 else f"p = {num(p, 3)}"
+
+
+def josa(word, pair="은는"):
+    """Korean particle after ``word`` (은/는, 이/가, 와/과)."""
+    word = str(word).strip()
+    last = word[-1:] or " "
+    if "가" <= last <= "힣":
+        has_final = (ord(last) - 0xAC00) % 28 != 0
+        return word + (pair[0] if has_final else pair[1])
+    return word + f"{pair[0]}({pair[1]})"
+
+
+def _hold_reason(notes):
+    for note in notes:
+        if "Lot이 완전히" in note or ("보류" in note and "공정능력" not in note):
+            return note
+    return None
+
+
+def _spec(m):
+    raw = m.get("규격 이탈 / 유효 원시값")
+    if raw in (None, ""):
+        return None
+    try:
+        out, total = (int(s) for s in str(raw).split("/"))
+        return out, total
+    except ValueError:
+        return None
+
+
+def verdict(r: dict) -> dict:
+    """Return dict(level, label, headline, evidence, caution, next)."""
+    chart = r.get("chart", {})
+    mode = chart.get("mode") or r.get("config", {}).get("mode")
+    unit = chart.get("unit") or ""
+    u = (" " + unit) if unit else ""
+    y = chart.get("y") or "측정값"
+    n = chart.get("n")
+    m = {k: v for k, v in r.get("metrics", [])}
+    effect, p, ci = r.get("effect"), r.get("p"), r.get("ci")
+    tables = r.get("tables") or []
+    notes = list(r.get("notes", []))
+    hold = _hold_reason(notes)
+    evidence = []
+    units = m.get("독립 단위 수")
+    if units not in (None, "판단 보류"):
+        evidence.append(f"독립 시료 {units}개 · 유효 측정값 {n}개")
+    elif n is not None:
+        evidence.append(f"유효 측정값 {n}개 (독립 시료 미확정)")
+    level, label, headline, nxt = INFO, "요약", f"{y} 기술 요약", ""
+
+    if mode in (PAIR, GROUP) and len(tables) == 2 and effect is not None:
+        a, b = tables[0][0], tables[1][0]
+        ma, mb = tables[0][2], tables[1][2]
+        word = "높음" if effect > 0 else "낮음" if effect < 0 else "같음"
+        rate = f"({num(abs(effect) / abs(ma) * 100, 1)}%) " if ma not in (None, 0) else ""
+        diff = (f"{josa(b)} {a}보다 평균 {num(abs(effect))}{u} {rate}{word}" if effect
+                else f"{josa(a, '와과')} {b}의 평균이 같음")
+        evidence.append(f"{a} 평균 {num(ma)}{u} → {b} 평균 {num(mb)}{u}")
+        if ci:
+            evidence.append(f"차이의 95% 범위 {num(ci[0], 2)} ~ {num(ci[1], 2)}{u}")
+        if hold:
+            level, label, headline = HOLD, "판단 보류", f"{diff}. 다만 원인을 조건 차이로 단정할 수 없음"
+            nxt = "각 조건에 같은 Lot을 나누어 배정해 다시 측정하세요." if "Lot" in hold else "독립 시료를 추가해 다시 분석하세요."
+        elif p is None:
+            level, label, headline = HOLD, "판단 보류", f"{diff}. 독립 시료가 부족해 우연인지 판단할 수 없음"
+            nxt = "독립 시료(패널·Lot)를 추가해 다시 분석하세요."
+        elif p < ALPHA:
+            level, label, headline = CLEAR, "차이 있음", f"{diff} — 우연으로 보기 어려운 차이 ({ptext(p)})"
+            nxt = "다음 Lot 또는 다른 독립 시료에서 같은 차이가 재현되는지 확인하세요."
+        else:
+            level, label, headline = CALM, "차이 불명확", f"{diff} — 우연 범위와 구분되지 않음 ({ptext(p)})"
+            nxt = "차이가 중요하다면 시료 수를 늘려 다시 확인하세요."
+    elif mode == GROUP and len(tables) > 2:
+        ranked = sorted((row for row in tables if row[2] is not None), key=lambda row: row[2])
+        if ranked:
+            evidence.append(
+                f"가장 낮은 조건 {ranked[0][0]} {num(ranked[0][2])}{u} · 가장 높은 조건 {ranked[-1][0]} {num(ranked[-1][2])}{u}"
+            )
+        if hold or p is None:
+            level, label, headline = HOLD, "판단 보류", "조건 간 차이를 판단할 근거가 부족함"
+            nxt = "조건마다 독립 시료를 추가해 다시 분석하세요."
+        elif p < ALPHA:
+            level, label, headline = CLEAR, "차이 있음", f"조건에 따라 {y} 평균이 다름 ({ptext(p)})"
+            nxt = "어느 조건끼리 다른지는 상세 결과(Verify)의 쌍별 비교를 확인하세요."
+        else:
+            level, label, headline = CALM, "차이 불명확", f"조건 간 {y} 평균 차이가 뚜렷하지 않음 ({ptext(p)})"
+            nxt = "차이가 중요하다면 시료 수를 늘려 다시 확인하세요."
+    elif mode == CORR and effect is not None:
+        size = abs(effect)
+        strength = "강한" if size >= 0.7 else "중간 정도의" if size >= 0.4 else "약한"
+        x = chart.get("x") or "조건"
+        trend = f"{josa(x, '이가')} 커질수록 {josa(y, '이가')} {'커지는' if effect > 0 else '작아지는'}"
+        evidence.append(f"상관계수 r = {effect:.2f} (±1에 가까울수록 강한 관계)")
+        if hold or p is None:
+            level, label, headline = HOLD, "판단 보류", f"{x}–{y} 관계를 판단할 근거가 부족함"
+            nxt = "독립 시료를 추가해 다시 분석하세요."
+        elif p < ALPHA:
+            level, label, headline = CLEAR, "관계 있음", f"{trend} {strength} 관계 ({ptext(p)})"
+            nxt = "관계가 있어도 원인이라는 뜻은 아닙니다. 조건을 바꾼 확인 실험으로 검증하세요."
+        else:
+            level, label, headline = CALM, "관계 불명확", f"{josa(x, '와과')} {y} 사이 관계가 뚜렷하지 않음 ({ptext(p)})"
+    elif mode == CROSS and p is not None:
+        if p < ALPHA:
+            level, label, headline = CLEAR, "차이 있음", f"범주에 따라 비율이 다름 ({ptext(p)})"
+        else:
+            level, label, headline = CALM, "차이 불명확", f"범주 간 비율 차이가 뚜렷하지 않음 ({ptext(p)})"
+
+    spec = _spec(m)
+    if spec:
+        out, total = spec
+        share = f"{num(out / total * 100, 1)}%" if total else "-"
+        evidence.append(f"규격 이탈 {out}/{total}개 ({share})")
+        if mode in (DIST, TIME, MAP):
+            if out:
+                level, label, headline = CLEAR, "규격 이탈 있음", f"규격을 벗어난 {y} {out}개 ({share})"
+                nxt = "이탈한 시료의 원본 이미지·측정 위치를 먼저 확인하세요."
+            else:
+                level, label, headline = CALM, "규격 내", f"모든 {y} 값이 규격 안에 있음"
+    if mode in (DIST, TIME, MAP) and "평균" in m:
+        evidence.append(f"평균 {num(m['평균'])}{u} · 중앙값 {num(m.get('중앙값'))}{u}")
+        if level == INFO:
+            headline = f"{y} 평균 {num(m['평균'])}{u}"
+    control = chart.get("control")
+    if mode == TIME and control and len(control) == 3:
+        lcl, _, ucl = control
+        points = [pt[1] for pt in chart.get("points", []) if isinstance(pt[1], (int, float))]
+        outside = [v for v in points if v < lcl or v > ucl]
+        if outside:
+            level, label = CLEAR, "관리 이탈 있음"
+            headline = (headline + " · " if spec and not spec[0] else "") + f"관리한계를 벗어난 점 {len(outside)}개"
+            evidence.append(f"관리한계 {num(lcl, 2)} ~ {num(ucl, 2)}{u}")
+            nxt = "관리한계를 벗어난 시점의 공정 변경·설비 이력을 확인하세요."
+    if "Cpk" in m:
+        cpk = m["Cpk"]
+        grade = "충분" if cpk >= 1.33 else "부족" if cpk < 1.0 else "경계"
+        evidence.append(f"공정능력 Cpk {num(cpk, 2)} ({grade})")
+
+    caution = hold or next((nt for nt in notes if not nt.startswith("공정능력 보류")), "")
+    return dict(level=level, label=label, headline=headline, evidence=evidence[:5], caution=caution, next=nxt)
+
+
+def verdict_lines(r: dict) -> list[str]:
+    v = verdict(r)
+    lines = [f"[{v['label']}] {v['headline']}"] + ["· " + e for e in v["evidence"]]
+    if v["caution"]:
+        lines.append("주의 · " + v["caution"])
+    if v["next"]:
+        lines.append("다음 확인 · " + v["next"])
+    return lines

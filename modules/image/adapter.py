@@ -34,7 +34,60 @@ def build(context,root):
         app.status_text.set(f'분석 건에서 이미지 {len(images)}개를 불러왔습니다.')
     if hasattr(root,"title"):
         root.title(f"{context['name']} · {organizer.APP_TITLE}")
+    attach_measurements(app,project)
     return app
+
+
+def attach_measurements(app,project):
+    """Optional: put OCR / direct-measurement values next to each photo in the same workbook.
+
+    The callbacks hold only a weak reference to the app.  A strong one would make
+    app -> callback -> app a reference cycle, so the Tk variables would be freed later
+    by the cyclic garbage collector, possibly on a worker thread, which Tcl does not
+    allow ("Tcl_AsyncDelete: async handler deleted by the wrong thread").
+    """
+    import tkinter as tk
+    import weakref
+    from tkinter import ttk
+    from suite import case_results
+    app.with_values=tk.BooleanVar(app.root,value=False)
+    row=ttk.Frame(app.output_frame)
+    row.grid(row=5,column=0,columnspan=3,sticky='w',pady=(10,0))
+    app.values_check=ttk.Checkbutton(row,text='사진 옆에 측정값 함께 넣기',variable=app.with_values)
+    app.values_check.pack(side='left')
+    app.values_hint=ttk.Label(row,foreground='#52677b')
+    app.values_hint.pack(side='left',padx=(8,0))
+    owner=weakref.ref(app)
+
+    def refresh():
+        current=owner()
+        if current is None:
+            return
+        try:
+            headers,values=case_results.measurement_map(project)
+        except Exception:
+            headers,values=[],{}
+        if headers:
+            current.values_check.state(['!disabled'])
+            current.values_hint.configure(text=f'저장된 측정값: 이미지 {len(values)}장 · 항목 {len(headers)}개 → ‘사진·측정값’ 시트 추가')
+        else:
+            current.with_values.set(False)
+            current.values_check.state(['disabled'])
+            current.values_hint.configure(text='저장된 측정값이 없습니다. 측정값 자동 읽기·직접 측정 결과를 저장하면 사용할 수 있습니다.')
+
+    def extension():
+        current=owner()
+        if current is None or not current.with_values.get():
+            return None
+        try:
+            width,height=organizer.validate_image_cell_size(current.image_column_width.get(),current.image_row_height.get())
+        except ValueError:
+            width,height=organizer.IMAGE_COLUMN_WIDTH,organizer.IMAGE_ROW_HEIGHT
+        return case_results.ledger_extension(project,column_width=width,row_height=height)
+
+    app.workbook_extension=extension
+    app.panel_shown=refresh
+    refresh()
 
 
 def build_panel(parent, project, tool):
