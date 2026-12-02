@@ -6,13 +6,12 @@ import hashlib
 import io
 import json
 import math
-import os
 from pathlib import Path
 import sys
 import tempfile
 import time
 import unittest
-from unittest.mock import Mock, patch
+from unittest.mock import patch
 
 BASE = Path(__file__).resolve().parents[1]
 sys.path[:0] = [str(BASE), str(BASE / "modules/statistics_tool")]
@@ -23,7 +22,7 @@ from suite.core import Project
 from data_input import Table, read_table, role, sheets, json_records
 from data_stats import analyze, DIST, GROUP, PAIR, CORR, MATRIX, TIME, MAP, CROSS
 from data_charts import render, choices
-from data_report import export, select_evidence
+from data_report import export
 from PIL import Image
 from openpyxl import Workbook
 from scipy import stats
@@ -442,30 +441,6 @@ class MeasurementAnalysis(unittest.TestCase):
             create_excel([f], book)
             with self.assertRaisesRegex(ValueError, "사진 대장"):
                 read_table(book, [sheets(book)[0]])
-
-    def test_model_evidence_privacy_and_fallback(self):
-        r = paired()
-        r["config"]["question"] = "secret"
-        post = Mock()
-        with patch.dict(os.environ, {"ANALYSISSUITE_AI_URL": "", "ANALYSISSUITE_AI_MODEL": ""}):
-            self.assertIn("로컬", select_evidence(r, post))
-        post.assert_not_called()
-        with patch.dict(
-            os.environ,
-            {
-                "ANALYSISSUITE_AI_URL": "https://approved.example/v1/chat/completions",
-                "ANALYSISSUITE_AI_MODEL": "approved",
-            },
-        ):
-            post.return_value.json.return_value = {
-                "choices": [{"message": {"content": '["N","effect"]'}}]
-            }
-            self.assertIn("−20".replace("−", "-"), select_evidence(r, post))
-            payload = post.call_args.kwargs["json"]["messages"][-1]["content"]
-            self.assertEqual(set(json.loads(payload)), {"N", "effect", "p", "CI"})
-            self.assertNotIn("secret", payload)
-            post.return_value.json.return_value = {"choices": [{"message": {"content": '["N",999]'}}]}
-            self.assertIn("로컬", select_evidence(r, post))
 
     def test_report_matches_chart_and_atomicity(self):
         r = paired()

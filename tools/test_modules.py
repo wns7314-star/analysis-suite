@@ -16,6 +16,10 @@ def main(names):
     if len(names) != 1 or names[0] not in MODULES:
         raise SystemExit("Expected one of: image, ocr, eds")
     directory = ROOT / "modules" / names[0]
+    # Same as checks/selfcheck.py: compare tools' resolved paths with resolved temp files
+    # even when Windows reports TEMP as a short 8.3 path.
+    import tempfile
+    tempfile.tempdir = str(Path(tempfile.gettempdir()).resolve())
     sys.path[:0] = [str(directory), str(ROOT)]
     tests = unittest.defaultTestLoader.discover(str(directory / "tests"))
     result = unittest.TextTestRunner(verbosity=2).run(tests)

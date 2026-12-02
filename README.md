@@ -20,6 +20,16 @@ Windows x64용 분석 결과 통합 프로그램입니다. 분석 건에 시료�
 
 `tools/build_windows.py`는 배포본 런처와 `requirements.txt`의 패키지 버전을 기반으로 Windows 패키지를 다시 만듭니다. 공식 Qt 휠을 설치하므로 배포본 크기는 기존 배포본과 다를 수 있습니다. OCR 도구 단독 PyInstaller 사양은 `modules/ocr/DisplayMeasurementAutomator.spec`입니다.
 
+## 보안·오프라인 원칙
+
+회사 이미지·측정값은 PC 밖으로 나가지 않아야 합니다. 이를 위해 다음을 지킵니다.
+
+- **OCR(RapidOCR)**: RapidOCR 패키지에 포함된 로컬 ONNX 모델만 사용하고, 모델 자동 다운로드는 하지 않습니다. 과거 대화에서 RapidOCR를 보류했던 이유(외부 연결 가능성)는 다음 두 가지로 해소했습니다.
+  - ONNX Runtime 원격 진단(텔레메트리)은 Windows에서는 환경변수만으로 꺼지지 않으므로 `onnxruntime.disable_telemetry_events()`를 호출합니다. 끌 수 없으면 OCR을 시작하지 않습니다.
+  - `modules/ocr/tests/test_offline_policy.py`는 네트워크를 차단한 상태에서 OCR 판독이 정상 동작하는지 확인합니다.
+- **EDS**: 로컬 서버는 `127.0.0.1`에만 열립니다. 참고 문헌 링크는 사용자가 눌렀을 때만 열립니다.
+- **측정 데이터 분석(DIDOV)**: 모든 해석을 프로그램 안의 규칙으로 계산합니다. GPT 버전에 있던 선택형 외부 AI 연결 기능은 회사망에서 사용할 수 없어 제거했습니다.
+
 ## 검증과 도구 추가
 
 - 빌드 후 통합 검사를 다시 실행하려면 빌드 폴더의 `CHECK_WINDOWS.cmd`를 실행합니다. 검사 로그는 `%LOCALAPPDATA%\AnalysisSuite\selfcheck.txt`에 있습니다.

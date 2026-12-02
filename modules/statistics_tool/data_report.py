@@ -1,4 +1,4 @@
-"""Evidence-led summaries, offline reports and an optional constrained model adapter."""
+"""Evidence-led summaries and offline reports (no external AI or network connection)."""
 
 import base64
 import csv
@@ -6,12 +6,9 @@ import html
 import io
 import json
 import math
-import os
 import shutil
 import uuid
 from datetime import datetime
-from urllib.parse import urlparse
-import requests
 from data_stats import fmt, GROUP, PAIR, CROSS, MATRIX, STAGES
 from data_charts import WHY
 
@@ -109,54 +106,6 @@ def bar_html(data):
         )
         + "</div>"
     )
-
-
-def select_evidence(r, post=requests.post):
-    # The model chooses references only. No model-generated quantity or executable content enters a report.
-    url = os.getenv("ANALYSISSUITE_AI_URL", "")
-    key = os.getenv("ANALYSISSUITE_AI_KEY", "")
-    model = os.getenv("ANALYSISSUITE_AI_MODEL", "")
-    u = urlparse(url)
-    r["model_audit"] = {"상태": "로컬", "전송 항목": []}
-    if not model or u.scheme != "https" or not u.hostname or u.username or u.password:
-        return "승인된 HTTPS 모델 설정 없음 · 로컬 해석 적용"
-    packet = {"N": r["chart"]["n"], "effect": r["effect"], "p": r["p"], "CI": r["ci"]}
-    facts = {
-        "N": f"유효 측정 {packet['N']}개",
-        "effect": "관측 효과 " + fmt(r["effect"]),
-        "p": "p값 " + fmt(r["p"]),
-        "CI": "95% 구간 " + str(r["ci"]),
-    }
-    try:
-        r["model_audit"] = {"상태": "요청 시도", "전송 항목": list(packet)}
-        response = post(
-            url,
-            headers={"Authorization": "Bearer " + key} if key else {},
-            timeout=(4, 15),
-            allow_redirects=False,
-            json={
-                "model": model,
-                "messages": [
-                    {
-                        "role": "system",
-                        "content": "Choose up to three available non-null evidence keys for a brief. Reply with a JSON list of keys only.",
-                    },
-                    {"role": "user", "content": json.dumps(packet, allow_nan=False)},
-                ],
-            },
-        )
-        response.raise_for_status()
-        keys = json.loads(response.json()["choices"][0]["message"]["content"])
-        if (
-            not isinstance(keys, list)
-            or not 1 <= len(keys) <= 3
-            or any(k not in facts or packet[k] is None for k in keys)
-        ):
-            raise ValueError()
-        r["model_audit"]["상태"] = "근거 확인 완료"
-        return "선택 모델 근거 요약 · " + " / ".join(facts[k] for k in dict.fromkeys(keys))
-    except (requests.RequestException, KeyError, IndexError, TypeError, ValueError):
-        return "모델 연결·근거 검증 실패 · 로컬 해석 적용"
 
 
 def report_rows(r):

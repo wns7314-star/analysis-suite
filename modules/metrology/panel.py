@@ -1,5 +1,6 @@
 """Integrated manual FIB/SEM image metrology."""
 import math
+import os
 import tkinter as tk
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass,field
@@ -189,6 +190,11 @@ class Metrology:
                 self.open(files[0],0)
 
     def open(self,path,page):
+        # Use the case's own entry for this file: the same file can arrive as a short
+        # 8.3 path (C:/Users/ABCDEF~1/...) or with different letter case on Windows.
+        path=Path(path)
+        key=os.path.normcase(str(path.resolve()))
+        path=next((f for f in self.files if os.path.normcase(str(f.resolve()))==key),path)
         try:
             raster,digest,count=load_raster(path,page)
         except (OSError,ValueError,EOFError,Image.DecompressionBombError) as exc:
@@ -204,7 +210,8 @@ class Metrology:
         self.hover_point=None
         self.readout.set('')
         self.page.set(str(page+1))
-        self.picker.current(self.files.index(path))
+        if path in self.files:
+            self.picker.current(self.files.index(path))
         self.page_picker.configure(values=[str(n+1) for n in range(count)])
         if count>1:
             self.page_label.pack(side='left');self.page_picker.pack(side='left')

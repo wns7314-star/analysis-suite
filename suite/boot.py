@@ -6,6 +6,10 @@ from .core import BASE,user_dir
 
 
 def setup_runtime():
+    # Offline policy: ONNX Runtime (OCR) telemetry must be off in every tool process.
+    # This variable covers non-Windows builds; Windows ETW events are switched off by
+    # measurement_ocr_v2.disable_onnxruntime_telemetry() when the OCR engine starts.
+    os.environ['ORT_DISABLE_TELEMETRY'] = '1'
     if os.name == 'nt' and (BASE/'runtime/tcl').is_dir():
         os.environ['TCL_LIBRARY'] = str(BASE/'runtime/tcl/tcl8.6')
         os.environ['TK_LIBRARY'] = str(BASE/'runtime/tcl/tk8.6')

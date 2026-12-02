@@ -22,6 +22,7 @@ from measurement_ocr_v2 import (
     create_template_from_result,
     derive_group_order,
     export_excel,
+    identity_warnings,
     infer_identities,
     load_template,
     mark_duplicate_point_names,
@@ -874,6 +875,16 @@ class MeasurementAutomatorApp:
             messagebox.showinfo("검사 대상", "이미지 파일이나 폴더를 먼저 추가하세요.", parent=self.root)
             return
         if self.worker and self.worker.is_alive():
+            return
+        warnings = identity_warnings(infer_identities(self.paths))
+        if warnings and not messagebox.askyesno(
+            "파일명 확인",
+            "OCR 전에 파일명을 확인하세요. 잘못된 이미지가 다른 시료·순번 행에 들어갈 수 있습니다.\n\n"
+            + "\n".join("· " + text for text in warnings)
+            + "\n\n이대로 검사를 계속할까요?",
+            parent=self.root,
+        ):
+            self.status_var.set("파일명 확인 후 다시 검사하세요.")
             return
         self.cancel_event.clear()
         self.progress.configure(maximum=len(self.paths), value=0)

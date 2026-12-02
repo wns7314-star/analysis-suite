@@ -17,7 +17,14 @@ from pathlib import Path
 from unittest.mock import patch
 
 BASE=Path(__file__).resolve().parents[1]
-sys.path.insert(0,str(BASE))
+# The packaged runtime is CPython's embeddable build. Its python312._pth disables the
+# usual 'script folder on sys.path' rule, so checks/ must be added explicitly for the
+# test_* modules imported at the end of this file.
+sys.path[:0]=[str(BASE),str(Path(__file__).resolve().parent)]
+# Windows may report TEMP as a short 8.3 path (C:\\Users\\ABCDEF~1\\...) for long or
+# non-ASCII user names. The suite stores resolved long paths, so tests create their
+# files under the resolved temp folder to compare like with like.
+tempfile.tempdir=str(Path(tempfile.gettempdir()).resolve())
 from suite.boot import setup_runtime
 setup_runtime()
 from suite.core import Project,discover,project_list,start_tool

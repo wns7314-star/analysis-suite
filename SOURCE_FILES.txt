@@ -1,4 +1,5 @@
 .gitattributes
+.github/workflows/windows-build.yml
 .gitignore
 BUILD_WINDOWS.cmd
 CHECK_WINDOWS.cmd
@@ -67,6 +68,7 @@ modules/ocr/tests/benchmark_120_points.py
 modules/ocr/tests/benchmark_batch.py
 modules/ocr/tests/benchmark_regressions.py
 modules/ocr/tests/test_measurement_ocr_v2.py
+modules/ocr/tests/test_offline_policy.py
 modules/ocr/tests/test_ordering_v23.py
 modules/ocr/tests/test_regressions_v22.py
 modules/statistics_tool/data_charts.py
