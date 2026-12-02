@@ -81,6 +81,25 @@ class IdentityWarningTests(unittest.TestCase):
         self.assertIn("abc.png", warnings[0])
 
 
+class FilenameParsingTests(unittest.TestCase):
+    def test_sample_code_without_digit(self) -> None:
+        cases = {
+            "LotA_01.png": ("LotA", 1),
+            "Ref-02.tif": ("Ref", 2),
+            "Sample_A_01.png": ("Sample_A", 1),
+            "Sample_1_01.png": ("Sample_1", 1),
+            "S1_03.png": ("S1", 3),
+        }
+        for name, expected in cases.items():
+            with self.subTest(name=name):
+                identity = ocr.infer_identities([name])[0]
+                self.assertFalse(identity.inferred)
+                self.assertEqual((identity.sample_id, identity.image_index), expected)
+
+    def test_unreadable_name_still_falls_back(self) -> None:
+        self.assertTrue(ocr.infer_identities(["abc.png"])[0].inferred)
+
+
 class ScanConfirmationTests(unittest.TestCase):
     def test_declining_filename_warning_does_not_start_ocr(self) -> None:
         import queue

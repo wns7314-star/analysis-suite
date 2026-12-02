@@ -605,6 +605,17 @@ def split_sample_and_sequence(filename_or_stem: str) -> tuple[str, str]:
     match = LEADING_SAMPLE_RE.match(stem)
     if match:
         return match.group(1), stem[match.end() :]
+    # Names whose sample code has no digit (``LotA_01``, ``Ref-02``,
+    # ``Sample_A_01``): the first segment with a number is the image number when
+    # it is the last segment; otherwise it ends the sample code.  This matches
+    # how the image Excel tool groups the same files, so one analysis case reads
+    # the same sample code in both tools.
+    numbered = [i for i, (s, e) in enumerate(segments) if i and any(c.isdigit() for c in stem[s:e])]
+    if numbered:
+        k = numbered[0]
+        if k < len(segments) - 1:
+            return stem[: segments[k][1]], stem[segments[k + 1][0] :]
+        return stem[: segments[k - 1][1]], stem[segments[k][0] :]
     raise ValueError("파일명에서 시료와 이미지 순번을 구분할 수 없습니다.")
 
 
