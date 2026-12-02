@@ -460,7 +460,7 @@ class GUIWorkflowTests(unittest.TestCase):
                 return None
 
         app = object.__new__(gui.MeasurementAutomatorApp)
-        app.paths = [Path("sample.png")]
+        app.paths = [Path("S1_01.png")]
         app.results = []
         app.worker = None
         app.cancel_event = threading.Event()

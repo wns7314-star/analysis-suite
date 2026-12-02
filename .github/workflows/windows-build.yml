@@ -1,0 +1,51 @@
+name: Windows build and checks
+
+on:
+  workflow_dispatch:
+  push:
+    branches: ["main", "claude/**"]
+    paths-ignore: ["**.md"]
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: windows-2022
+    timeout-minutes: 60
+    env:
+      PYTHONUTF8: "1"
+      PYTHONIOENCODING: utf-8
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12.10"
+          architecture: x64
+
+      - name: Build portable package (includes integration self-check)
+        shell: pwsh
+        run: python tools/build_windows.py --output dist/AnalysisSuite
+
+      - name: Regression tests of image, OCR and EDS tools with the packaged runtime
+        shell: pwsh
+        run: |
+          Copy-Item -Recurse dist/AnalysisSuite/runtime runtime
+          ./runtime/python.exe -X utf8 tools/test_modules.py
+
+      - name: Launcher check
+        shell: pwsh
+        run: |
+          $out = Join-Path $env:RUNNER_TEMP "launcher.json"
+          $p = Start-Process -FilePath dist/AnalysisSuite/runtime/python.exe `
+               -ArgumentList @("-X","utf8","dist/AnalysisSuite/start.py","--check-launcher",$out) `
+               -Wait -PassThru -NoNewWindow
+          if ($p.ExitCode -ne 0) { exit $p.ExitCode }
+          Get-Content $out
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: AnalysisSuite_Windows_x64
+          path: dist/AnalysisSuite
+          retention-days: 30

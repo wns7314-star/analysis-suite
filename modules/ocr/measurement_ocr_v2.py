@@ -637,6 +637,31 @@ def infer_identities(paths: Iterable[str | os.PathLike[str]]) -> list[ImageIdent
     return identities
 
 
+def identity_warnings(identities: Sequence[ImageIdentity]) -> list[str]:
+    """Filename problems to confirm before OCR starts.
+
+    Same sample + same image number (``S1_01`` and ``S1_1``) or a filename whose
+    sample/number could not be read would put the wrong image in a row, so the
+    user is asked to check them before scanning instead of finding out later.
+    """
+
+    warnings: list[str] = []
+    seen: dict[tuple[str, int], list[str]] = {}
+    for identity in identities:
+        if identity.inferred:
+            continue
+        key = (unicodedata.normalize("NFKC", identity.sample_id).casefold(), identity.image_index)
+        seen.setdefault(key, []).append(identity.path.name)
+    for (_, number), names in seen.items():
+        if len(names) > 1:
+            warnings.append(f"같은 시료·순번({number}번) 파일이 여러 개: {', '.join(names)}")
+    unparsed = [identity.path.name for identity in identities if identity.inferred]
+    if unparsed:
+        shown = ", ".join(unparsed[:5]) + (f" 외 {len(unparsed) - 5}개" if len(unparsed) > 5 else "")
+        warnings.append(f"파일명에서 시료·순번을 읽지 못해 폴더명으로 임시 지정(*): {shown}")
+    return warnings
+
+
 def supported_image_paths(paths: Iterable[str | os.PathLike[str]]) -> list[Path]:
     return [item.path for item in infer_identities(paths)]
 
@@ -931,18 +956,48 @@ def is_scale_bar_candidate(rgb: np.ndarray, box: Box, attempt: OCRAttempt) -> bo
                for left in side_lines for right in side_lines if left != right)
 
 
+def disable_onnxruntime_telemetry() -> bool:
+    """Turn off ONNX Runtime telemetry on every platform.
+
+    ``ORT_DISABLE_TELEMETRY`` is honoured only by non-Windows builds.  Official
+    Windows builds emit ETW trace events unless the Python API below is called,
+    so the OCR engine calls it before any inference session is created.
+    """
+
+    os.environ["ORT_DISABLE_TELEMETRY"] = "1"
+    try:
+        import onnxruntime
+    except Exception:  # pragma: no cover - reported by RapidOCREngine
+        return False
+    disable = getattr(onnxruntime, "disable_telemetry_events", None)
+    if disable is None:
+        return False
+    disable()
+    return True
+
+
 class RapidOCREngine:
-    """In-process local OCR.  No image or OCR text is sent over the network."""
+    """In-process local OCR.  No image or OCR text is sent over the network.
+
+    Models are loaded only from the files bundled in the installed RapidOCR
+    package; automatic model download is never used, and ONNX Runtime telemetry
+    is disabled before the engine is created.
+    """
 
     def __init__(self) -> None:
-        os.environ["ORT_DISABLE_TELEMETRY"] = "1"
         try:
+            self.telemetry_disabled = disable_onnxruntime_telemetry()
             import rapidocr
             from rapidocr import RapidOCR
         except Exception as exc:  # pragma: no cover - environment dependent
             raise OCRUnavailableError(
-                "RapidOCR가 설치되지 않았습니다. START_HERE.py를 실행해 설치하세요."
+                "OCR 구성요소(RapidOCR)를 찾을 수 없습니다. 배포 폴더 전체를 다시 복사한 뒤 "
+                "CHECK_WINDOWS.cmd로 확인하세요."
             ) from exc
+        if not self.telemetry_disabled:
+            raise OCRUnavailableError(
+                "ONNX Runtime 원격 진단(텔레메트리)을 끌 수 없어 OCR을 시작하지 않습니다."
+            )
 
         model_root = Path(rapidocr.__file__).resolve().parent / "models"
         model_paths = {
