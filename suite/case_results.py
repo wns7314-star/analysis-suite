@@ -411,7 +411,7 @@ def ledger_extension(project, *, column_width=17.0, row_height=80.0):
 
 
 # ------------------------------------------------------------------ case report
-def build_report(project, titles=None):
+def build_report(project, titles=None, purpose=None):
     """Write 통합보고서 xlsx with every result the case has.  Returns the path."""
     import xlsxwriter
 
@@ -451,6 +451,8 @@ def build_report(project, titles=None):
             s.set_column(3, 3, 70)
             s.write(0, 0, f"통합 분석 보고서 · {project.name}", big)
             s.write(1, 0, f"작성 {datetime.now():%Y-%m-%d %H:%M} · 원본 {len(project.inputs())}개", muted)
+            if purpose:
+                s.write(2, 0, "목적 · " + purpose, book.add_format({"bold": True, "font_color": "#A50034"}))
             for col, name in enumerate(["단계", "도구", "상태", "핵심 내용"]):
                 s.write(3, col, name, head)
             row = 4

@@ -148,6 +148,33 @@ class CaseResults(unittest.TestCase):
             self.assertIn(["Fe", "미입력", 10.0, "미입력"], eds)
             self.assertEqual(report.parent, case.output_dir("report"))
 
+    def test_company_pptx_layout(self):
+        from pptx import Presentation
+        from suite.case_pptx import build_pptx
+
+        with tempfile.TemporaryDirectory() as d:
+            case, _ = make_case(Path(d), ocr=True, eds=True, didov=True)
+            path = build_pptx(case, purpose="이물 원인 확인")
+            deck = Presentation(path)
+            titles, purposes = [], []
+            for slide in deck.slides:
+                band = slide.shapes[0]
+                self.assertEqual(band.fill.type, 3)  # gradient
+                self.assertEqual(band.top, 0)
+                stops = band.fill.gradient_stops
+                self.assertEqual(str(stops[0].color.rgb), "A50034")
+                self.assertEqual(str(stops[len(stops) - 1].color.rgb), "FFFFFF")
+                texts = [sh.text_frame.text for sh in slide.shapes if sh.has_text_frame and sh.text_frame.text]
+                titles.append(texts[0])
+                purposes.append(next(t for t in texts if t.startswith("목적 · ")))
+            self.assertEqual(titles, ["패널 이물 A-01 분석 결과 요약", "사진·측정값", "측정값 (자동 읽기)",
+                                      "EDS 성분 비교 · 불량부 d1", "측정 데이터 분석 · CD (nm)"])
+            self.assertTrue(purposes[0].startswith("목적 · 이물 원인 확인\n결과 · 완료 3/6단계"))
+            self.assertIn("결과 · [차이 있음]", purposes[-1])
+            pictures = [sh for sh in deck.slides[1].shapes if sh.shape_type == 13]
+            self.assertEqual(len(pictures), 3)
+            self.assertEqual(path.suffix, ".pptx")
+
     def test_didov_result_in_report(self):
         with tempfile.TemporaryDirectory() as d:
             case, _ = make_case(Path(d), ocr=False, didov=True)
@@ -257,10 +284,14 @@ class HubFlow(unittest.TestCase):
                 self.assertEqual(hub.tool_tree.selection(), ("metrology",))
                 # Combined report from the overview.
                 hub.show_overview()
-                with patch("tkinter.messagebox.askyesno", return_value=False):
+                with patch("tkinter.messagebox.askyesno", return_value=False), \
+                        patch("suite.ui.ask_report_options", return_value=(["xlsx", "pptx"], "이물 원인 확인")):
                     hub.report_button.invoke()
-                reports = list(case.output_dir("report").glob("통합보고서_*.xlsx"))
-                self.assertEqual(len(reports), 1)
+                reports = sorted(p.suffix for p in case.output_dir("report").glob("통합보고서_*"))
+                self.assertEqual(reports, [".pptx", ".xlsx"])
+                with patch("suite.ui.ask_report_options", return_value=None):
+                    hub.report_button.invoke()
+                self.assertEqual(len(list(case.output_dir("report").glob("통합보고서_*"))), 2)
                 self.assertIn("통합 보고서", [hub.result_tree.item(i, "values")[1] for i in hub.result_tree.get_children()])
             finally:
                 with patch("tkinter.messagebox.askyesno", return_value=True):

@@ -15,6 +15,44 @@ from . import panels
 from . import case_results
 
 
+REPORT_FORMATS=[('Excel',['xlsx']),('PPT (회사 보고서 양식)',['pptx']),('Excel + PPT',['xlsx','pptx'])]
+
+
+def ask_report_options(parent,case_name,current=None):
+    """Ask which report files to make and the purpose line.  Returns (formats, purpose) or None."""
+    win=tk.Toplevel(parent)
+    win.title('통합 보고서 만들기')
+    win.transient(parent)
+    win.resizable(False,False)
+    body=ttk.Frame(win,padding=18)
+    body.pack(fill='both',expand=True)
+    ttk.Label(body,text=f'{case_name} · 저장된 결과를 한 파일로 묶습니다.',font=(theme.font_family(win),11,'bold')).pack(anchor='w')
+    ttk.Label(body,text='만들 형식',padding=(0,12,0,4)).pack(anchor='w')
+    labels=[label for label,_ in REPORT_FORMATS]
+    choice=tk.StringVar(win,value=next((label for label,f in REPORT_FORMATS if f==current),labels[0]))
+    for label in labels:
+        ttk.Radiobutton(body,text=label,value=label,variable=choice).pack(anchor='w',pady=1)
+    ttk.Label(body,text='보고 목적 (선택 · PPT 첫 장과 Excel 요약에 표시)',padding=(0,12,0,4)).pack(anchor='w')
+    purpose=tk.StringVar(win)
+    entry=ttk.Entry(body,textvariable=purpose,width=56)
+    entry.pack(anchor='w')
+    ttk.Label(body,text='비워 두면 ‘분석 건의 분석 결과를 단계별로 정리해 보고’로 작성합니다.',foreground=theme.MUTED).pack(anchor='w',pady=(4,0))
+    result={}
+    def ok():
+        result['value']=(dict(REPORT_FORMATS)[choice.get()],purpose.get().strip() or None)
+        win.destroy()
+    buttons=ttk.Frame(body)
+    buttons.pack(fill='x',pady=(16,0))
+    ttk.Button(buttons,text='취소',command=win.destroy).pack(side='right')
+    ttk.Button(buttons,text='만들기',style='Primary.TButton',command=ok).pack(side='right',padx=(0,6))
+    win.bind('<Return>',lambda _:ok())
+    win.bind('<Escape>',lambda _:win.destroy())
+    entry.focus_set()
+    win.grab_set()
+    parent.wait_window(win)
+    return result.get('value')
+
+
 class Hub:
     def __init__(self,root,root_dir=None):
         self.root=root
@@ -45,6 +83,7 @@ class Hub:
         self.poll_timer=root.after(1500,self._poll)
         root.protocol("WM_DELETE_WINDOW",self.request_close)
         panels.NAVIGATOR=self.open_in_tool
+        self.report_choice=['xlsx']
 
     def _widgets(self):
         theme.apply(self.root)
@@ -238,14 +277,27 @@ class Hub:
     def make_report(self):
         if not self.project:
             return
+        options=ask_report_options(self.root,self.project.name,self.report_choice)
+        if not options:
+            return
+        formats,purpose=options
+        self.report_choice=formats
         self.status.set('통합 보고서를 만드는 중입니다…')
         self.root.update_idletasks()
-        path=case_results.build_report(self.project,{t.id:t.title for t in self.tools})
+        titles={t.id:t.title for t in self.tools}
+        paths=[]
+        if 'xlsx' in formats:
+            paths.append(case_results.build_report(self.project,titles,purpose=purpose))
+        if 'pptx' in formats:
+            from .case_pptx import build_pptx
+            paths.append(build_pptx(self.project,titles,purpose=purpose))
         self.last_view=None
         self.refresh()
-        self.status.set(f'통합 보고서 저장 · {path.name}')
-        if messagebox.askyesno('통합 보고서',f'통합 보고서를 저장했습니다.\n\n{path.name}\n\n지금 열어 볼까요?',parent=self.root):
-            open_local(path)
+        names='\n'.join(p.name for p in paths)
+        self.status.set('통합 보고서 저장 · '+' / '.join(p.name for p in paths))
+        if messagebox.askyesno('통합 보고서',f'통합 보고서를 저장했습니다.\n\n{names}\n\n지금 열어 볼까요?',parent=self.root):
+            for path in paths:
+                open_local(path)
 
     def open_in_tool(self,tool_id,path=None):
         """Switch the work area to a tool; optionally open one file there."""

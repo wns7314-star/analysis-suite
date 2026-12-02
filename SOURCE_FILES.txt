@@ -86,6 +86,7 @@ start.py
 suite/__init__.py
 suite/adapters.py
 suite/boot.py
+suite/case_pptx.py
 suite/case_results.py
 suite/core.py
 suite/guides.py
