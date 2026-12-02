@@ -26,7 +26,7 @@ from data_stats import (
     STAGES,
 )
 from data_charts import choices, render, WHY
-from data_report import stage_text, select_evidence, export, report_rows, stage_bars
+from data_report import stage_text, export, report_rows, stage_bars
 
 NONE = "(없음)"
 BUNDLE_MET = "현재 건 · 전체 직접 측정 기록"
@@ -189,7 +189,6 @@ class App:
                 ("normal", "공정능력 분포 가정 확인"),
                 ("subgroup", "같은 시각은 합리적 부분군"),
                 ("invert", "맵 Y축 아래로 증가"),
-                ("model", "승인 모델에 집계 요약 전달"),
             ]
         ):
             v = tk.BooleanVar(inner)
@@ -403,7 +402,7 @@ class App:
 
         for k in ("unit", "reference", "LSL", "USL", "Target", "question", "vmin", "vmax"):
             self.var[k].set("")
-        for k in ("independent", "wide", "posthoc", "stable", "normal", "subgroup", "invert", "model"):
+        for k in ("independent", "wide", "posthoc", "stable", "normal", "subgroup", "invert"):
             self.var[k].set(False)
         self.var["grouptest"].set("자동")
         self.var["goal"].set("기술 요약")
@@ -502,8 +501,7 @@ class App:
         def work(check):
             r = analyze(t, c, check)
             check()
-            r["model"] = select_evidence(r) if c["model"] else "로컬 규칙 해석"
-            check()
+            r["model"] = "로컬 규칙 해석"
             kind = choices(r)[0]
             return r, kind, render(r, kind)
 

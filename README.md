@@ -28,7 +28,7 @@ Windows x64용 분석 결과 통합 프로그램입니다. 분석 건에 시료�
   - ONNX Runtime 원격 진단(텔레메트리)은 Windows에서는 환경변수만으로 꺼지지 않으므로 `onnxruntime.disable_telemetry_events()`를 호출합니다. 끌 수 없으면 OCR을 시작하지 않습니다.
   - `modules/ocr/tests/test_offline_policy.py`는 네트워크를 차단한 상태에서 OCR 판독이 정상 동작하는지 확인합니다.
 - **EDS**: 로컬 서버는 `127.0.0.1`에만 열립니다. 참고 문헌 링크는 사용자가 눌렀을 때만 열립니다.
-- **측정 데이터 분석(DIDOV)**: 기본은 로컬 해석입니다. `승인 모델에 집계 요약 전달`을 직접 켜고 관리자가 `ANALYSISSUITE_AI_URL`(HTTPS)·`ANALYSISSUITE_AI_MODEL`을 설정한 경우에만 N·효과·p값·신뢰구간 4개 집계값을 보냅니다. 원본 데이터·질문 문구는 보내지 않습니다.
+- **측정 데이터 분석(DIDOV)**: 모든 해석을 프로그램 안의 규칙으로 계산합니다. GPT 버전에 있던 선택형 외부 AI 연결 기능은 회사망에서 사용할 수 없어 제거했습니다.
 
 ## 검증과 도구 추가
 
