@@ -8,7 +8,7 @@ import re
 from datetime import date, datetime
 from pathlib import Path
 
-from insight_analyze import fmt
+from insight_analyze import TREND as TREND_KIND, fmt
 from insight_charts import render
 from insight_data import DATE, IDENT, KINDS, NUMBER, RATE, SKIP, TEXT
 
@@ -29,9 +29,18 @@ def _stem(result):
     return result.stem
 
 
+def _josa_obj(word):
+    """'추이를' / '불량률을' — object particle chosen by the last syllable."""
+    last = word.strip()[-1:]
+    if "가" <= last <= "힣":
+        return word + ("을" if (ord(last) - 0xAC00) % 28 else "를")
+    return word + "을(를)"
+
+
 def title_of(result):
     ds = result.dataset
-    return f"{Path(ds.path).stem} 데이터 분석 결과"
+    name = re.sub(r"[_]+", " ", Path(ds.path).stem).strip()
+    return f"{name} 데이터 분석 결과"
 
 
 def purpose_of(result):
@@ -262,19 +271,30 @@ def write_pptx(result, folder, charts=None):
         lines.append(("눈에 띄는 차이·변화가 없습니다.", dict(size=13)))
     _text(s, MARGIN, BODY_TOP + Inches(0.95), BODY_W, BODY_H - Inches(0.95), lines)
     for f in result.top:
-        s = deck.slide(f.title, f"{f.kind} · {f.title}을(를) 확인", f.headline)
+        s = deck.slide(f.title, f"{f.kind} · {_josa_obj(f.title)} 확인", f.headline)
         left_w = int(BODY_W * 0.6)
         if charts.get(f.key):
             _picture(s, io.BytesIO(charts[f.key]), MARGIN, BODY_TOP, left_w, int(BODY_H))
         side = MARGIN + left_w + Inches(0.25)
         width = BODY_W - left_w - Inches(0.25)
         text = [("근거", dict(size=13, bold=True))] + [("•  " + d, dict(size=11)) for d in f.details]
-        _text(s, side, BODY_TOP, width, Inches(2.6), text)
+        text_h = min(Inches(2.6), Inches(0.45) + Inches(0.4) * len(f.details))
+        _text(s, side, BODY_TOP, width, text_h, text)
         if f.table:
             header, rows = f.table
-            rows = rows[:8]
-            _table(s, side, BODY_TOP + Inches(2.7), width, header[:3], [r[:3] for r in rows], size=9,
-                   left_cols=(0,))
+            top = BODY_TOP + text_h + Inches(0.15)
+            room = BODY_TOP + BODY_H - Inches(0.35) - top
+            fit = max(3, int(room / Inches(0.34)) - 1)
+            cols = min(len(header), 5)
+            cut = len(rows) > fit or len(header) > cols
+            # Periods: the latest ones matter most.  Other tables are already sorted by size.
+            rows = rows[-fit:] if f.kind == TREND_KIND else rows[:fit]
+            _table(s, side, top, width, header[:cols], [r[:cols] for r in rows],
+                   size=9 if cols <= 3 else 8, left_cols=(0,))
+            if cut:
+                note = ("최근 기간만 표시 · " if f.kind == TREND_KIND and len(f.table[1]) > fit else "")
+                _text(s, side, BODY_TOP + BODY_H - Inches(0.3), width, Inches(0.3),
+                      [(note + "표 전체는 Excel 보고서의 ‘분석 결과’ 시트에 있습니다.", dict(size=9, color=MUTED))])
     s = deck.slide("데이터 품질 · 엑셀을 읽은 방식", "분석 결과를 믿고 쓸 수 있는지 데이터 상태를 확인",
                    result.quality[0])
     lines = [("데이터 품질", dict(size=14, bold=True))] + [("•  " + q, dict(size=12)) for q in result.quality]

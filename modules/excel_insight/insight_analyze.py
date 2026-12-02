@@ -597,8 +597,10 @@ def cross(ds, c1, c2, measure):
 
 def counts(ds, category):
     c = Counter(str(v) for v in category.values if v is not None)
-    if len(c) < 2:
-        return None
+    if len(c) < 2 or ds.reshaped:
+        return None  # a reshaped period table has one row per item and period by construction
+    if max(c.values()) <= min(c.values()) * 1.1:
+        return None  # every group has about the same number of rows: nothing to say
     total = sum(c.values())
     order = [k for k, _ in c.most_common()]
     top = order[0]
