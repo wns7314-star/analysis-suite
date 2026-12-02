@@ -24,6 +24,7 @@ RED = RGBColor(0xA5, 0x00, 0x34)
 RED_MID = RGBColor(0xD9, 0x5A, 0x6E)
 WHITE = RGBColor(0xFF, 0xFF, 0xFF)
 INK = RGBColor(0x22, 0x22, 0x22)
+BLACK = RGBColor(0x00, 0x00, 0x00)
 MUTED = RGBColor(0x6B, 0x6B, 0x6B)
 LINE = RGBColor(0xD0, 0xD0, 0xD0)
 HEAD = RGBColor(0x59, 0x59, 0x59)
@@ -34,9 +35,9 @@ FONT = "맑은 고딕"
 
 SLIDE_W, SLIDE_H = Inches(13.333), Inches(7.5)
 MARGIN = Inches(0.45)
-BAND_H = Inches(0.95)
-PURPOSE_TOP, PURPOSE_H = Inches(1.1), Inches(0.85)
-BODY_TOP = Inches(2.1)
+BAND_H = Inches(0.82)
+PURPOSE_TOP, PURPOSE_H = Inches(0.97), Inches(0.85)
+BODY_TOP = Inches(1.97)
 BODY_H = SLIDE_H - BODY_TOP - Inches(0.45)
 BODY_W = SLIDE_W - 2 * MARGIN
 TABLE_ROWS = 12
@@ -88,14 +89,14 @@ def _band(slide, title):
     stops[0].position = 0.0
     stops[1].color.rgb = WHITE
     stops[1].position = 1.0
-    # A middle stop keeps the left half clearly red so the white title stays readable.
+    # A middle stop keeps the left half clearly red.
     first = stops._gsLst[0]
     mid = copy.deepcopy(first)
     first.addnext(mid)
     mid.set("pos", "55000")
     mid[0].set("val", str(RED_MID))
     band.shadow.inherit = False
-    _text(slide, MARGIN, 0, Inches(8.6), BAND_H, title, size=24, bold=True, color=WHITE,
+    _text(slide, MARGIN, 0, Inches(8.6), BAND_H, title, size=24, bold=True, color=BLACK,
           anchor=MSO_ANCHOR.MIDDLE)
 
 

@@ -164,6 +164,9 @@ class CaseResults(unittest.TestCase):
                 stops = band.fill.gradient_stops
                 self.assertEqual(str(stops[0].color.rgb), "A50034")
                 self.assertEqual(str(stops[len(stops) - 1].color.rgb), "FFFFFF")
+                self.assertEqual(band.height, 749808)  # 0.82 inch
+                title_run = slide.shapes[1].text_frame.paragraphs[0].runs[0]
+                self.assertEqual((str(title_run.font.color.rgb), title_run.font.bold), ("000000", True))
                 texts = [sh.text_frame.text for sh in slide.shapes if sh.has_text_frame and sh.text_frame.text]
                 titles.append(texts[0])
                 purposes.append(next(t for t in texts if t.startswith("목적 · ")))
