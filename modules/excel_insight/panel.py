@@ -100,9 +100,9 @@ class InsightApp:
         self.columns.heading("how", text="집계")
         self.columns.heading("empty", text="빈 칸")
         self.columns.column("#0", width=150)
-        self.columns.column("kind", width=62, anchor="center")
-        self.columns.column("how", width=50, anchor="center")
-        self.columns.column("empty", width=50, anchor="e")
+        self.columns.column("kind", width=64, anchor="center", stretch=False)
+        self.columns.column("how", width=52, anchor="center", stretch=False)
+        self.columns.column("empty", width=56, anchor="center", stretch=False)
         self.columns.pack(fill="both", expand=True)
         self.columns.bind("<<TreeviewSelect>>", self.show_column)
         edit = ttk.Frame(left)
@@ -144,15 +144,16 @@ class InsightApp:
 
         split = ttk.PanedWindow(self.all_tab, orient="horizontal")
         split.pack(fill="both", expand=True)
-        self.finding_list = ttk.Treeview(split, columns=("kind",), show="tree headings", height=16)
-        self.finding_list.heading("#0", text="분석")
-        self.finding_list.heading("kind", text="종류")
-        self.finding_list.column("#0", width=220)
-        self.finding_list.column("kind", width=70, anchor="center")
+        self.finding_list = ttk.Treeview(split, show="tree headings", height=16)
+        self.finding_list.heading("#0", text="분석 (종류)")
+        self.finding_list.column("#0", width=250, minwidth=180)
         self.finding_list.bind("<<TreeviewSelect>>", self.show_finding)
         split.add(self.finding_list, weight=1)
         detail = tk.Frame(split, bg=theme.PAPER, padx=12, pady=8)
         split.add(detail, weight=3)
+        self.detail = detail
+        self.detail_width = 620
+        detail.bind("<Configure>", self.resize_detail)
         self.detail_title = tk.Label(detail, text="", bg=theme.PAPER, fg=theme.INK, font=(family, 12, "bold"),
                                      wraplength=620, justify="left", anchor="w")
         self.detail_title.pack(fill="x")
@@ -367,7 +368,7 @@ class InsightApp:
             self.top_rows.append((f.key, row, text))
         self.finding_list.delete(*self.finding_list.get_children())
         for f in result.findings:
-            self.finding_list.insert("", "end", iid=f.key, text=f.title, values=(f.kind,))
+            self.finding_list.insert("", "end", iid=f.key, text=f"[{f.kind}] {f.title}")
         self.quality_text.configure(
             text="데이터 품질\n" + "\n".join("· " + q for q in result.quality)
             + "\n\n엑셀을 읽은 방식\n" + ("\n".join("· " + n for n in ds.notes) or "· 특별히 바꾼 내용이 없습니다."))
@@ -414,7 +415,10 @@ class InsightApp:
         for child in row.winfo_children():
             if isinstance(child, tk.Label) and child.cget("fg") == theme.INK:
                 child.configure(bg="#FBEEF1")
-        self.top_picture.configure(image=self.photo(key) or "")
+        self.root.update_idletasks()
+        width = max(320, self.top_tab.winfo_width() - 40)
+        height = max(180, self.top_tab.winfo_height() - self.top_list.winfo_reqheight() - 40)
+        self.top_picture.configure(image=self.photo(key, width, min(height, 420)) or "")
 
     def show_finding(self, _=None):
         sel = self.finding_list.selection()
@@ -423,7 +427,16 @@ class InsightApp:
         f = next(x for x in self.result.findings if x.key == sel[0])
         self.detail_title.configure(text=f.headline)
         self.detail_text.configure(text="\n".join("· " + d for d in f.details))
-        self.detail_picture.configure(image=self.photo(f.key, 640, 360) or "")
+        self.detail_picture.configure(image=self.photo(f.key, self.detail_width, 360) or "")
+
+    def resize_detail(self, event):
+        width = max(300, event.width - 28)
+        if abs(width - self.detail_width) < 24:
+            return
+        self.detail_width = width
+        self.detail_title.configure(wraplength=width)
+        self.detail_text.configure(wraplength=width)
+        self.show_finding()
 
     def show_column(self, _=None):
         sel = self.columns.selection()
