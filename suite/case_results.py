@@ -27,6 +27,8 @@ STEPS = [
     ("비교·판단", "comparison"),
     ("비교·판단", "statistics_tool"),
 ]
+# Tools that are not steps of a structure-analysis case get their own menu group.
+EXTRA_GROUPS = {"excel_insight": "데이터 리포트"}
 REPORT_TOOL = "report"
 OCR_SHEET = "측정 데이터"
 VALUE_HEADER = re.compile(r"^(?P<name>.+?)\s*\((?P<unit>[^()]+)\)$")

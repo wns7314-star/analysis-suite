@@ -548,6 +548,7 @@ from test_data_analysis import MeasurementAnalysis, MeasurementPanel
 from test_comparison import ComparisonMath, ComparisonWorkflow
 from test_metrology import MetrologyGeometry, MetrologyWorkflow, GreenMarkerCalibration
 from test_user_flow import Verdicts, CaseResults, HubFlow, NoReferenceCycles
+from test_excel_insight import StructureReading, Findings, Reports, Screen as InsightScreen
 
 if __name__=='__main__':
     unittest.main(verbosity=2)

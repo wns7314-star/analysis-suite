@@ -258,7 +258,7 @@ class HubFlow(unittest.TestCase):
                 hub.reload_projects(case.id)
                 root.update()
                 groups = [hub.tool_tree.item(i, "text") for i in hub.tool_tree.get_children()]
-                self.assertEqual([g.split()[-1] for g in groups], ["정리", "측정", "성분", "비교·판단"])
+                self.assertEqual([g.split()[-1] for g in groups], ["정리", "측정", "성분", "비교·판단", "리포트"])
                 self.assertTrue(hub.tool_tree.item("ocr", "text").startswith("✓"))
                 self.assertFalse(hub.tool_tree.item("image", "text").startswith("✓"))
                 self.assertEqual(hub.metrics[2].get(), "2/6")
