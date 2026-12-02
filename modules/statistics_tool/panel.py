@@ -1,0 +1,614 @@
+"""In-process Tk panel for a case's measurement tables."""
+
+import io
+import json
+import queue
+import threading
+import tkinter as tk
+from pathlib import Path
+from tkinter import ttk, filedialog
+from PIL import Image, ImageTk
+from suite import theme
+from data_input import read_table, json_records, sheets, role, heading_unit
+from data_stats import (
+    analyze,
+    fmt,
+    MODES,
+    suggest,
+    DIST,
+    GROUP,
+    PAIR,
+    CORR,
+    MATRIX,
+    CROSS,
+    TIME,
+    MAP,
+    STAGES,
+)
+from data_charts import choices, render, WHY
+from data_report import stage_text, select_evidence, export, report_rows, stage_bars
+
+NONE = "(없음)"
+BUNDLE_MET = "현재 건 · 전체 직접 측정 기록"
+BUNDLE_CMP = "현재 건 · 전체 정량 비교 기록"
+
+
+class App:
+    def __init__(self, parent, project, tool):
+        self.parent, self.project = parent, project
+        self.table = self.result = self.png = None
+        self.files = {}
+        self.roles = {}
+        self.filters = {}
+        self.options = {}
+        self.var = {}
+        self.frames = []
+        self.tasks = queue.Queue()
+        self.generation = 0
+        self.busy = False
+        self.closed = False
+        self.guard = True
+        self.stop_event = None
+        self.body = ttk.Frame(parent, padding=5)
+        self.body.pack(fill="both", expand=True)
+        theme.banner(self.body, "측정 데이터 분석", project.name)
+        top = ttk.Frame(self.body)
+        top.pack(fill="x", pady=3)
+        self.source = ttk.Combobox(top, state="readonly", width=32)
+        self.source.pack(side="left", fill="x", expand=True)
+        self.source.bind("<<ComboboxSelected>>", self.source_change)
+        ttk.Button(top, text="파일 추가", command=self.add).pack(side="left")
+        self.runbutton = ttk.Button(top, text="분석 요청", command=self.run, style="Primary.TButton")
+        self.runbutton.pack(side="left")
+        ttk.Button(top, text="취소", command=self.cancel).pack(side="left")
+        self.savebutton = ttk.Button(top, text="결과 저장", command=self.save, state="disabled")
+        self.savebutton.pack(side="left")
+        self.status = tk.StringVar(parent, value="CSV/XLSX 또는 현재 분석 건의 기록을 선택하세요.")
+        ttk.Label(self.body, textvariable=self.status, wraplength=870).pack(side="bottom", fill="x")
+        self.tabs = ttk.Notebook(self.body)
+        self.tabs.pack(fill="both", expand=True)
+        setup = ttk.Frame(self.tabs)
+        self.tabs.add(setup, text="입력·설정")
+        canvas = tk.Canvas(setup, highlightthickness=0)
+        sb = ttk.Scrollbar(setup, orient="vertical", command=canvas.yview)
+        sb.pack(side="right", fill="y")
+        canvas.pack(fill="both", expand=True, side="left")
+        canvas.configure(yscrollcommand=sb.set)
+        inner = ttk.Frame(canvas, padding=6)
+        win = canvas.create_window(0, 0, window=inner, anchor="nw")
+        inner.bind("<Configure>", lambda e: canvas.configure(scrollregion=canvas.bbox("all")))
+        canvas.bind("<Configure>", lambda e: canvas.itemconfigure(win, width=e.width))
+        self.sheetbox = tk.Listbox(inner, selectmode="extended", exportselection=False, height=3)
+        ttk.Label(
+            inner, text="시트 선택 · Ctrl로 여러 시트를 선택하면 동일한 관측 단위로 병합합니다."
+        ).pack(anchor="w")
+        self.sheetbox.pack(fill="x")
+        self.sheetbox.bind("<<ListboxSelect>>", lambda e: self.invalidate_input())
+        line = ttk.Frame(inner)
+        line.pack(fill="x", pady=3)
+        for key, title, default in [
+            ("header", "헤더 행 (0 자동)", "0"),
+            ("depth", "헤더 줄", "1"),
+            ("start", "첫 데이터 행 (0 자동)", "0"),
+            ("end", "마지막 (0 끝)", "0"),
+        ]:
+            ttk.Label(line, text=title).pack(side="left")
+            v = tk.StringVar(inner, value=default)
+            self.var[key] = v
+            ttk.Entry(line, textvariable=v, width=4).pack(side="left", padx=2)
+            v.trace_add("write", lambda *_: self.invalidate_input())
+        ttk.Button(line, text="구조 읽기", command=self.load).pack(side="right")
+        self.cols = ttk.Treeview(
+            inner,
+            columns=("name", "role", "reason", "examples", "filter"),
+            show="headings",
+            height=5,
+            selectmode="browse",
+        )
+        for k, title, width in [
+            ("name", "열", 125),
+            ("role", "역할", 66),
+            ("reason", "추천 근거", 155),
+            ("examples", "앞 3개 관측값", 170),
+            ("filter", "적용 필터", 85),
+        ]:
+            self.cols.heading(k, text=title)
+            self.cols.column(k, width=width, minwidth=48)
+        self.cols.pack(fill="x")
+        self.cols.bind("<<TreeviewSelect>>", self.column_selected)
+        line = ttk.Frame(inner)
+        line.pack(fill="x", pady=2)
+        ttk.Label(line, text="선택 열 역할").pack(side="left")
+        from data_input import ROLES
+
+        self.rolebox = ttk.Combobox(line, values=ROLES, width=9, state="readonly")
+        self.rolebox.pack(side="left")
+        self.rolebox.bind("<<ComboboxSelected>>", self.set_role)
+        ttk.Label(line, text="  포함할 값").pack(side="left")
+        self.filterbox = ttk.Combobox(line, width=18)
+        self.filterbox.pack(side="left")
+        ttk.Button(line, text="필터 적용", command=self.apply_filter).pack(side="left")
+        ttk.Button(line, text="필터 해제", command=lambda: self.apply_filter(clear=True)).pack(
+            side="left"
+        )
+        grid = ttk.Frame(inner)
+        grid.pack(fill="x", pady=4)
+        for j in (1, 3):
+            grid.columnconfigure(j, weight=1)
+        fields = [
+            ("mode", "분석 질문 유형", MODES),
+            ("x", "조건 X / 시간 / 가로 좌표", []),
+            ("id", "독립 시료 / 대응 키", []),
+            ("lot", "상위 Lot 키", []),
+            ("unitcol", "측정 단위 열", []),
+            ("unit", "기본 단위 · 규격 입력 단위", None),
+            ("reference", "기준 그룹 (선택)", None),
+            ("ycoord", "세로 좌표 열", []),
+            ("correlation", "상관 방식", ["Pearson", "Spearman"]),
+            ("goal", "최적화 목표", ["기술 요약", "작게", "크게", "목표 근접"]),
+            ("LSL", "규격 하한 LSL", None),
+            ("USL", "규격 상한 USL", None),
+            ("Target", "목표 Target", None),
+            ("question", "분석 질문 / 보고서 제목", None),
+            ("vmin", "맵 공통 색상 최소", None),
+            ("vmax", "맵 공통 색상 최대", None),
+            ("grouptest", "3그룹 이상 검정", ["자동", "일원 ANOVA", "Welch ANOVA", "Kruskal–Wallis"]),
+        ]
+        for i, (k, title, values) in enumerate(fields):
+            rr = i // 2
+            cc = i % 2 * 2
+            ttk.Label(grid, text=title).grid(row=rr, column=cc, sticky="w", padx=2)
+            v = tk.StringVar(inner, value=(values[0] if values else NONE if values == [] else ""))
+            self.var[k] = v
+            wid = (
+                ttk.Entry(grid, textvariable=v)
+                if values is None
+                else ttk.Combobox(grid, textvariable=v, values=values, state="readonly", width=14)
+            )
+            wid.grid(row=rr, column=cc + 1, sticky="ew", padx=3, pady=1)
+            if values == []:
+                self.options[k] = wid
+            v.trace_add("write", lambda *_: self.invalidate_result())
+        ttk.Button(grid, text="질문으로 설정 추천", command=self.recommend).grid(
+            row=8, column=3, sticky="e"
+        )
+        ttk.Label(
+            inner, text="측정값 Y · 상관 행렬 또는 동일 항목의 가로 반복 열은 Ctrl로 다중 선택"
+        ).pack(anchor="w")
+        self.ybox = tk.Listbox(inner, height=4, selectmode="extended", exportselection=False)
+        self.ybox.pack(fill="x")
+        self.ybox.bind("<<ListboxSelect>>", lambda e: self.invalidate_result())
+        checks = ttk.Frame(inner)
+        checks.pack(fill="x")
+        for i, (k, title) in enumerate(
+            [
+                ("independent", "각 행이 독립 시료임을 확인"),
+                ("wide", "선택 Y는 같은 항목의 반복 위치"),
+                ("posthoc", "그룹 쌍별 Holm 보정"),
+                ("stable", "시간 순서·공정 안정성 확인"),
+                ("normal", "공정능력 분포 가정 확인"),
+                ("subgroup", "같은 시각은 합리적 부분군"),
+                ("invert", "맵 Y축 아래로 증가"),
+                ("model", "승인 모델에 집계 요약 전달"),
+            ]
+        ):
+            v = tk.BooleanVar(inner)
+            self.var[k] = v
+            ttk.Checkbutton(checks, text=title, variable=v, command=self.invalidate_result).grid(
+                row=i // 3, column=i % 3, sticky="w"
+            )
+        self.chartvar = tk.StringVar(parent)
+        self.pictures = []
+        for stage in STAGES:
+            f = ttk.Frame(self.tabs, padding=6)
+            self.tabs.add(f, text=stage)
+            title = ttk.Label(
+                f, text="입력·설정에서 분석 요청을 누르세요.", wraplength=825, justify="left"
+            )
+            title.pack(fill="x")
+            if stage == "Design":
+                self.chartbox = ttk.Combobox(f, textvariable=self.chartvar, state="readonly", width=34)
+                self.chartbox.pack(anchor="w")
+                self.chartbox.bind("<<ComboboxSelected>>", lambda e: self.redraw())
+            if stage in ("Design", "Optimize"):
+                pic = ttk.Label(f)
+                pic.pack()
+            else:
+                pic = tk.Canvas(f, height=110, background="#f5faf8", highlightthickness=0)
+                pic.pack(fill="x")
+            txt = tk.Text(f, wrap="word", height=5, relief="flat")
+            txt.pack(fill="both", expand=True)
+            self.frames.append((title, pic, txt))
+        self.guard = False
+        self.panel_shown()
+        self.timer = parent.after(80, self.poll)
+
+    def panel_shown(self):
+        old = self.source.get()
+        files = {}
+        for p in self.project.inputs():
+            if p.suffix.lower() in (".xlsx", ".csv", ".json") and p.is_file():
+                files[str(p)] = [p]
+        for p, tool, _ in self.project.results():
+            if tool == "ocr" and p.suffix.lower() == ".xlsx":
+                files[str(p)] = [p]
+        for key, sub, name in [
+            (BUNDLE_MET, "metrology", "측정기록.json"),
+            (BUNDLE_CMP, "comparison", "비교기록.json"),
+        ]:
+            paths = sorted(
+                p
+                for p in self.project.output_dir(sub).glob("*/" + name)
+                if not p.parent.name.startswith(".")
+            )
+            if paths:
+                files[key] = paths
+                for p in paths:
+                    files[str(p)] = [p]
+        self.files = files
+        self.source.configure(values=list(files))
+        if old not in files:
+            self.source.set(next(iter(files), ""))
+            self.source_change()
+
+    def add(self):
+        files = filedialog.askopenfilenames(
+            parent=self.parent, filetypes=[("측정 파일", "*.csv *.xlsx *.json")]
+        )
+        if files:
+            self.project.add_inputs(files)
+            self.panel_shown()
+            self.source.set(str(Path(files[0]).resolve()))
+            self.source_change()
+
+    def source_change(self, *_):
+        self.invalidate_input()
+        self.sheetbox.delete(0, "end")
+        paths = self.files.get(self.source.get(), [])
+        try:
+            names = sheets(paths[0]) if paths else []
+            if {"측정 데이터", "전체 검출 목록", "검토 필요", "설정 정보"} <= set(names):
+                names = ["측정 데이터"]
+            for name in names:
+                self.sheetbox.insert("end", name)
+            if names:
+                self.sheetbox.selection_set(0)
+        except Exception as exc:
+            self.status.set("파일 열기 실패 · " + str(exc))
+
+    def invalidate_result(self, *_):
+        if self.guard:
+            return
+        if self.stop_event:
+            self.stop_event.set()
+        self.generation += 1
+        self.busy = False
+        if self.result is not None:
+            self.result = self.png = None
+            self.status.set("설정이 변경되었습니다. 다시 분석 요청을 누르세요.")
+            self.savebutton.configure(state="disabled")
+            for title, pic, txt in self.frames:
+                title.configure(text="새 설정으로 다시 분석해 주세요.")
+                if isinstance(pic, tk.Canvas):
+                    pic.delete("all")
+                else:
+                    pic.configure(image="")
+                self.set_text(txt, "")
+        self.runbutton.configure(state="normal")
+
+    def invalidate_input(self):
+        if self.guard:
+            return
+        self.invalidate_result()
+        self.table = None
+        self.tabs.select(0)
+        self.cols.delete(*self.cols.get_children())
+        self.ybox.delete(0, "end")
+
+    def job(self, fn, done, msg):
+        self.generation += 1
+        token = self.generation
+        self.busy = True
+        self.runbutton.configure(state="disabled")
+        self.status.set(msg)
+        event = threading.Event()
+        self.stop_event = event
+
+        def check():
+            if event.is_set():
+                raise InterruptedError("요청 취소")
+
+        def work():
+            try:
+                check()
+                res = fn(check)
+                check()
+                self.tasks.put((token, done, res, None))
+            except Exception as exc:
+                self.tasks.put((token, done, None, str(exc) or type(exc).__name__))
+
+        threading.Thread(target=work, daemon=True).start()
+
+    def poll(self):
+        while not self.tasks.empty():
+            token, done, res, err = self.tasks.get()
+            if token != self.generation:
+                continue
+            self.busy = False
+            self.runbutton.configure(state="normal")
+            try:
+                if err:
+                    self.status.set("확인 필요 · " + err)
+                else:
+                    done(res)
+            except Exception as exc:
+                self.status.set("표시 실패 · " + str(exc))
+        if not self.closed:
+            self.timer = self.parent.after(80, self.poll)
+
+    def cancel(self):
+        if self.stop_event:
+            self.stop_event.set()
+        self.generation += 1
+        self.busy = False
+        self.runbutton.configure(state="normal")
+        self.status.set("현재 요청을 취소했습니다.")
+
+    def load(self):
+        paths = self.files.get(self.source.get(), [])
+        if not paths:
+            self.status.set("측정 파일을 먼저 등록하세요.")
+            return
+        self.invalidate_input()
+        try:
+            params = [int(self.var[k].get()) for k in ("header", "depth", "start", "end")]
+            if min(params) < 0 or params[1] < 1:
+                raise ValueError()
+        except ValueError:
+            self.status.set("헤더·범위는 0 이상의 정수, 헤더 줄은 1 이상입니다.")
+            return
+        names = [self.sheetbox.get(i) for i in self.sheetbox.curselection()]
+        if not names:
+            self.status.set("원본 시트를 선택하세요.")
+            return
+        self.job(
+            lambda check: (
+                json_records(paths)
+                if paths[0].suffix.lower() == ".json"
+                else read_table(paths[0], names, *params)
+            ),
+            self.loaded,
+            "데이터 구조를 읽고 있습니다…",
+        )
+
+    def loaded(self, t):
+        self.guard = True
+        self.table = t
+        self.filters = {}
+        self.roles = {}
+        self.ybox.delete(0, "end")
+        self.cols.delete(*self.cols.get_children())
+        for i, k in enumerate(t.columns):
+            vals = [r[k] for r in t.rows[:100]]
+            kind, reason = role(k, vals)
+            self.roles[k] = kind
+            self.cols.insert("", "end", iid=str(i), values=(k, kind, reason, " · ".join(vals[:3]), ""))
+            self.ybox.insert("end", k)
+        for k, w in self.options.items():
+            w.configure(values=[NONE, *t.columns])
+            self.var[k].set(NONE)
+
+        def first(kind):
+            return next((k for k in t.columns if self.roles[k] == kind), NONE)
+
+        for k in ("unit", "reference", "LSL", "USL", "Target", "question", "vmin", "vmax"):
+            self.var[k].set("")
+        for k in ("independent", "wide", "posthoc", "stable", "normal", "subgroup", "invert", "model"):
+            self.var[k].set(False)
+        self.var["grouptest"].set("자동")
+        self.var["goal"].set("기술 요약")
+        self.var["mode"].set(DIST)
+        self.var["correlation"].set("Pearson")
+        self.var["unitcol"].set(first("단위"))
+        self.var["id"].set(
+            next(
+                (k for k in t.columns if any(s in k.casefold() for s in ("panel", "패널", "시료번호"))),
+                NONE,
+            )
+        )
+        self.var["lot"].set(next((k for k in t.columns if "lot" in k.lower()), NONE))
+        self.recommend()
+        if "쌍 ID" in t.columns and any(r.get("쌍 ID") for r in t.rows):
+            self.var["id"].set("쌍 ID")
+            self.var["reference"].set("정상")
+        self.guard = False
+        self.status.set(
+            f"{len(t.rows)}행 · {len(t.columns)}열. Y, 조건, 독립 단위와 분석 유형을 확인하고 분석 요청을 누르세요."
+        )
+
+    def recommend(self):
+        if self.table is None:
+            return
+        mode, x, ycoord, ys = suggest(self.table, self.roles, self.var["question"].get())
+        self.var["mode"].set(mode)
+        self.var["x"].set(x or NONE)
+        self.var["ycoord"].set(ycoord or NONE)
+        self.var["reference"].set("정상" if mode == PAIR else "")
+        self.ybox.selection_clear(0, "end")
+        for y in ys:
+            self.ybox.selection_set(self.table.columns.index(y))
+        self.var["unit"].set(heading_unit(ys[0]) if len(ys) == 1 else "")
+        self.invalidate_result()
+        if not self.guard:
+            self.status.set("추천을 적용했습니다. Y·X와 시료 단위를 확인한 뒤 분석을 요청하세요.")
+
+    def column_selected(self, *_):
+        if not self.cols.selection() or self.table is None:
+            return
+        k = self.table.columns[int(self.cols.selection()[0])]
+        self.rolebox.set(self.roles[k])
+        self.filterbox.configure(values=list(dict.fromkeys(r[k] for r in self.table.rows))[:1000])
+        self.filterbox.set(self.filters.get(k, ""))
+
+    def set_role(self, *_):
+        if not self.cols.selection():
+            return
+        idx = self.cols.selection()[0]
+        k = self.table.columns[int(idx)]
+        self.roles[k] = self.rolebox.get()
+        self.cols.set(idx, "role", self.roles[k])
+        self.invalidate_result()
+
+    def apply_filter(self, clear=False):
+        if not self.cols.selection():
+            return
+        idx = self.cols.selection()[0]
+        k = self.table.columns[int(idx)]
+        if clear:
+            self.filters.pop(k, None)
+            self.filterbox.set("")
+        else:
+            self.filters[k] = self.filterbox.get()
+        self.cols.set(idx, "filter", self.filters.get(k, ""))
+        self.invalidate_result()
+
+    def config(self):
+        c = {k: (v.get() if v.get() != NONE else "") for k, v in self.var.items()}
+        for k in ("vmin", "vmax"):
+            c[k] = float(c[k]) if str(c[k]).strip() else None
+        if (c["vmin"] is None) != (c["vmax"] is None) or (
+            c["vmin"] is not None and not c["vmin"] < c["vmax"]
+        ):
+            raise ValueError("공통 색상 최솟값과 최댓값을 확인하세요.")
+        c["ys"] = [self.ybox.get(i) for i in self.ybox.curselection()]
+        c["filters"] = dict(self.filters)
+        c["roles"] = dict(self.roles)
+        return c
+
+    def run(self):
+        if self.busy:
+            return
+        if self.table is None:
+            self.load()
+            return
+        try:
+            c = self.config()
+        except ValueError as exc:
+            self.status.set(str(exc))
+            return
+        self.invalidate_result()
+        t = self.table
+
+        def work(check):
+            r = analyze(t, c, check)
+            check()
+            r["model"] = select_evidence(r) if c["model"] else "로컬 규칙 해석"
+            check()
+            kind = choices(r)[0]
+            return r, kind, render(r, kind)
+
+        self.job(work, self.show, "측정 단위에 따라 통계·차트·검증 결과를 계산합니다…")
+
+    @staticmethod
+    def set_text(w, s):
+        w.configure(state="normal")
+        w.delete("1.0", "end")
+        w.insert("1.0", s)
+        w.configure(state="disabled")
+
+    def show(self, package):
+        r, kind, png = package
+        self.result = r
+        self.png = png
+        self.chartbox.configure(values=choices(r))
+        self.chartvar.set(kind)
+        self.last_kind = kind
+        lines = stage_text(r)
+        metrics = "\n".join(f"{k}    {fmt(v)}" for k, v in r["metrics"])
+        details = [
+            json.dumps(
+                {"원본": r["source"], "열 역할": r["config"]["roles"], "필터": r["config"]["filters"]},
+                ensure_ascii=False,
+                indent=2,
+            ),
+            "\n".join(" · ".join(v) for v in r["log"][:1000]) or "제외·변환 내역 없음",
+            WHY[r["chart"]["mode"]] + "\n표본 단위와 추론 전제\n" + "\n".join(r["notes"]),
+            "\n".join("    ".join(fmt(z) for z in row) for row in list(report_rows(r))[:1000]),
+            "현재 파일 내부 검증 · 독립된 확인 실험은 별도로 진행하세요.\n"
+            + "\n".join(r["notes"])
+            + "\n"
+            + metrics
+            + "\n"
+            + r["model"],
+        ]
+        for (title, pic, w), ls, detail in zip(self.frames, lines, details):
+            title.configure(text="\n".join(ls))
+            self.set_text(w, detail)
+        for stage, (_, view, _) in zip(STAGES, self.frames):
+            if isinstance(view, tk.Canvas):
+                data = [(k, v) for k, v in stage_bars(r, stage) if v is not None]
+                scale = max([abs(v) for k, v in data] + [1e-12])
+                view.delete("all")
+                view.configure(height=max(32, len(data) * 22))
+                for i, (k, v) in enumerate(data):
+                    top = i * 22 + 3
+                    view.create_text(8, top, anchor="nw", text=k + "   " + fmt(v), fill="#234c46")
+                    view.create_rectangle(
+                        205, top + 4, 205 + abs(v) / scale * 210, top + 12, fill="#378b7c", outline=""
+                    )
+        self.picture()
+        self.tabs.select(3)
+        self.savebutton.configure(state="normal")
+        self.status.set("분석 완료 · 차트와 Verify 해석을 확인한 뒤 같은 분석 건에 저장하세요.")
+
+    def picture(self):
+        im = Image.open(io.BytesIO(self.png))
+        maxw = max(350, min(760, self.body.winfo_width() - 25))
+        im.thumbnail((maxw, 305))
+        self.photo = ImageTk.PhotoImage(im, master=self.parent)
+        self.frames[2][1].configure(image=self.photo)
+        self.frames[3][1].configure(image=self.photo)
+
+    def redraw(self):
+        if self.result:
+            try:
+                png = render(self.result, self.chartvar.get())
+                self.png = png
+                self.last_kind = self.chartvar.get()
+                self.picture()
+            except Exception as exc:
+                self.chartvar.set(self.last_kind)
+                self.status.set("차트 변환 실패 · " + str(exc))
+
+    def save(self):
+        if not self.result:
+            return
+        try:
+            target = export(self.project, self.result, self.png, self.chartvar.get())
+        except Exception as exc:
+            self.status.set("저장 실패 · " + str(exc))
+            return
+        self.status.set("HTML·CSV·재현 기록 저장 완료 · " + target.name)
+
+    def close_panel(self):
+        if self.stop_event:
+            self.stop_event.set()
+        self.closed = True
+        self.generation += 1
+        self.parent.after_cancel(self.timer)
+
+
+def build_panel(parent, project, tool):
+    return App(parent, project, tool)
+
+
+if __name__ == "__main__":
+    from suite.core import Project, load_context
+
+    root = tk.Tk()
+    root.title("측정 데이터 분석")
+    root.geometry("1060x740")
+    theme.apply(root)
+    app = build_panel(root, Project(load_context()["project_dir"]), None)
+    root.protocol("WM_DELETE_WINDOW", lambda: (app.close_panel(), root.destroy()))
+    root.mainloop()

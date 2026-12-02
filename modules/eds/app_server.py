@@ -1,0 +1,103 @@
+"""Offline loopback GUI. Python standard library only; no external service."""
+from __future__ import annotations
+import argparse, json, os, secrets, sys, time, uuid, webbrowser
+from pathlib import Path
+from http.server import HTTPServer, BaseHTTPRequestHandler
+from urllib.parse import urlsplit
+from elements import ELEMENTS
+from materials import builtins, STAGES, SOURCES, DB_VERSION
+from eds_engine import analyze, parse_table, demo_rows, InputError, VERSION
+from storage import Store, export_csv, export_html
+from comparison import compare, validate_project, export_comparison_csv, export_comparison_html
+ROOT=Path(__file__).resolve().parent
+
+def data_directory():
+ return Path(os.environ.get('EDS_DATA_DIR') or (Path(os.environ.get('LOCALAPPDATA',Path.home()/'.local/share'))/'EDS_Material_Assistant'))
+class Application:
+ def __init__(self,directory):
+  self.store=Store(directory);self.results={};self.comparisons={};self.running=True;self.last_seen=time.monotonic()
+ def route(self,action,p):
+  self.last_seen=time.monotonic()
+  if action=='init': return dict(version=VERSION,db_version=DB_VERSION,elements=ELEMENTS,stages=STAGES,sources=SOURCES,materials=builtins()+self.store.refs(),data_dir=str(self.store.path))
+  if action=='heartbeat': return {'ok':True}
+  if action=='demo': return {'rows':demo_rows(p.get('name','silica'))}
+  if action=='parse': return parse_table(p.get('text',''))
+  if action=='comparison_validate': return validate_project(p.get('project'))
+  if action=='compare':
+   r=compare(p.get('project'),self.store.refs());self.comparisons[r['result_id']]=r
+   while len(self.comparisons)>20: self.comparisons.pop(next(iter(self.comparisons)))
+   return r
+  if action=='comparison_history': return self.store.comparison_history()
+  if action=='comparison_load': return self.store.comparison_load(str(p.get('id','')))['project']
+  if action=='comparison_delete': self.store.comparison_delete(str(p.get('id','')));return {'ok':True}
+  if action in ('comparison_save','comparison_export'):
+   r=self.comparisons.get(p.get('id'))
+   if not r: raise InputError('비교 결과가 만료되었습니다. 다시 비교 분석해 주세요.')
+   if action=='comparison_save': return {'id':self.store.save_comparison(r)}
+   fmt=p.get('format')
+   if fmt=='html': return {'content':export_comparison_html(r),'mime':'text/html','filename':'EDS_comparison_report.html'}
+   if fmt=='csv': return {'content':export_comparison_csv(r),'mime':'text/csv','filename':'EDS_comparison_report.csv'}
+   if fmt=='json': return {'content':json.dumps(r,ensure_ascii=False,indent=2),'mime':'application/json','filename':'EDS_comparison_result.json'}
+   raise InputError('내보내기 형식을 확인하세요.')
+  if action=='analyze':
+   r=analyze(p.get('rows'),p.get('context',{}),p.get('basis','auto'),p.get('mode','simple'),self.store.refs())
+   self.results[r['result_id']]=r
+   while len(self.results)>100: self.results.pop(next(iter(self.results)))
+   return r
+  if action=='history': return self.store.history()
+  if action=='delete': self.store.delete(str(p.get('id','')));return {'ok':True}
+  if action=='delete_ref': self.store.delete_ref(str(p.get('id','')));return {'ok':True}
+  if action=='materials': return builtins()+self.store.refs()
+  if action=='quit': self.running=False;return {'ok':True}
+  if action in ('save','reference','export'):
+   r=self.results.get(p.get('id'))
+   if not r: raise InputError('결과가 만료되었습니다. 다시 분석해 주세요.')
+   if action=='save': return {'id':self.store.save(r)}
+   if action=='reference': return self.store.reference(r,p.get('name',''),p.get('provenance',''))
+   fmt=p.get('format')
+   if fmt=='html': return {'content':export_html(r),'mime':'text/html','filename':'EDS_report.html'}
+   if fmt=='csv': return {'content':export_csv(r),'mime':'text/csv','filename':'EDS_report.csv'}
+   if fmt=='json': return {'content':json.dumps(r,ensure_ascii=False,indent=2),'mime':'application/json','filename':'EDS_result.json'}
+   raise InputError('내보내기 형식을 확인하세요.')
+  raise InputError('지원하지 않는 요청입니다.')
+
+def main(argv=None, application_class=Application):
+ parser=argparse.ArgumentParser();parser.add_argument('--hosted',action='store_true');parser.add_argument('--no-browser',action='store_true');parser.add_argument('--port',type=int,default=0);parser.add_argument('--data-dir');parser.add_argument('--ready-file');args=parser.parse_args(argv)
+ app=application_class(args.data_dir or data_directory());token=secrets.token_urlsafe(24)
+ class Handler(BaseHTTPRequestHandler):
+  def log_message(self,*a): pass
+  def send(self,status,content,mime='application/json; charset=utf-8'):
+   raw=content if isinstance(content,bytes) else (json.dumps(content,ensure_ascii=False,allow_nan=False).encode() if not isinstance(content,str) else content.encode())
+   self.send_response(status);self.send_header('Content-Type',mime);self.send_header('Content-Length',str(len(raw)));self.send_header('Cache-Control','no-store');self.send_header('X-Content-Type-Options','nosniff');self.send_header('Referrer-Policy','no-referrer');self.send_header('Content-Security-Policy',"default-src 'self'; style-src 'self' 'unsafe-inline'; script-src 'self'; img-src 'self' data:; font-src 'self'; connect-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'none'");self.end_headers();self.wfile.write(raw)
+  def authorized(self): return self.headers.get('Host')==host and urlsplit(self.path).path.startswith('/'+token+'/')
+  def do_GET(self):
+   if not self.authorized(): return self.send(403,{'error':'접근이 허용되지 않습니다.'})
+   name=urlsplit(self.path).path[len(token)+2:] or 'index.html'
+   types={'index.html':'text/html; charset=utf-8','app.js':'text/javascript; charset=utf-8','compare.js':'text/javascript; charset=utf-8','compare.css':'text/css; charset=utf-8','studio.css':'text/css; charset=utf-8','style.css':'text/css; charset=utf-8','font.woff2':'font/woff2'}
+   if name not in types: return self.send(404,{'error':'파일이 없습니다.'})
+   self.send(200,(ROOT/'web'/name).read_bytes(),types[name])
+  def do_POST(self):
+   if not self.authorized() or self.headers.get('X-EDS-Token')!=token or self.headers.get('Origin',origin)!=origin: return self.send(403,{'error':'접근이 허용되지 않습니다.'})
+   action=urlsplit(self.path).path[len(token)+2:]
+   if not action.startswith('api/'): return self.send(404,{'error':'지원하지 않는 경로입니다.'})
+   try:
+    size=int(self.headers.get('Content-Length','0'))
+    if not 0<size<=3_000_000: raise InputError('요청 크기를 확인하세요. 최대 3 MB입니다.')
+    p=json.loads(self.rfile.read(size),parse_constant=lambda s: (_ for _ in ()).throw(ValueError('유한하지 않은 JSON 숫자')))
+    if not isinstance(p,dict): raise InputError('요청 형식을 확인하세요.')
+    self.send(200,app.route(action[4:],p))
+   except (ValueError,TypeError,KeyError) as exc: self.send(400,{'error':str(exc)[:10000]})
+   except Exception as exc:
+    with (app.store.path/'error.log').open('a',encoding='utf-8') as f: f.write(type(exc).__name__+': '+str(exc)+'\n')
+    self.send(500,{'error':'처리 중 오류가 발생했습니다. 데이터 폴더의 error.log를 확인하세요.'})
+ server=HTTPServer(('127.0.0.1',args.port),Handler);server.timeout=1
+ host='127.0.0.1:'+str(server.server_port);origin='http://'+host;url=origin+'/'+token+'/'
+ (app.store.path/'startup_url.txt').write_text(url,encoding='utf-8')
+ if args.ready_file: Path(args.ready_file).write_text(json.dumps({'url':url}),encoding='utf-8')
+ if not args.no_browser: webbrowser.open(url)
+ if sys.stdout: print('EDS Assistant: '+url,flush=True)
+ try:
+  while app.running and (args.hosted or time.monotonic()-app.last_seen<180): server.handle_request()
+ except KeyboardInterrupt: pass
+ finally: server.server_close();app.store.close()
+if __name__=='__main__': main()

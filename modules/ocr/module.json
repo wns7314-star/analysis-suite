@@ -1,0 +1,11 @@
+{
+  "schema": 1,
+  "id": "ocr",
+  "title": "FIB/SEM OCR",
+  "version": "2.3.0",
+  "order": 20,
+  "description": "치수와 각도를 읽고 검토한 측정값을 Excel로 정리합니다.",
+  "entry": "adapter.py",
+  "runtime": "python",
+  "panel_entry": "adapter.py"
+}

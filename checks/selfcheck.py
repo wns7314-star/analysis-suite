@@ -1,0 +1,543 @@
+"""Portable acceptance tests using temporary data and the bundled runtime."""
+from __future__ import annotations
+import hashlib
+import importlib.util
+import json
+import os
+import sqlite3
+import sys
+import tempfile
+import subprocess
+import time
+import unittest
+import urllib.request
+import zipfile
+from contextlib import contextmanager
+from pathlib import Path
+from unittest.mock import patch
+
+BASE=Path(__file__).resolve().parents[1]
+sys.path.insert(0,str(BASE))
+from suite.boot import setup_runtime
+setup_runtime()
+from suite.core import Project,discover,project_list,start_tool
+from suite.report import write_index
+
+TOOLS,ISSUES=discover()
+
+
+def adapter(tool):
+    directory=BASE/'modules'/tool
+    sys.path.insert(0,str(directory))
+    spec=importlib.util.spec_from_file_location('test_adapter_'+tool,directory/'adapter.py')
+    module=importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+def until(condition,timeout,update=None):
+    end=time.monotonic()+timeout
+    while time.monotonic()<end:
+        if update:
+            update()
+        if condition():
+            return
+        time.sleep(.03)
+    raise AssertionError('작업 대기시간 초과')
+
+
+@contextmanager
+def eds_server(project):
+    tool=next(t for t in TOOLS if t.id=='eds')
+    process,context=start_tool(tool,project,args=['--no-browser'])
+    ready=context.with_suffix('.ready.json')
+    def has_started():
+        if process.poll() is not None:
+            raise RuntimeError(context.with_suffix('.log').read_text('utf-8',errors='replace'))
+        if ready.exists():
+            try:
+                return bool(json.loads(ready.read_text('utf-8')).get('url'))
+            except ValueError:
+                return False
+        return False
+    try:
+        until(has_started,35)
+        url=json.loads(ready.read_text('utf-8'))['url']
+        token=url.split('/')[-2]
+        opener=urllib.request.build_opener(urllib.request.ProxyHandler({}))
+        def post(action,data=None):
+            req=urllib.request.Request(url+'api/'+action, data=json.dumps(data or {}).encode(),
+                headers={'X-EDS-Token':token,'Content-Type':'application/json'})
+            with opener.open(req,timeout=25) as r:
+                return json.load(r)
+        yield url,post
+        post('quit')
+        assert process.wait(12)==0
+    finally:
+        if process.poll() is None:
+            process.terminate()
+            process.wait(12)
+
+
+class Acceptance(unittest.TestCase):
+    def tearDown(self):
+        # Each test constructs a separate Tcl interpreter. Reclaim its Tk objects
+        # on their creating thread before the next test launches an OCR worker.
+        import gc
+        gc.collect()
+
+    def setUp(self):
+        self.tmp=tempfile.TemporaryDirectory(prefix='분석 검증 ')
+        self.addCleanup(self.tmp.cleanup)
+        self.root=Path(self.tmp.name)
+        self.project=Project.create(self.root,'시료 A #001')
+        self.toolmap={t.id:t for t in TOOLS}
+        self.assertFalse(ISSUES)
+        self.assertTrue({'image','ocr','eds'} <= self.toolmap.keys())
+
+    def context(self,key):
+        return json.loads(self.project.context(self.toolmap[key]).read_text('utf-8'))
+
+    def sample(self):
+        from PIL import Image,ImageDraw,ImageFont
+        image=Image.new('RGB',(480,180),'#444444')
+        ImageDraw.Draw(image).text((45,50),'167.5 nm',font=ImageFont.load_default(size=32),fill='white')
+        path=self.root/'1-02 시료.png'
+        image.save(path)
+        self.project.add_inputs([path])
+        return path
+
+    def test_embedded_workspaces(self):
+        import tkinter as tk
+        from suite.ui import Hub
+        root=tk.Tk()
+        self.sample()
+        hub=Hub(root,self.root)
+        try:
+            root.update()
+            def select(key):
+                hub.tool_tree.selection_set(key)
+                until(lambda:hub.active and hub.active.tool.id==key,10,root.update)
+                return hub.active.app
+            image=select('image')
+            image.output_name.set('측정 대장.xlsx')
+            image.preview_button.invoke()
+            root.update()
+            self.assertFalse(image.root.winfo_ismapped())
+            ocr=select('ocr')
+            self.assertEqual(len(ocr.paths),1)
+            eds=select('eds')
+            def ready():
+                if eds.process is None and eds.retry.winfo_ismapped():
+                    self.fail(eds.message.cget('text'))
+                return getattr(eds,'loaded',False)
+            until(ready,100,root.update)
+            marker=json.loads(eds.context.with_suffix('.view.json').read_text('utf-8'))
+            self.assertTrue(marker['loaded'])
+            if os.name=='nt':
+                import ctypes
+                from ctypes import wintypes
+                is_child=ctypes.windll.user32.IsChild
+                is_child.argtypes=[wintypes.HWND,wintypes.HWND]
+                self.assertTrue(is_child(eds.surface.winfo_id(),marker['child']))
+            self.assertIs(select('image'),image)
+            self.assertEqual(image.output_name.get(),'측정 대장.xlsx')
+            self.assertFalse(image.root.winfo_ismapped())
+            self.assertFalse(any(isinstance(w,tk.Toplevel) for w in root.winfo_children()))
+            hub.show_overview()
+            root.update()
+            self.assertIsNone(hub.active)
+        finally:
+            with patch('tkinter.messagebox.askyesno',return_value=True):
+                hub.request_close()
+
+    def test_beginner_guides_before_and_during_a_case(self):
+        import tkinter as tk
+        from suite.ui import Hub
+        root=tk.Tk()
+        hub=Hub(root,self.root/'empty')
+        try:
+            root.update()
+            self.assertTrue(hub.reset_button.instate(['disabled']))
+            hub.help_button.invoke()
+            for tool,action in [('image','Excel로 내보내기'),('ocr','후보·값 검토'),('eds','정상·불량 비교 분석')]:
+                i=next(i for i,t in enumerate(hub.tools) if t.id==tool)
+                hub.guide.menu.invoke(i)
+                root.update()
+                text=hub.guide.body.get('1.0','end')
+                self.assertIn(action,text)
+                self.assertIn('따라 해 보기',text)
+            hub.guide.back.invoke()
+            self.sample()
+            hub.store=self.root
+            hub.reload_projects()
+            hub.tool_tree.selection_set('image')
+            root.update()
+            image=hub.active.app
+            image.output_name.set('입력 중.xlsx')
+            image.preview_button.invoke()
+            hub.help_button.invoke()
+            root.update()
+            self.assertTrue(hub.guide.winfo_ismapped())
+            hub.guide.back.invoke()
+            root.update()
+            self.assertIs(hub.active.app,image)
+            self.assertEqual(image.output_name.get(),'입력 중.xlsx')
+            self.assertFalse(image.root.winfo_ismapped())
+            self.assertTrue(hub.active.frame.winfo_ismapped())
+        finally:
+            with patch('tkinter.messagebox.askyesno',return_value=True):
+                hub.request_close()
+
+    def test_reset_current_case_only_and_restore_defaults(self):
+        import tkinter as tk
+        from suite.ui import Hub
+        original=self.sample()
+        other=Project.create(self.root,'B 다른 시료')
+        external=self.root/'별도 결과.xlsx'
+        external.write_bytes(b'other result')
+        self.project.record_output('ocr',external)
+        result=self.project.output_dir('image')/'사진.xlsx'
+        result.write_bytes(b'saved')
+        before=self.project.results()
+        root=tk.Tk()
+        hub=Hub(root,self.root)
+        def select(case,tool):
+            if hub.project.id!=case.id:
+                hub.reload_projects(case.id)
+            hub.tool_tree.selection_set(tool)
+            root.update()
+            return hub.active.app
+        try:
+            second=select(other,'image')
+            second.output_name.set('다른 시료 작업.xlsx')
+            image=select(self.project,'image')
+            image.output_name.set('작업 중.xlsx')
+            image.image_column_width.set('41')
+            image.check_missing.set(True)
+            image._save_current_settings()
+            ocr=select(self.project,'ocr')
+            ocr.deep_var.set(True)
+            ocr.results.append('test-review')
+            hub.show_overview()
+            with patch('tkinter.messagebox.askyesno',return_value=False):
+                hub.reset_button.invoke()
+            self.assertEqual(ocr.results,['test-review'])
+            with patch('tkinter.messagebox.askyesno',return_value=True):
+                image.is_generating=True
+                hub.reset_button.invoke()
+                self.assertIn('초기화 대기',hub.status.get())
+                image.is_generating=False
+                ocr.cancel_button.configure(state='normal')
+                hub.reset_button.invoke()
+                self.assertIn('초기화 대기',hub.status.get())
+                ocr.cancel_button.configure(state='disabled')
+                with patch('suite.ui.write_json',side_effect=OSError('쓰기 실패')),patch('tkinter.messagebox.showerror'):
+                    hub.reset_button.invoke()
+                self.assertEqual(len(hub.sessions),3)
+                self.assertEqual(image.output_name.get(),'작업 중.xlsx')
+                hub.reset_button.invoke()
+            self.assertEqual(len(hub.sessions),1)
+            self.assertIsNone(hub.active)
+            fresh=select(self.project,'image')
+            from excel_image_organizer_final_ux import IMAGE_COLUMN_WIDTH
+            self.assertEqual(float(fresh.image_column_width.get()),IMAGE_COLUMN_WIDTH)
+            self.assertFalse(fresh.check_missing.get())
+            self.assertNotEqual(fresh.output_name.get(),'작업 중.xlsx')
+            self.assertEqual(fresh.selected_paths,[original])
+            fresh_ocr=select(self.project,'ocr')
+            self.assertFalse(fresh_ocr.deep_var.get())
+            self.assertEqual(fresh_ocr.results,[])
+            self.assertEqual(self.project.results(),before)
+            self.assertEqual(external.read_bytes(),b'other result')
+            self.assertEqual(result.read_bytes(),b'saved')
+            self.assertIs(select(other,'image'),second)
+            self.assertEqual(second.output_name.get(),'다른 시료 작업.xlsx')
+        finally:
+            with patch('tkinter.messagebox.askyesno',return_value=True):
+                hub.request_close()
+
+    def test_project_reopen_and_reference_only_removal(self):
+        path=self.sample()
+        self.assertEqual(self.project.add_inputs([path]),0)
+        restored=project_list(self.root)[0][0]
+        self.assertEqual((restored.id,restored.inputs()),(self.project.id,[path]))
+        restored.remove_inputs([path])
+        self.assertTrue(path.is_file())
+        self.assertEqual(restored.inputs(),[])
+        self.assertEqual(Project.create(self.root,restored.name).inputs(),[])
+
+    def test_missing_input_and_external_result(self):
+        path=self.sample()
+        path.unlink()
+        ctx=self.context('ocr')
+        self.assertEqual(ctx['inputs'],[])
+        self.assertEqual(ctx['missing_inputs'],[str(path)])
+        external=self.root/'external.xlsx'
+        external.write_bytes(b'test')
+        self.project.record_output('ocr',external)
+        self.assertEqual(self.project.results()[0][:2],(external,'ocr'))
+        external.unlink()
+        self.assertEqual(self.project.results()[0][2],0)
+        alternate=self.project.output_dir('image')/'other.xlsx'
+        alternate.touch()
+        self.project.record_output('ocr',alternate)
+        self.assertEqual(self.project.results()[0][1],'ocr')
+        self.project.record_output('image',alternate)
+        self.assertEqual(self.project.results()[0][1],'image')
+
+    def test_report_escaping_and_project_links(self):
+        p=Project.create(self.root,'A < B & C')
+        result=p.output_dir('image')/'1 #2.xlsx'
+        result.write_bytes(b'test')
+        (result.parent/'.incomplete.tmp').touch()
+        html=write_index(p,{}).read_text('utf-8')
+        self.assertIn('A &lt; B &amp; C',html)
+        self.assertIn('results/image/1%20%232.xlsx',html)
+        self.assertNotIn('.incomplete.tmp',html)
+
+    def test_register_and_run_fourth_tool(self):
+        base=self.root/'extra'
+        folder=base/'spectrum'
+        folder.mkdir(parents=True)
+        definition=dict(schema=1,id='spectrum',title='스펙트럼',version='1',description='등록 시험',entry='report.py',runtime='python')
+        (folder/'module.json').write_text(json.dumps(definition),'utf-8')
+        (folder/'report.py').write_text("import os,json\nfrom pathlib import Path\nc=json.loads(Path(os.environ['ANALYSIS_CONTEXT']).read_text('utf-8'))\n(Path(c['output_dir'])/'ok.txt').write_text(c['project_id'])",'utf-8')
+        bad=base/'bad';bad.mkdir()
+        (bad/'module.json').write_text('{','utf-8')
+        tools,errors=discover(base)
+        self.assertEqual(len(errors),1)
+        child,ctx=start_tool(tools[0],self.project)
+        self.assertEqual(child.wait(30),0,ctx.with_suffix('.log').read_text(errors='replace'))
+        self.assertEqual(self.project.results()[0][0].read_text(),self.project.id)
+        self.assertEqual(Project.create(self.root,'시료 B').results(),[])
+
+    def test_double_click_entry_and_three_tools(self):
+        manifest=BASE/'checks/release_files.json'
+        if manifest.is_file():
+            for relative,digest in json.loads(manifest.read_text('utf-8')).items():
+                with (BASE/relative).open('rb') as stream:
+                    self.assertEqual(hashlib.file_digest(stream,'sha256').hexdigest(),digest,relative)
+        receipt=self.root/'startup.json'
+        cmd=[str(BASE/'AnalysisSuite.exe')] if os.name=='nt' else [sys.executable,str(BASE/'start.py')]
+        subprocess.run(cmd+['--check-launcher',str(receipt)],check=True,timeout=45)
+        self.assertTrue({'image','ocr','eds','metrology','comparison','statistics_tool'} <= set(json.loads(receipt.read_text('utf-8'))['tools']))
+
+    def test_main_window_project_selection(self):
+        import tkinter as tk
+        from suite.ui import Hub
+        root=tk.Tk()
+        try:
+            ui=Hub(root,self.root)
+            root.update()
+            self.assertEqual(ui.project.id,self.project.id)
+            p=self.sample()
+            ui.refresh()
+            self.assertEqual(ui.input_rows,[p])
+            ui.input_tree.selection_set('0')
+            ui.remove_inputs()
+            self.assertTrue(p.is_file())
+            other=Project.create(self.root,'두 번째 분석')
+            ui.reload_projects(other.id)
+            self.assertEqual(ui.project.id,other.id)
+            self.assertTrue(ui.home_button.instate(['!disabled']))
+            self.assertIsNone(ui.active)
+        finally:
+            for token in root.tk.splitlist(root.tk.call('after','info')):
+                root.after_cancel(token)
+            root.destroy()
+
+    def test_source_preview_and_metrics(self):
+        import tkinter as tk
+        from PIL import Image
+        from suite.ui import Hub
+        root=tk.Tk()
+        try:
+            hub=Hub(root,self.root)
+            dark,bright,table=[self.root / n for n in ('어두운.png','밝은.png','원소.csv')]
+            Image.new('L',(48,20),0).save(dark)
+            Image.new('L',(48,20),255).save(bright)
+            table.write_text('Element,Mass%','utf-8')
+            original=bright.read_bytes()
+            hub.add_paths([dark,bright,table])
+            until(lambda:hub.preview.bins and hub.preview.bins[0]==960,10,root.update)
+            hub.input_tree.selection_set('1')
+            until(lambda:hub.preview.bins and hub.preview.bins[-1]==960,10,root.update)
+            self.assertEqual(sum(hub.preview.bins),960)
+            self.assertEqual(bright.read_bytes(),original)
+            (self.project.output_dir('image')/'완료.txt').write_text('ok','utf-8')
+            hub.refresh()
+            root.update()
+            self.assertEqual(hub.input_tree.selection(),('1',))
+            self.assertEqual([v.get() for v in hub.metrics],['3','1',str(len(TOOLS))])
+            hub.input_tree.selection_set('2')
+            root.update()
+            self.assertIsNone(hub.preview.photo)
+            self.assertEqual(hub.preview.bins,[])
+            bright.unlink()
+            hub.input_tree.selection_set('1')
+            hub.refresh()
+            until(lambda:'열 수 없습니다' in hub.preview.caption.cget('text'),10,root.update)
+            self.assertEqual(hub.input_tree.item('1')['values'][1],'경로 확인')
+            new=Project.create(self.root,'새 시료')
+            hub.reload_projects(new.id)
+            self.assertEqual([v.get() for v in hub.metrics][:2],['0','0'])
+            self.assertIsNone(hub.preview.photo)
+        finally:
+            root.destroy()
+
+    def test_source_preview_reselection_in_native_tools(self):
+        from PIL import Image
+        import tkinter as tk
+        path1=self.sample()
+        path2=self.root/'2-01 시료.png'
+        Image.new('RGB',(111,64),'white').save(path2)
+        self.project.add_inputs([path2])
+        for key in ('image','ocr'):
+            with self.subTest(tool=key):
+                root=tk.Tk()
+                try:
+                    app=adapter(key).build(self.context(key),root)
+                    if key=='image':
+                        app.file_list.selection_set(1)
+                        app.file_list.event_generate('<<ListboxSelect>>')
+                    else:
+                        app.path_tree.selection_set('1')
+                    until(lambda:path2.name in app.source_preview.caption.cget('text') and app.source_preview.photo is not None,10,root.update)
+                    self.assertIn('111 × 64',app.source_preview.caption.cget('text'))
+                    if key=='image':
+                        app.file_list.selection_clear(0,'end')
+                        app.file_list.selection_set(0)
+                        app.file_list.event_generate('<<ListboxSelect>>')
+                    else:
+                        app.path_tree.selection_set('0')
+                    until(lambda:path1.name in app.source_preview.caption.cget('text') and app.source_preview.photo is not None,10,root.update)
+                finally:
+                    for token in root.tk.splitlist(root.tk.call('after','info')):
+                        root.after_cancel(token)
+                    root.destroy()
+
+    def test_image_gui_worker_exports_registered_workbook(self):
+        from suite.adapters import native_window
+        a=adapter('image')
+        path=self.sample()
+        root=native_window(a.organizer.TkinterDnD if a.organizer.DND_AVAILABLE else None)
+        try:
+            with patch.dict(os.environ,{'ANALYSIS_IMAGE_SETTINGS':str(self.root/'isolated.json')}):
+                app=a.build(self.context('image'),root)
+                self.assertEqual(app.selected_paths,[path])
+                self.assertEqual(Path(app.output_dir.get()),self.project.output_dir('image'))
+                # Exercise the same worker, queue, and save notification as the UI.
+                with patch.object(a.organizer,'CompletionDialog') as complete:
+                    app.create_button.invoke()
+                    until(lambda:complete.called,45,root.update)
+                rows=self.project.results()
+                self.assertEqual(len(rows),1)
+                a.organizer.verify_xlsx_package(rows[0][0],1)
+        finally:
+            for token in root.tk.splitlist(root.tk.call('after','info')):
+                root.after_cancel(token)
+            root.destroy()
+
+    def test_ocr_gui_scan_and_export(self):
+        from suite.adapters import native_window
+        from tkinter import filedialog, messagebox
+        a=adapter('ocr')
+        path=self.sample()
+        root=native_window()
+        try:
+            app=a.build(self.context('ocr'),root)
+            self.assertEqual(app.paths,[path])
+            self.assertEqual(Path(app.output_dir),self.project.output_dir('ocr'))
+            app.scan_button.invoke()
+            until(lambda:bool(app.results),150,root.update)
+            self.assertFalse(app.results[0].error)
+            self.assertIn(('167.5','nm'),[(v.value_text,v.unit) for v in app.results[0].included_detections])
+            out=self.project.output_dir('ocr')/'검토 결과.xlsx'
+            with patch.object(filedialog,'asksaveasfilename',return_value=str(out)) as dialog, patch.object(messagebox,'askyesno',side_effect=lambda title,*args,**kw: title!='저장 완료'):
+                app.export_button.invoke()
+            self.assertEqual(Path(dialog.call_args.kwargs['initialdir']),out.parent)
+            self.assertEqual(self.project.results()[0][:2],(out,'ocr'))
+            from measurement_ocr_v2 import verify_xlsx
+            verify_xlsx(out)
+        finally:
+            for token in root.tk.splitlist(root.tk.call('after','info')):
+                root.after_cancel(token)
+            root.destroy()
+
+    def test_ocr_waits_for_queued_completion(self):
+        import queue
+        from types import SimpleNamespace
+        from unittest.mock import Mock
+        adapter('ocr')
+        from display_measurement_automator_v2 import MeasurementAutomatorApp
+        # Worker finished between the last queue read and the liveness check.
+        ui=SimpleNamespace(events=queue.Queue(),worker=Mock(),root=Mock(),_poll_events=Mock())
+        ui.worker.is_alive.return_value=False
+        MeasurementAutomatorApp._poll_events(ui)
+        ui.root.after.assert_called_once_with(100,ui._poll_events)
+
+    def test_ocr_model_ordering_and_template_roundtrip(self):
+        adapter('ocr')
+        from display_measurement_automator_v2 import runtime_smoke_test
+        self.assertTrue(runtime_smoke_test())
+
+    def test_three_outputs_in_one_case(self):
+        image=self.sample()
+        csv=self.root/'EDS.tsv'
+        csv.write_text('Element\tMass%\nSi\t46.7\nO\t53.3\n','utf-8')
+        self.project.add_inputs([csv])
+        a=adapter('image')
+        files=self.context('image')['inputs']
+        self.assertEqual(files,[str(image),str(csv)])
+        a.organizer.create_excel([image],self.project.output_dir('image')/'사진.xlsx')
+        adapter('ocr')
+        from measurement_ocr_v2 import scan_images, export_excel
+        results=scan_images([image])
+        self.assertFalse(results[0].error)
+        export_excel(results,self.project.output_dir('ocr')/'치수.xlsx')
+        with eds_server(self.project) as (_,post):
+            rows=post('project_table',{'index':0})['rows']
+            result=post('analyze',{'rows':rows})
+            post('export',{'id':result['result_id'],'format':'html'})
+        restored=Project(self.project.folder)
+        self.assertEqual({t for _,t,_ in restored.results()},{'image','ocr','eds'})
+        html=write_index(restored,{t.id:t.title for t in TOOLS}).read_text('utf-8')
+        self.assertIn('분석 결과 3개',html)
+        for _,tool,_ in restored.results():
+            self.assertIn(f'results/{tool}/',html)
+        self.assertEqual(Project.create(self.root,'별도 분석').results(),[])
+
+    def test_eds_http_report_reopen_and_isolation(self):
+        path=self.root/'실리카.csv'
+        path.write_text('Element,Mass%\nSi,46.7\nO,53.3\n','utf-8-sig')
+        self.project.add_inputs([path])
+        with eds_server(self.project) as (url,post):
+            config=post('init')
+            self.assertEqual(config['version'],'2.1.0')
+            self.assertEqual(config['project_tables'][0]['name'],path.name)
+            table=post('project_table',{'index':0})
+            result=post('analyze',{'rows':table['rows'],'context':{'sample':'테스트'}})
+            post('save',{'id':result['result_id']})
+            for fmt in ('csv','json','html'):
+                info=post('export',{'id':result['result_id'],'format':fmt})
+                file=self.project.output_dir('eds')/info['project_file']
+                self.assertGreater(file.stat().st_size,40)
+                if fmt=='json':
+                    self.assertEqual(json.loads(file.read_text('utf-8'))['result_id'],result['result_id'])
+                if fmt=='csv':
+                    self.assertTrue(file.read_text('utf-8-sig').startswith('EDS Compare Studio'))
+                    self.assertNotIn(b'\r\r\n',file.read_bytes())
+            self.assertEqual(len(self.project.results()),3)
+        with eds_server(self.project) as (_,post):
+            self.assertEqual(len(post('history')),1)
+        with eds_server(Project.create(self.root,'분리 시험')) as (_,post):
+            self.assertEqual(post('history'),[])
+
+
+from test_data_analysis import MeasurementAnalysis, MeasurementPanel
+from test_comparison import ComparisonMath, ComparisonWorkflow
+from test_metrology import MetrologyGeometry, MetrologyWorkflow, GreenMarkerCalibration
+
+if __name__=='__main__':
+    unittest.main(verbosity=2)

@@ -1,0 +1,5 @@
+# Preserve the original v1.6.0 bytes, including line endings.
+* -text
+*.png binary
+*.xlsx binary
+*.woff2 binary

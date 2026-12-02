@@ -1,0 +1,1 @@
+{"schema":1,"id":"metrology","title":"FIB/SEM 직접 측정","version":"1.2.0","order":40,"description":"원본 축척을 확인하고 마우스로 CD·깊이·테이퍼 각도를 측정합니다.","entry":"panel.py","panel_entry":"panel.py","runtime":"python"}

@@ -1,0 +1,11 @@
+{
+  "schema": 1,
+  "id": "eds",
+  "title": "EDS Assistant",
+  "version": "2.1.0",
+  "order": 30,
+  "description": "원소 조성을 입력하고 정상부·불량부 및 물질 후보를 비교합니다.",
+  "entry": "adapter.py",
+  "runtime": "python",
+  "panel_entry": "panel.py"
+}

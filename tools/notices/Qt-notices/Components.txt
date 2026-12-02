@@ -1,0 +1,9 @@
+Qt for Python, Qt and Chromium rendering components
+The suite loads a subset of unmodified Windows x64 shared libraries from PySide6-Essentials, PySide6-Addons and Shiboken6 6.10.3, published by The Qt Company. The corresponding wheel metadata and notices are adjacent to these libraries. Source and build information:
+https://download.qt.io/archive/qt/6.10/6.10.3/single/
+https://download.qt.io/official_releases/QtForPython/
+https://code.qt.io/cgit/pyside/pyside-setup.git/?h=6.10.3
+https://doc.qt.io/qt-6/qtwebengine-licensing.html
+Versioned Qt WebEngine source and third-party license files:
+https://code.qt.io/cgit/qt/qtwebengine.git/?h=v6.10.3
+https://doc.qt.io/qt-6/qtwebengine-attribution-chromium.html

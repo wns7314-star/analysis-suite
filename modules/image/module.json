@@ -1,0 +1,11 @@
+{
+  "schema": 1,
+  "id": "image",
+  "title": "이미지 Excel 정리",
+  "version": "2026.11.20",
+  "order": 10,
+  "description": "현미경 이미지를 파일명 순서로 배치하고 검증표를 만듭니다.",
+  "entry": "adapter.py",
+  "runtime": "python",
+  "panel_entry": "adapter.py"
+}

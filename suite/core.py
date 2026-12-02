@@ -1,0 +1,238 @@
+"""Local projects and discovery of installed analysis tools."""
+from __future__ import annotations
+
+import json
+import os
+import re
+import sqlite3
+import subprocess
+import sys
+import uuid
+from contextlib import contextmanager
+from dataclasses import dataclass
+from datetime import datetime
+from pathlib import Path
+
+BASE = Path(__file__).resolve().parent.parent
+ID = re.compile(r'[a-z][a-z0-9_-]{0,47}\Z')
+IMAGE_TYPES = {'.tif', '.tiff', '.png', '.jpg', '.jpeg', '.jfif', '.bmp', '.gif', '.webp', '.dib', '.ppm', '.pgm', '.pbm', '.ico', '.avif', '.heic', '.heif', '.svg', '.svgz', '.dng'}
+
+
+def user_dir():
+    return Path(os.environ.get('LOCALAPPDATA') or Path.home() / '.local/share') / 'AnalysisSuite'
+
+
+def write_json(path, value):
+    path = Path(path)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    temp = path.with_name('.' + uuid.uuid4().hex + '.tmp')
+    try:
+        temp.write_text(json.dumps(value, ensure_ascii=False, indent=2), encoding='utf-8')
+        temp.replace(path)
+    finally:
+        temp.unlink(missing_ok=True)
+
+
+def workspace():
+    try:
+        folder = Path(json.loads((user_dir() / 'settings.json').read_text('utf-8'))['workspace'])
+        if folder.is_dir():
+            return folder
+    except (OSError, KeyError, ValueError, TypeError):
+        pass
+    return Path.home() / 'Documents' / 'AnalysisSuite'
+
+
+@dataclass(frozen=True)
+class Tool:
+    id: str
+    title: str
+    version: str
+    description: str
+    runtime: str
+    entry: Path
+    order: int
+    panel_entry: Path | None = None
+
+
+def discover(directory=BASE / 'modules'):
+    found, errors = [], []
+    for manifest in sorted(Path(directory).glob('*/module.json')):
+        try:
+            data = json.loads(manifest.read_text('utf-8-sig'))
+            key = data['id']
+            if data['schema'] != 1 or not ID.fullmatch(key) or key != manifest.parent.name:
+                raise ValueError('폴더명·도구 ID·규격 버전을 확인하세요.')
+            runtime = data['runtime']
+            suffix = {'python': '.py', 'executable': '.exe'}[runtime]
+            entry = (manifest.parent / data['entry']).resolve()
+            if not entry.is_relative_to(manifest.parent.resolve()) or not entry.is_file() or entry.suffix.lower() != suffix:
+                raise ValueError('실행 파일의 위치 또는 확장자를 확인하세요.')
+            if not all(isinstance(data[k], str) and data[k].strip() for k in ('title','version','description')):
+                raise ValueError('이름, 버전 및 설명이 필요합니다.')
+            panel = None
+            if 'panel_entry' in data:
+                panel = (manifest.parent / data['panel_entry']).resolve()
+                if not panel.is_relative_to(manifest.parent.resolve()) or panel.suffix != '.py' or not panel.is_file():
+                    raise ValueError('패널 실행 파일 경로를 확인하세요.')
+            found.append(Tool(key, data['title'], data['version'], data['description'], runtime, entry, int(data.get('order',100)),panel))
+        except (ValueError, KeyError, TypeError, OSError) as exc:
+            errors.append(f'{manifest.parent.name} · {exc}')
+    return sorted(found,key=lambda m:(m.order,m.title)), errors
+
+
+class Project:
+    def __init__(self, folder):
+        self.folder = Path(folder).resolve()
+        self.db = self.folder / 'project.sqlite3'
+        if not self.db.is_file():
+            raise ValueError('분석 건 정보를 찾을 수 없습니다.')
+        with self.connect() as conn:
+            self.name, self.id = conn.execute('SELECT name, id FROM project').fetchone()
+
+    @contextmanager
+    def connect(self):
+        conn = sqlite3.connect(self.db,timeout=15)
+        try:
+            with conn:
+                yield conn
+        finally:
+            conn.close()
+
+    @classmethod
+    def create(cls, root, name):
+        name = name.strip()
+        if not name or len(name)>100:
+            raise ValueError('분석 건 이름을 1~100자로 입력하세요.')
+        root = Path(root)
+        root.mkdir(parents=True,exist_ok=True)
+        uid = uuid.uuid4().hex
+        slug = re.sub(r'[^\w -]', '_', name)[:35].rstrip(' .') or '분석'
+        target = root / f'{slug}_{uid[:8]}'
+        staging = root / ('.creating-' + uid)
+        staging.mkdir()
+        try:
+            db = sqlite3.connect(staging/'project.sqlite3')
+            try:
+                with db:
+                    db.executescript("""
+                        CREATE TABLE project(name TEXT NOT NULL,id TEXT PRIMARY KEY);
+                        CREATE TABLE inputs(key TEXT PRIMARY KEY,path TEXT NOT NULL);
+                        CREATE TABLE external_results(key TEXT PRIMARY KEY,path TEXT NOT NULL,tool TEXT NOT NULL);
+                    """)
+                    db.execute('INSERT INTO project VALUES (?,?)',(name,uid))
+            finally:
+                db.close()
+            (staging/'results').mkdir()
+            staging.rename(target)
+        except Exception:
+            import shutil
+            shutil.rmtree(staging,ignore_errors=True)
+            raise
+        return cls(target)
+
+    def add_inputs(self, paths):
+        with self.connect() as conn:
+            count = 0
+            for p in paths:
+                path = Path(p).expanduser().resolve()
+                if path.is_file():
+                    cursor = conn.execute('INSERT OR IGNORE INTO inputs VALUES(?,?)',(os.path.normcase(str(path)),str(path)))
+                    count += cursor.rowcount
+            return count
+
+    def inputs(self):
+        with self.connect() as conn:
+            return [Path(row[0]) for row in conn.execute('SELECT path FROM inputs ORDER BY rowid')]
+
+    def remove_inputs(self, paths):
+        with self.connect() as conn:
+            conn.executemany('DELETE FROM inputs WHERE key=?', [(os.path.normcase(str(p)),) for p in paths])
+
+    def output_dir(self, tool):
+        if not ID.fullmatch(tool):
+            raise ValueError('도구 ID 오류')
+        folder = self.folder/'results'/tool
+        folder.mkdir(parents=True,exist_ok=True)
+        return folder
+
+    def record_output(self, tool, path):
+        path = Path(path).resolve()
+        if not path.is_file():
+            raise ValueError('저장한 파일을 찾을 수 없습니다.')
+        key=os.path.normcase(str(path))
+        with self.connect() as conn:
+            if path.is_relative_to(self.output_dir(tool)):
+                conn.execute('DELETE FROM external_results WHERE key=?',(key,))
+            else:
+                conn.execute('INSERT OR REPLACE INTO external_results VALUES(?,?,?)',(key,str(path),tool))
+
+    def results(self):
+        rows = {}
+        with self.connect() as conn:
+            for p,tool in conn.execute('SELECT path,tool FROM external_results'):
+                rows[Path(p)] = tool
+        root = self.folder/'results'
+        for tool in root.iterdir() if root.is_dir() else ():
+            if not tool.is_dir():
+                continue
+            for file in tool.rglob('*'):
+                if file.is_file() and not any(p.startswith(('.', '~$')) for p in file.relative_to(tool).parts):
+                    rows.setdefault(file,tool.name)
+        def modified(path):
+            try:
+                return path.stat().st_mtime
+            except OSError:
+                return 0
+        return sorted([(p,tool,modified(p)) for p,tool in rows.items()],key=lambda row:(-row[2],str(row[0])))
+
+    def context(self, tool):
+        output = self.output_dir(tool.id)
+        sessions = self.folder/'.analysis'/'sessions'
+        path = sessions/(uuid.uuid4().hex+'.json')
+        inputs = self.inputs()
+        context = dict(schema=1,project_id=self.id,name=self.name,project_dir=str(self.folder),tool_id=tool.id,
+                       output_dir=str(output),inputs=[str(p) for p in inputs if p.is_file()],
+                       missing_inputs=[str(p) for p in inputs if not p.is_file()],
+                       ready_file=str(path.with_suffix('.ready.json')))
+        write_json(path,context)
+        return path
+
+
+def project_list(root):
+    projects, errors = [], []
+    for db in Path(root).glob('*/project.sqlite3'):
+        if db.parent.name.startswith('.'):
+            continue
+        try:
+            projects.append(Project(db.parent))
+        except (OSError, ValueError, TypeError, sqlite3.Error) as exc:
+            errors.append(f'{db.parent.name} · {exc}')
+    return sorted(projects,key=lambda p:p.name.casefold()), errors
+
+
+def start_tool(tool, project, *, args=(), pipe_input=False):
+    context = project.context(tool)
+    env = dict(os.environ, ANALYSIS_CONTEXT=str(context), PYTHONIOENCODING='utf-8')
+    command = [str(tool.entry)]
+    if tool.runtime == 'python':
+        command = [sys.executable, '-X', 'utf8', str(BASE/'run_module.py'), str(tool.entry)]
+    command.extend(args)
+    log = context.with_suffix('.log')
+    with log.open('wb') as output:
+        child = subprocess.Popen(command,cwd=project.output_dir(tool.id),env=env,stdin=subprocess.PIPE if pipe_input else None,stdout=output,stderr=output)
+    return child,context
+
+
+def load_context():
+    return json.loads(Path(os.environ['ANALYSIS_CONTEXT']).read_text('utf-8'))
+
+
+def open_local(path):
+    path = Path(path)
+    if not path.exists():
+        raise FileNotFoundError(f'파일 또는 폴더가 없습니다.\n{path}')
+    if os.name=='nt':
+        os.startfile(str(path))
+    else:
+        subprocess.Popen(['open' if sys.platform=='darwin' else 'xdg-open',str(path)])
