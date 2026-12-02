@@ -4,7 +4,7 @@
   "title": "이미지 Excel 정리",
   "version": "2026.11.20",
   "order": 10,
-  "description": "현미경 이미지를 파일명 순서로 배치하고 검증표를 만듭니다.",
+  "description": "사진을 파일명 순서대로 Excel에 정리합니다. 저장된 측정값을 사진 옆에 함께 넣을 수 있습니다.",
   "entry": "adapter.py",
   "runtime": "python",
   "panel_entry": "adapter.py"

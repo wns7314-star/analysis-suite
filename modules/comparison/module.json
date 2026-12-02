@@ -1,1 +1,11 @@
-{"schema":1,"id":"comparison","title":"정상부·불량부 비교","version":"1.0.0","order":50,"description":"두 영상의 대응 위치와 측정값을 나란히 확인하고 차이를 저장합니다.","entry":"panel.py","panel_entry":"panel.py","runtime":"python"}
+{
+  "schema": 1,
+  "id": "comparison",
+  "title": "정상·불량 이미지 비교",
+  "version": "1.0.0",
+  "order": 50,
+  "description": "정상부와 불량부 사진을 같은 실제 크기로 나란히 보고 측정값 차이를 저장합니다.",
+  "entry": "panel.py",
+  "panel_entry": "panel.py",
+  "runtime": "python"
+}

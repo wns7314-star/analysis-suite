@@ -455,7 +455,7 @@ class MeasurementAnalysis(unittest.TestCase):
             out = (folder / "분석보고서.html").read_text("utf-8")
             self.assertIn(base64.b64encode(png).decode(), out)
             self.assertIn("재현용 &lt;분석&gt;", out)
-            self.assertEqual(len(case.results()), 5)
+            self.assertEqual(len(case.results()), 6)
             self.assertIn("-20", (folder / "분석표.csv").read_text("utf-8-sig"))
             with patch("data_report.json.dumps", side_effect=ValueError("저장 실패")), self.assertRaises(
                 ValueError
@@ -507,12 +507,17 @@ class MeasurementPanel(unittest.TestCase):
                 wait(lambda: not app.busy)
                 self.assertIsNotNone(app.result, app.status.get())
                 self.assertEqual(app.result["effect"], -20)
-                self.assertEqual(len(app.tabs.tabs()), 6)
-                self.assertEqual(app.tabs.index("current"), 3)
+                self.assertEqual(len(app.tabs.tabs()), 7)
+                self.assertEqual(app.tabs.index("current"), 1)
+                self.assertEqual(app.badge.cget("text"), "차이 있음")
+                self.assertIn("20 nm", app.headline.cget("text"))
+                self.assertEqual(app.question.get(), "자동 추천")
+                self.assertEqual(app.simple_y.get(), "CD (nm)")
+                self.assertFalse(app.advanced.winfo_ismapped())
                 app.chartvar.set("쌍별 차이")
                 app.redraw()
                 app.savebutton.invoke()
-                self.assertEqual(len(case.results()), 5)
+                self.assertEqual(len(case.results()), 6)
                 select("image")
                 self.assertIs(select("statistics_tool"), app)
                 self.assertEqual(app.result["effect"], -20)
@@ -532,7 +537,7 @@ class MeasurementPanel(unittest.TestCase):
                     hub.reset_button.invoke()
                 fresh = select("statistics_tool")
                 self.assertIsNone(fresh.result)
-                self.assertEqual(len(case.results()), 5)
+                self.assertEqual(len(case.results()), 6)
                 self.assertTrue(case.inputs()[0].exists())
             finally:
                 with patch("tkinter.messagebox.askyesno", return_value=True):

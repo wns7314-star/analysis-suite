@@ -165,7 +165,7 @@ class Comparison:
         self.result=tk.StringVar(parent)
         self.obs=tk.StringVar(parent)
         outer=ttk.Frame(parent,padding=6);outer.pack(fill='both',expand=True)
-        theme.banner(outer,'정상부·불량부 비교',project.name)
+        theme.banner(outer,'정상·불량 이미지 비교',project.name)
         bar=ttk.Frame(outer);bar.pack(fill='x',pady=3)
         ttk.Button(bar,text='이미지 추가',command=self.add).pack(side='left')
         ttk.Button(bar,text='측정 기록 새로고침',command=self.panel_shown).pack(side='left',padx=4)
@@ -262,7 +262,7 @@ def build_panel(parent,project,tool):
 
 if __name__=='__main__':
     from suite.core import Project,load_context
-    root=tk.Tk();root.title('정상부·불량부 비교');root.geometry('1060x740');theme.apply(root)
+    root=tk.Tk();root.title('정상·불량 이미지 비교');root.geometry('1060x740');theme.apply(root)
     app=build_panel(root,Project(load_context()['project_dir']),None)
     root.protocol('WM_DELETE_WINDOW',lambda:(app.close_panel(),root.destroy()))
     root.mainloop()

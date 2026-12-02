@@ -367,20 +367,21 @@ class Acceptance(unittest.TestCase):
             table.write_text('Element,Mass%','utf-8')
             original=bright.read_bytes()
             hub.add_paths([dark,bright,table])
-            until(lambda:hub.preview.bins and hub.preview.bins[0]==960,10,root.update)
+            until(lambda:hub.preview.photo is not None and '어두운.png' in hub.preview.caption.cget('text'),10,root.update)
             hub.input_tree.selection_set('1')
-            until(lambda:hub.preview.bins and hub.preview.bins[-1]==960,10,root.update)
-            self.assertEqual(sum(hub.preview.bins),960)
+            until(lambda:hub.preview.photo is not None and '밝은.png' in hub.preview.caption.cget('text'),10,root.update)
+            self.assertEqual(hub.preview.bins,[])
             self.assertEqual(bright.read_bytes(),original)
             (self.project.output_dir('image')/'완료.txt').write_text('ok','utf-8')
             hub.refresh()
             root.update()
             self.assertEqual(hub.input_tree.selection(),('1',))
-            self.assertEqual([v.get() for v in hub.metrics],['3','1',str(len(TOOLS))])
+            self.assertEqual([v.get() for v in hub.metrics],['3','1','0/6'])
+            self.assertIn('사진 대장', hub.next_text.get())
+            self.assertEqual(str(hub.report_button.cget('state')),'disabled')
             hub.input_tree.selection_set('2')
             root.update()
             self.assertIsNone(hub.preview.photo)
-            self.assertEqual(hub.preview.bins,[])
             bright.unlink()
             hub.input_tree.selection_set('1')
             hub.refresh()
@@ -390,6 +391,7 @@ class Acceptance(unittest.TestCase):
             hub.reload_projects(new.id)
             self.assertEqual([v.get() for v in hub.metrics][:2],['0','0'])
             self.assertIsNone(hub.preview.photo)
+            self.assertIn('원본 파일', hub.next_text.get())
         finally:
             root.destroy()
 
@@ -533,7 +535,7 @@ class Acceptance(unittest.TestCase):
                 if fmt=='json':
                     self.assertEqual(json.loads(file.read_text('utf-8'))['result_id'],result['result_id'])
                 if fmt=='csv':
-                    self.assertTrue(file.read_text('utf-8-sig').startswith('EDS Compare Studio'))
+                    self.assertTrue(file.read_text('utf-8-sig').startswith('EDS 성분 분석'))
                     self.assertNotIn(b'\r\r\n',file.read_bytes())
             self.assertEqual(len(self.project.results()),3)
         with eds_server(self.project) as (_,post):
@@ -545,6 +547,7 @@ class Acceptance(unittest.TestCase):
 from test_data_analysis import MeasurementAnalysis, MeasurementPanel
 from test_comparison import ComparisonMath, ComparisonWorkflow
 from test_metrology import MetrologyGeometry, MetrologyWorkflow, GreenMarkerCalibration
+from test_user_flow import Verdicts, CaseResults, HubFlow, NoReferenceCycles
 
 if __name__=='__main__':
     unittest.main(verbosity=2)

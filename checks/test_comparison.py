@@ -181,7 +181,7 @@ class ComparisonWorkflow(unittest.TestCase):
                 path.write_text(json.dumps(raw),'utf-8')
                 _,errors=read_records(project);self.assertEqual(len(errors),1)
                 hub.help_button.invoke();root.update()
-                self.assertEqual(hub.guide.current_tool.get(),'정상부·불량부 비교')
+                self.assertEqual(hub.guide.current_tool.get(),'정상·불량 이미지 비교')
             finally:
                 with patch('tkinter.messagebox.askyesno',return_value=True):hub.request_close()
 

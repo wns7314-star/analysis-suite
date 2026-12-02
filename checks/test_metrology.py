@@ -187,7 +187,7 @@ class MetrologyWorkflow(unittest.TestCase):
                         back=app.view.raw(*app.view.screen(q))
                         for a,b in zip(back,q):self.assertAlmostEqual(a,b)
                     hub.help_button.invoke();root.update()
-                    self.assertEqual(hub.guide.current_tool.get(),'FIB/SEM 직접 측정')
+                    self.assertEqual(hub.guide.current_tool.get(),'직접 측정')
                     hub.guide.back.invoke();root.update()
                     self.assertEqual(len(app.draft.rows),3)
                     with patch('tkinter.messagebox.askyesno',return_value=True):app.save_button.invoke()

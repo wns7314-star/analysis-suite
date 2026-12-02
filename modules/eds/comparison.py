@@ -111,7 +111,7 @@ def compare(project, custom=None):
 
 def export_comparison_csv(r):
     buf = io.StringIO(); w = csv.writer(buf)
-    w.writerow(['EDS Compare Studio', VERSION, '정상·불량 비교'])
+    w.writerow(['EDS 성분 분석', VERSION, '정상·불량 비교'])
     w.writerow(['정상부', csv_safe(r['normal']['context']['sample'])])
     w.writerow(['불량부 번호','불량부명','Element','입력 구분','정상 원본 Mass/%','불량 원본 Mass/%','차이 원본 Mass/%p','정상 wt%','불량 wt%','차이 wt%p','정상 at%','불량 at%','차이 at%p'])
     for i, c in enumerate(r['comparisons'], 1):
@@ -134,8 +134,8 @@ def export_comparison_csv(r):
 def export_comparison_html(r):
     esc = lambda x: html.escape(str(x))
     num = lambda v: '— (미입력)' if v is None else f'{v:.4f}'
-    out = ['<!doctype html><html lang="ko"><meta charset="utf-8"><title>EDS Compare Studio · 비교 보고서</title><style>body{font:14px/1.7 "Malgun Gothic",sans-serif;max-width:1200px;margin:32px auto;padding:20px;color:#183448}table{border-collapse:collapse;width:100%;margin:16px 0}td,th{border:1px solid #ccd8df;padding:8px;text-align:left}th{background:#eef4f7}pre{white-space:pre-wrap;overflow-wrap:anywhere}li{margin:6px 0}.scroll{overflow:auto}@media print{body{margin:0;padding:0}h2,h3{break-after:avoid}tr{break-inside:avoid}}</style>']
-    out += ['<h1>EDS Compare Studio · 정상부·불량부 비교</h1>',f'<p>v{VERSION} · {esc(r["created_at"])} · 정상부: {esc(r["normal"]["context"]["sample"])}</p>']
+    out = ['<!doctype html><html lang="ko"><meta charset="utf-8"><title>EDS 성분 분석 · 비교 보고서</title><style>body{font:14px/1.7 "Malgun Gothic",sans-serif;max-width:1200px;margin:32px auto;padding:20px;color:#183448}table{border-collapse:collapse;width:100%;margin:16px 0}td,th{border:1px solid #ccd8df;padding:8px;text-align:left}th{background:#eef4f7}pre{white-space:pre-wrap;overflow-wrap:anywhere}li{margin:6px 0}.scroll{overflow:auto}@media print{body{margin:0;padding:0}h2,h3{break-after:avoid}tr{break-inside:avoid}}</style>']
+    out += ['<h1>EDS 성분 분석 · 정상부·불량부 비교</h1>',f'<p>v{VERSION} · {esc(r["created_at"])} · 정상부: {esc(r["normal"]["context"]["sample"])}</p>']
     out += ['<ul>'+''.join(f'<li>{esc(m)}</li>' for m in r['limitations'])+'</ul>']
     for i,c in enumerate(r['comparisons'],1):
         out += [f'<h2>불량부 {i} — {esc(c["analysis"]["context"]["sample"])}</h2>', '<ul>'+''.join(f'<li>{esc(m)}</li>' for m in c['warnings'])+'</ul>']

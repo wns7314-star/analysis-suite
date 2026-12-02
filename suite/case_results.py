@@ -1,0 +1,626 @@
+"""Read what each tool saved in an analysis case, and combine it.
+
+Used by the overview (progress per step), by the image tool (photo + values
+ledger in the same workbook) and by the combined case report.  Every reader
+tolerates missing or partial results: a case may hold only images, only EDS,
+or everything.
+"""
+from __future__ import annotations
+
+import importlib.util
+import io
+import json
+import re
+import sys
+from collections import OrderedDict
+from datetime import datetime
+from pathlib import Path
+
+from .core import BASE, IMAGE_TYPES
+
+STEPS = [
+    # (group label, tool id) - the order a structure analysis usually follows.
+    ("정리", "image"),
+    ("측정", "ocr"),
+    ("측정", "metrology"),
+    ("성분", "eds"),
+    ("비교·판단", "comparison"),
+    ("비교·판단", "statistics_tool"),
+]
+REPORT_TOOL = "report"
+OCR_SHEET = "측정 데이터"
+VALUE_HEADER = re.compile(r"^(?P<name>.+?)\s*\((?P<unit>[^()]+)\)$")
+OCR_TAIL = {"판독상태", "검토 필요 수", "소요시간(초)", "원본 경로"}
+
+
+def _module(name, folder):
+    """Import a tool module by file path, sharing it with the tool if already loaded."""
+    if name in sys.modules:
+        return sys.modules[name]
+    path = BASE / "modules" / folder / (name + ".py")
+    if str(path.parent) not in sys.path:
+        sys.path.insert(0, str(path.parent))
+    spec = importlib.util.spec_from_file_location(name, path)
+    module = importlib.util.module_from_spec(spec)
+    sys.modules[name] = module
+    try:
+        spec.loader.exec_module(module)
+    except Exception:
+        sys.modules.pop(name, None)
+        raise
+    return module
+
+
+def organizer():
+    return _module("excel_image_organizer_final_ux", "image")
+
+
+def verdict_module():
+    return _module("data_verdict", "statistics_tool")
+
+
+def _files(project, tool, pattern):
+    folder = project.folder / "results" / tool
+    if not folder.is_dir():
+        return []
+    found = [p for p in folder.glob(pattern)
+             if p.is_file() and not any(part.startswith((".", "~$")) for part in p.relative_to(folder).parts)]
+    return sorted(found, key=lambda p: (p.stat().st_mtime, p.name))
+
+
+def _json(path):
+    try:
+        return json.loads(Path(path).read_text("utf-8"))
+    except (OSError, ValueError):
+        return None
+
+
+# --------------------------------------------------------------------------- OCR
+def read_ocr_table(path):
+    """Return (headers, rows) from an OCR export.  rows: dicts with 시료, 파일명, values{header: (value, fmt)}."""
+    from openpyxl import load_workbook
+
+    book = load_workbook(path, read_only=False, data_only=True)
+    try:
+        if OCR_SHEET not in book.sheetnames:
+            return [], []
+        sheet = book[OCR_SHEET]
+        header_cells = next(sheet.iter_rows(min_row=1, max_row=1))
+        names = [str(c.value).strip() if c.value is not None else "" for c in header_cells]
+        if "파일명" not in names:
+            return [], []
+        file_col = names.index("파일명")
+        value_cols = [i for i, name in enumerate(names)
+                      if i > file_col and name not in OCR_TAIL and VALUE_HEADER.match(name)]
+        headers = [names[i] for i in value_cols]
+        rows = []
+        for cells in sheet.iter_rows(min_row=2):
+            first = cells[0].value
+            if first is None and cells[file_col].value is None:
+                continue
+            if str(first).strip() == "평균":
+                break
+            values = OrderedDict()
+            for i in value_cols:
+                cell = cells[i] if i < len(cells) else None
+                if cell is not None and isinstance(cell.value, (int, float)):
+                    values[names[i]] = (cell.value, cell.number_format)
+            rows.append(dict(sample=str(first or ""), file=str(cells[file_col].value or ""), values=values))
+        return headers, rows
+    finally:
+        book.close()
+
+
+def latest_ocr(project):
+    for path in reversed(_files(project, "ocr", "*.xlsx")):
+        try:
+            headers, rows = read_ocr_table(path)
+        except Exception:
+            continue
+        if rows:
+            return path, headers, rows
+    return None, [], []
+
+
+# ------------------------------------------------------------- direct measurement
+def metrology_records(project):
+    records = []
+    for path in _files(project, "metrology", "*/측정기록.json"):
+        data = _json(path)
+        if isinstance(data, dict) and data.get("measurements"):
+            data["_folder"] = path.parent
+            records.append(data)
+    return records
+
+
+def _metrology_label(row, index):
+    axis = f" {row['axis']}" if row.get("axis") else ""
+    return f"직접 {index}. {row.get('mode', '')}{axis} ({row.get('unit', '')})"
+
+
+def measurement_map(project):
+    """filename (case-folded) -> OrderedDict(header -> (value, number_format)) from OCR + direct measurement."""
+    result = OrderedDict()
+    headers = []
+    _, ocr_headers, ocr_rows = latest_ocr(project)
+    headers.extend(ocr_headers)
+    for row in ocr_rows:
+        result.setdefault(row["file"].casefold(), OrderedDict()).update(row["values"])
+    latest = {}
+    for record in metrology_records(project):  # oldest first: later records replace earlier ones
+        latest[Path(record.get("source_path", "")).name.casefold()] = record
+    for name, record in latest.items():
+        values = result.setdefault(name, OrderedDict())
+        for index, row in enumerate(record["measurements"], 1):
+            label = _metrology_label(row, index)
+            if label not in headers:
+                headers.append(label)
+            if isinstance(row.get("value"), (int, float)):
+                values[label] = (row["value"], "0.000")
+    return headers, result
+
+
+# ------------------------------------------------------------------- comparison
+def comparison_records(project):
+    out = []
+    for path in _files(project, "comparison", "*/비교기록.json"):
+        data = _json(path)
+        if isinstance(data, dict):
+            data["_folder"] = path.parent
+            out.append(data)
+    return out
+
+
+# -------------------------------------------------------------------------- EDS
+def eds_records(project):
+    out = []
+    for path in _files(project, "eds", "*.json"):
+        data = _json(path)
+        if isinstance(data, dict) and ("comparisons" in data or "candidates" in data):
+            data["_path"] = path
+            out.append(data)
+    return out
+
+
+def _top_candidate(analysis):
+    cands = (analysis or {}).get("candidates") or []
+    if not cands:
+        return None
+    c = cands[0]
+    return c.get("material", {}).get("name", "?"), c.get("score")
+
+
+def eds_summary(data):
+    if "comparisons" in data:
+        comps = data.get("comparisons") or []
+        parts = [f"불량부 {len(comps)}개 비교"]
+        for comp in comps[:1]:
+            delta = comp.get("max_common_delta") or {}
+            mass = (delta.get("mass") or {}).get("delta")
+            if delta.get("element") and mass is not None:
+                parts.append(f"가장 큰 변화 {delta['element']} {mass:+.2f}%p")
+            top = _top_candidate(comp.get("analysis"))
+            if top:
+                parts.append(f"불량부 1순위 후보 {top[0]}")
+        return " · ".join(parts)
+    top = _top_candidate(data)
+    return f"1순위 후보 {top[0]} (유사도 {top[1]:.1f})" if top and top[1] is not None else "물질 후보 분석"
+
+
+# ------------------------------------------------------------------------ DIDOV
+def didov_records(project):
+    out = []
+    for path in _files(project, "statistics_tool", "*/재현기록.json"):
+        data = _json(path)
+        if isinstance(data, dict) and "chart" in data:
+            data["_folder"] = path.parent
+            out.append(data)
+    return out
+
+
+# ----------------------------------------------------------------------- status
+def image_inputs(project):
+    return [p for p in project.inputs() if p.suffix.lower() in IMAGE_TYPES and p.is_file()]
+
+
+def _fmt(v, digits=3):
+    try:
+        f = float(v)
+    except (TypeError, ValueError):
+        return str(v)
+    return f"{f:.{digits}f}".rstrip("0").rstrip(".")
+
+
+def case_status(project):
+    """tool id -> dict(done, count, summary).  Never raises for unreadable results."""
+    status = {}
+
+    def put(tool, count, summary):
+        status[tool] = dict(done=count > 0, count=count, summary=summary if count else "")
+
+    image_files = _files(project, "image", "*.xlsx")
+    put("image", len(image_files), f"사진 대장 {len(image_files)}개")
+    try:
+        _, headers, rows = latest_ocr(project)
+    except Exception:
+        headers, rows = [], []
+    ocr_count = len(_files(project, "ocr", "*.xlsx"))
+    put("ocr", ocr_count, f"이미지 {len(rows)}장 · 측정 항목 {len(headers)}개" if rows else f"Excel {ocr_count}개")
+    met = metrology_records(project)
+    put("metrology", len(met), f"이미지 {len(met)}장 · 측정 {sum(len(r['measurements']) for r in met)}개")
+    eds = eds_records(project)
+    eds_any = len(_files(project, "eds", "*.*"))
+    put("eds", eds_any, eds_summary(eds[-1]) if eds else f"보고서 {eds_any}개")
+    cmp_records = comparison_records(project)
+    summary = ""
+    if cmp_records:
+        c = cmp_records[-1].get("comparison") or {}
+        if c:
+            summary = (f"{c.get('mode', '')} {_fmt(c.get('normal'))} → {_fmt(c.get('defect'))} {c.get('unit', '')}"
+                       + (f" ({_fmt(c.get('percent'), 1)}%)" if c.get("percent") is not None else ""))
+        else:
+            summary = "영상 관찰 기록"
+    put("comparison", len(cmp_records), summary)
+    didov = didov_records(project)
+    if didov:
+        try:
+            v = verdict_module().verdict(didov[-1])
+            summary = f"[{v['label']}] {v['headline']}"
+        except Exception:
+            summary = f"분석 {len(didov)}건"
+    put("statistics_tool", len(didov), summary if didov else "")
+    return status
+
+
+def next_step(project, status):
+    images = image_inputs(project)
+    if not project.inputs():
+        return "원본 파일(이미지·EDS 결과·측정 표)을 추가하세요."
+    done = sum(1 for s in status.values() if s["done"])
+    if done >= 2:
+        tip = " 사진 대장이 필요하면 ‘이미지 Excel 정리’를 사용하세요." if images and not status["image"]["done"] else ""
+        return f"결과 {done}단계가 저장되어 있습니다. ‘통합 보고서 만들기’로 한 파일에 묶을 수 있습니다.{tip}"
+    if images and not status["image"]["done"]:
+        return "이미지가 등록되어 있습니다. ‘이미지 Excel 정리’로 사진 대장을 만드세요."
+    if images and not (status["ocr"]["done"] or status["metrology"]["done"]):
+        return "사진에 치수가 표시되어 있다면 ‘측정값 자동 읽기’를, 없다면 ‘직접 측정’을 사용하세요."
+    return "필요한 도구를 왼쪽에서 선택하세요. 사용하지 않는 단계는 건너뛰어도 됩니다."
+
+
+# ----------------------------------------------------------------------- ledger
+def _cell_pixels(width, height):
+    org = organizer()
+    return org.excel_column_width_to_pixels(width), org.excel_row_height_to_pixels(height)
+
+
+def _png_bytes(path):
+    org = organizer()
+    with org._open_image_any_format(Path(path)) as image:
+        try:
+            image.seek(0)
+        except (AttributeError, EOFError):
+            pass
+        frame = image.copy()
+    if frame.mode not in ("RGB", "RGBA", "L", "LA"):
+        frame = frame.convert("RGBA" if "A" in frame.getbands() else "RGB")
+    buffer = io.BytesIO()
+    frame.save(buffer, format="PNG")
+    return buffer, frame.size
+
+
+def write_ledger(workbook, images, values_by_file, headers, *, title="사진·측정값",
+                 column_width=17.0, row_height=80.0):
+    """Add one sheet: one row per image with its photo and measured values.  Returns images inserted."""
+    org = organizer()
+    sheet = workbook.add_worksheet(title)
+    bold = workbook.add_format({"bold": True, "bg_color": "#EAF1F6", "border": 1, "align": "center",
+                                "valign": "vcenter", "text_wrap": True})
+    cell = workbook.add_format({"border": 1, "valign": "vcenter", "text_wrap": True})
+    big = workbook.add_format({"bold": True, "font_size": 14})
+    avg = workbook.add_format({"bold": True, "border": 1, "bg_color": "#F4F8F6", "num_format": "0.000"})
+    used = [h for h in headers if any(h in values_by_file.get(Path(p).name.casefold(), {}) for p in images)]
+    sheet.write(0, 0, f"{title} 대장 (사진 1장당 1행)", big)
+    columns = ["시료", "사진", "파일명", *used]
+    for col, name in enumerate(columns):
+        sheet.write(1, col, name, bold)
+    sheet.set_column(0, 0, 10)
+    sheet.set_column(1, 1, column_width)
+    sheet.set_column(2, 2, 22)
+    sheet.set_column(3, 3 + max(len(used) - 1, 0), 13)
+    sheet.set_row(1, 30)
+    sheet.freeze_panes(2, 3)
+    _print_setup(sheet, 1)
+    cell_w, cell_h = _cell_pixels(column_width, row_height)
+    ordered = [item for _, items in org.organize_paths(images) for item in items]
+    inserted = 0
+    formats = {}
+    for index, item in enumerate(ordered):
+        row = index + 2
+        sheet.set_row(row, row_height)
+        sheet.write_string(row, 0, item.group, cell)
+        sheet.write_string(row, 2, item.path.name, cell)
+        try:
+            data, (w, h) = _png_bytes(item.path)
+            sheet.insert_image(row, 1, item.path.stem + ".png", {
+                "image_data": data, "x_scale": cell_w / w, "y_scale": cell_h / h, "object_position": 1})
+            inserted += 1
+        except Exception as exc:  # keep going; the cell says what happened
+            sheet.write_string(row, 1, f"사진 삽입 실패\n{exc}"[:200], cell)
+        values = values_by_file.get(item.path.name.casefold(), {})
+        for col, header in enumerate(used, 3):
+            if header in values:
+                value, fmt = values[header]
+                key = fmt or "General"
+                if key not in formats:
+                    formats[key] = workbook.add_format({"border": 1, "valign": "vcenter", "num_format": key})
+                sheet.write_number(row, col, value, formats[key])
+            else:
+                sheet.write_blank(row, col, None, cell)
+    if ordered and used:
+        last = len(ordered) + 2
+        sheet.write_string(last, 2, "평균", avg)
+        for col, header in enumerate(used, 3):
+            column = [values_by_file.get(item.path.name.casefold(), {}).get(header) for item in ordered]
+            fmt = next((c[1] for c in column if c), "0.000") or "0.000"
+            key = ("avg", fmt)
+            if key not in formats:
+                formats[key] = workbook.add_format({"bold": True, "border": 1, "bg_color": "#F4F8F6", "num_format": fmt})
+            letter = _col_letter(col)
+            sheet.write_formula(last, col, f'=IFERROR(AVERAGE({letter}3:{letter}{last}),"")', formats[key],
+                                _average([c[0] for c in column if c]))
+    return inserted
+
+
+def _print_setup(sheet, header_row=None):
+    """A4 landscape, fit to one page wide, header row repeated on every page."""
+    sheet.set_paper(9)
+    sheet.set_landscape()
+    sheet.fit_to_pages(1, 0)
+    sheet.set_margins(left=0.4, right=0.4, top=0.5, bottom=0.5)
+    if header_row is not None:
+        sheet.repeat_rows(header_row)
+
+
+def _average(values):
+    nums = [v for v in values if isinstance(v, (int, float))]
+    return sum(nums) / len(nums) if nums else ""
+
+
+def _col_letter(index):
+    letters = ""
+    index += 1
+    while index:
+        index, rem = divmod(index - 1, 26)
+        letters = chr(65 + rem) + letters
+    return letters
+
+
+def ledger_extension(project, *, column_width=17.0, row_height=80.0):
+    """Return a create_excel(extend_workbook=...) callable, or None when no values are saved."""
+    headers, values = measurement_map(project)
+    if not headers:
+        return None
+
+    def extend(workbook, results):
+        images = [r.path for r in results if getattr(r, "success", False)]
+        if not images:
+            return 0
+        return write_ledger(workbook, images, values, headers, column_width=column_width, row_height=row_height)
+
+    return extend
+
+
+# ------------------------------------------------------------------ case report
+def build_report(project, titles=None):
+    """Write 통합보고서 xlsx with every result the case has.  Returns the path."""
+    import xlsxwriter
+
+    from .core import discover
+    titles = {**{t.id: t.title for t in discover()[0]}, **(titles or {})}
+    status = case_status(project)
+    out_dir = project.output_dir(REPORT_TOOL)
+    stamp = datetime.now().strftime("%Y%m%d_%H%M%S")
+    safe = re.sub(r'[\\/:*?"<>|]', "_", project.name)[:40]
+    target = out_dir / f"통합보고서_{safe}_{stamp}.xlsx"
+    temp = out_dir / f".{target.stem}.tmp.xlsx"
+    images = image_inputs(project)
+    headers, values = measurement_map(project)
+    ocr_path, ocr_headers, ocr_rows = latest_ocr(project)
+    met = metrology_records(project)
+    cmp_records = comparison_records(project)
+    eds = eds_records(project)
+    didov = didov_records(project)
+    try:
+        with xlsxwriter.Workbook(str(temp)) as book:
+            big = book.add_format({"bold": True, "font_size": 16})
+            h2 = book.add_format({"bold": True, "font_size": 12, "font_color": "#15624f"})
+            head = book.add_format({"bold": True, "bg_color": "#EAF1F6", "border": 1, "text_wrap": True,
+                                    "valign": "vcenter"})
+            cell = book.add_format({"border": 1, "text_wrap": True, "valign": "top"})
+            num = book.add_format({"border": 1, "num_format": "0.000"})
+            done_f = book.add_format({"border": 1, "font_color": "#1e7b4f", "bold": True})
+            todo_f = book.add_format({"border": 1, "font_color": "#8a96a3"})
+            muted = book.add_format({"font_color": "#52677b", "text_wrap": True})
+            note = book.add_format({"font_color": "#52677b"})
+
+            # 1. summary
+            s = book.add_worksheet("요약")
+            s.set_column(0, 0, 14)
+            s.set_column(1, 1, 22)
+            s.set_column(2, 2, 10)
+            s.set_column(3, 3, 70)
+            s.write(0, 0, f"통합 분석 보고서 · {project.name}", big)
+            s.write(1, 0, f"작성 {datetime.now():%Y-%m-%d %H:%M} · 원본 {len(project.inputs())}개", muted)
+            for col, name in enumerate(["단계", "도구", "상태", "핵심 내용"]):
+                s.write(3, col, name, head)
+            row = 4
+            for group, tool in STEPS:
+                st = status.get(tool, {})
+                s.write(row, 0, group, cell)
+                s.write(row, 1, titles.get(tool, tool), cell)
+                s.write(row, 2, "완료" if st.get("done") else "미진행", done_f if st.get("done") else todo_f)
+                s.write(row, 3, st.get("summary", ""), cell)
+                row += 1
+            s.merge_range(row + 1, 0, row + 1, 3, "사용하지 않은 단계는 비워 두었습니다. 각 시트는 해당 도구가 저장한 결과에서 만들었습니다.", muted)
+            s.set_column(3, 3, 62)
+            _print_setup(s, 3)
+
+            # 2. photo + values
+            if images:
+                write_ledger(book, images, values, headers)
+
+            # 3. OCR table
+            if ocr_rows:
+                o = book.add_worksheet("측정값 (OCR)")
+                o.write(0, 0, f"측정값 자동 읽기 결과 · {ocr_path.name}", h2)
+                cols = ["시료", "파일명", *ocr_headers]
+                for col, name in enumerate(cols):
+                    o.write(1, col, name, head)
+                o.set_column(0, 1, 18)
+                o.set_column(2, 1 + len(cols), 13)
+                fmts = {}
+                for r_i, rec in enumerate(ocr_rows, 2):
+                    o.write(r_i, 0, rec["sample"], cell)
+                    o.write(r_i, 1, rec["file"], cell)
+                    for c_i, header in enumerate(ocr_headers, 2):
+                        if header in rec["values"]:
+                            value, fmt = rec["values"][header]
+                            fmts.setdefault(fmt, book.add_format({"border": 1, "num_format": fmt or "General"}))
+                            o.write_number(r_i, c_i, value, fmts[fmt])
+                last = len(ocr_rows) + 2
+                o.write(last, 1, "평균", head)
+                for c_i, header in enumerate(ocr_headers, 2):
+                    letter = _col_letter(c_i)
+                    cells = [rec["values"].get(header) for rec in ocr_rows]
+                    fmt = next((c[1] for c in cells if c), "0.000") or "0.000"
+                    fmts.setdefault(("avg", fmt), book.add_format({"border": 1, "bold": True, "num_format": fmt}))
+                    o.write_formula(last, c_i, f'=IFERROR(AVERAGE({letter}3:{letter}{last}),"")', fmts[("avg", fmt)],
+                                    _average([c[0] for c in cells if c]))
+                _print_setup(o, 1)
+
+            # 4. direct measurement
+            if met:
+                m = book.add_worksheet("직접 측정")
+                m.write(0, 0, "직접 측정 결과 (영상면 기준)", h2)
+                for col, name in enumerate(["이미지", "번호", "항목", "방향", "측정값", "단위", "축척 방식"]):
+                    m.write(1, col, name, head)
+                m.set_column(0, 0, 26)
+                m.set_column(1, 6, 12)
+                r_i = 2
+                for rec in met:
+                    for n, meas in enumerate(rec["measurements"], 1):
+                        m.write(r_i, 0, Path(rec.get("source_path", "")).name, cell)
+                        m.write(r_i, 1, n, cell)
+                        m.write(r_i, 2, meas.get("mode", ""), cell)
+                        m.write(r_i, 3, meas.get("axis", ""), cell)
+                        if isinstance(meas.get("value"), (int, float)):
+                            m.write_number(r_i, 4, meas["value"], num)
+                        m.write(r_i, 5, meas.get("unit", ""), cell)
+                        m.write(r_i, 6, (rec.get("calibration") or {}).get("method", ""), cell)
+                        r_i += 1
+                _print_setup(m, 1)
+
+            # 5. normal vs defect images
+            if cmp_records:
+                c = book.add_worksheet("정상·불량 비교")
+                c.write(0, 0, "정상부·불량부 비교 (차이 = 불량 − 정상)", h2)
+                for col, name in enumerate(["정상부 이미지", "불량부 이미지", "항목", "단위", "정상", "불량", "차이", "변화율(%)", "관찰 내용"]):
+                    c.write(1, col, name, head)
+                c.set_column(0, 1, 22)
+                c.set_column(2, 7, 11)
+                c.set_column(8, 8, 40)
+                r_i = 2
+                for rec in cmp_records:
+                    comp = rec.get("comparison") or {}
+                    c.write(r_i, 0, Path((rec.get("normal") or {}).get("image", "")).name, cell)
+                    c.write(r_i, 1, Path((rec.get("defect") or {}).get("image", "")).name, cell)
+                    c.write(r_i, 2, comp.get("mode", "영상 관찰"), cell)
+                    c.write(r_i, 3, comp.get("unit", ""), cell)
+                    for col, key in ((4, "normal"), (5, "defect"), (6, "difference"), (7, "percent")):
+                        if isinstance(comp.get(key), (int, float)):
+                            c.write_number(r_i, col, comp[key], num)
+                    c.write(r_i, 8, rec.get("observation", ""), cell)
+                    r_i += 1
+                _print_setup(c, 1)
+                picture = cmp_records[-1]["_folder"] / "정상부_불량부.png"
+                if picture.is_file():
+                    c.write(r_i + 1, 0, "최근 비교 이미지", h2)
+                    c.insert_image(r_i + 2, 0, str(picture), {"x_scale": 0.55, "y_scale": 0.55})
+
+            # 6. EDS
+            if eds:
+                e = book.add_worksheet("EDS")
+                e.set_column(0, 0, 16)
+                e.set_column(1, 3, 13)
+                e.set_column(4, 4, 18)
+                r_i = 0
+                data = eds[-1]
+                e.write(r_i, 0, f"EDS 성분 분석 · {data['_path'].name}", h2)
+                r_i += 1
+                e.write(r_i, 0, eds_summary(data), note)
+                r_i += 2
+                if "comparisons" in data:
+                    for comp in data["comparisons"]:
+                        e.write(r_i, 0, f"불량부 {comp.get('sample_id', '')} vs 정상부 (Mass %, 차이 = 불량 − 정상 %p)", h2)
+                        r_i += 1
+                        for col, name in enumerate(["원소", "정상", "불량", "차이(%p)", "비고"]):
+                            e.write(r_i, col, name, head)
+                        r_i += 1
+                        for item in comp.get("rows", []):
+                            mass = item.get("mass") or {}
+                            e.write(r_i, 0, item.get("element", ""), cell)
+                            for col, key in ((1, "normal"), (2, "defect"), (3, "delta")):
+                                if isinstance(mass.get(key), (int, float)):
+                                    e.write_number(r_i, col, mass[key], num)
+                                else:
+                                    e.write(r_i, col, "미입력", cell)
+                            e.write(r_i, 4, {"defect_only": "불량부에만 있음", "normal_only": "정상부에만 있음"}.get(item.get("presence"), ""), cell)
+                            r_i += 1
+                        top = _top_candidate(comp.get("analysis"))
+                        if top:
+                            e.write(r_i, 0, f"불량부 1순위 물질 후보: {top[0]} (조성 유사도 {top[1]:.1f}, 확률 아님)", note)
+                        r_i += 2
+                else:
+                    for col, name in enumerate(["순위", "물질 후보", "조성 유사도"]):
+                        e.write(r_i, col, name, head)
+                    r_i += 1
+                    for rank, cand in enumerate((data.get("candidates") or [])[:5], 1):
+                        e.write(r_i, 0, rank, cell)
+                        e.write(r_i, 1, cand.get("material", {}).get("name", ""), cell)
+                        if isinstance(cand.get("score"), (int, float)):
+                            e.write_number(r_i, 2, cand["score"], num)
+                        r_i += 1
+                e.write(r_i + 1, 0, "조성 유사도는 확률·정확도가 아닙니다. EDS만으로 물질을 확정할 수 없습니다.", note)
+                _print_setup(e)
+
+            # 7. data analysis verdicts
+            if didov:
+                d = book.add_worksheet("데이터 분석")
+                d.set_column(0, 0, 100)
+                _print_setup(d)
+                vm = verdict_module()
+                r_i = 0
+                for rec in reversed(didov[-3:]):
+                    v = vm.verdict(rec)
+                    question = (rec.get("config") or {}).get("question") or rec.get("chart", {}).get("mode", "")
+                    d.write(r_i, 0, f"{question} · {rec.get('chart', {}).get('y', '')}", h2)
+                    d.write(r_i + 1, 0, f"[{v['label']}] {v['headline']}", book.add_format({"bold": True, "font_size": 12}))
+                    r_i += 2
+                    for line in v["evidence"]:
+                        d.write(r_i, 0, "· " + line)
+                        r_i += 1
+                    if v["caution"]:
+                        d.write(r_i, 0, "주의 · " + v["caution"], muted)
+                        r_i += 1
+                    if v["next"]:
+                        d.write(r_i, 0, "다음 확인 · " + v["next"], muted)
+                        r_i += 1
+                    chart = rec["_folder"] / "차트.png"
+                    if chart.is_file():
+                        d.insert_image(r_i, 0, str(chart), {"x_scale": 0.6, "y_scale": 0.6})
+                        r_i += 22
+                    r_i += 2
+        temp.replace(target)
+    finally:
+        temp.unlink(missing_ok=True)
+    return target

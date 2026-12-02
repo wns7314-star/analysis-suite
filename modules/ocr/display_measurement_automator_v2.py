@@ -737,7 +737,7 @@ class MeasurementAutomatorApp:
             from suite.theme import apply, banner
             if isinstance(self.root, (tk.Tk, tk.Toplevel)):
                 apply(self.root)
-            banner(self.root, 'FIB/SEM 측정값 분석', self.project_name)
+            banner(self.root, '측정값 자동 읽기', self.project_name)
         if self.project_name is None:
             header = ttk.Frame(self.root, padding=14)
             header.pack(fill="x")
@@ -754,6 +754,7 @@ class MeasurementAutomatorApp:
 
         actions = ttk.Frame(self.root, padding=(14, 12, 14, 12))
         actions.pack(fill="x")
+        self.actions = actions
         ttk.Button(actions, text="이미지 파일 추가", command=self._add_files).pack(side="left")
         ttk.Button(actions, text="폴더 추가", command=self._add_folder).pack(side="left", padx=(6, 0))
         ttk.Button(actions, text="목록 비우기", command=self._clear).pack(side="left", padx=(6, 0))
@@ -784,6 +785,8 @@ class MeasurementAutomatorApp:
             self.path_tree.column(column, width=width, stretch=column in {"file", "path"})
         scroll = ttk.Scrollbar(list_frame, orient="vertical", command=self.path_tree.yview)
         self.path_tree.configure(yscrollcommand=scroll.set)
+        self.path_tree.tag_configure("review", background="#fff4dc")
+        self.path_tree.tag_configure("failed", background="#fdecea")
         self.source_preview = None
         if self.project_name is not None:
             from suite.preview import Preview
@@ -934,8 +937,10 @@ class MeasurementAutomatorApp:
                 failed = sum(bool(result.error) for result in self.results)
                 candidates = sum(result.selected for result in self.results)
                 values = sum(len(result.detections) for result in self.results)
+                review = self._mark_review_rows()
                 self.status_var.set(
                     f"검사 완료 · 후보 이미지 {candidates}장 · 위치 {values}개 · 실패 {failed}장"
+                    + (f" · 확인 필요 {review}장(노란 줄)" if review else "")
                 )
                 self.scan_button.configure(state="normal")
                 self.cancel_button.configure(state="disabled")
@@ -951,6 +956,25 @@ class MeasurementAutomatorApp:
         # A terminal event can arrive just after the last empty-queue check.
         if active and self.worker is not None:
             self.root.after(100, self._poll_events)
+
+    def _mark_review_rows(self) -> int:
+        """Colour list rows whose reading needs a look; returns how many need review."""
+        by_path = {os.path.normcase(str(result.path)): result for result in self.results}
+        review = 0
+        for iid in self.path_tree.get_children():
+            index = int(iid)
+            if index >= len(self.paths):
+                continue
+            result = by_path.get(os.path.normcase(str(self.paths[index])))
+            tag = ()
+            if result is not None and result.error:
+                tag = ("failed",)
+                review += 1
+            elif result is not None and result.status == "확인 필요":
+                tag = ("review",)
+                review += 1
+            self.path_tree.item(iid, tags=tag)
+        return review
 
     def _cancel_scan(self) -> None:
         self.cancel_event.set()

@@ -27,10 +27,21 @@ from data_stats import (
 )
 from data_charts import choices, render, WHY
 from data_report import stage_text, export, report_rows, stage_bars
+from data_verdict import verdict, CLEAR, CALM, HOLD
 
 NONE = "(없음)"
 BUNDLE_MET = "현재 건 · 전체 직접 측정 기록"
 BUNDLE_CMP = "현재 건 · 전체 정량 비교 기록"
+AUTO = "자동 추천"
+QUESTIONS = [
+    (AUTO, None, "데이터의 열 이름을 보고 알맞은 분석을 고릅니다."),
+    ("정상·불량 비교", PAIR, "같은 패널(시료)의 정상부와 불량부 값을 짝지어 비교합니다. 비교 기준에 정상/불량 구분 열을 고르세요."),
+    ("조건별 비교", GROUP, "설비·조건·Lot처럼 나뉜 그룹끼리 평균을 비교합니다. 비교 기준에 조건 열을 고르세요."),
+    ("시간에 따른 변화", TIME, "측정 순서·날짜에 따라 값이 흔들리거나 관리한계를 벗어나는지 봅니다. 비교 기준에 순서·시간 열을 고르세요."),
+    ("값 분포·규격 확인", DIST, "값이 어떻게 퍼져 있고 규격을 벗어난 값이 있는지 봅니다."),
+    ("두 값의 관계", CORR, "한 값이 커질 때 다른 값도 함께 변하는지 봅니다. 비교 기준에 다른 측정값 열을 고르세요."),
+]
+LEVEL_COLORS = {CLEAR: ("#b3261e", "#fdecea"), CALM: ("#1e7b4f", "#e6f4ec"), HOLD: ("#9a6400", "#fff4dc")}
 
 
 class App:
@@ -69,7 +80,7 @@ class App:
         self.tabs.pack(fill="both", expand=True)
         setup = ttk.Frame(self.tabs)
         self.tabs.add(setup, text="입력·설정")
-        canvas = tk.Canvas(setup, highlightthickness=0)
+        canvas = tk.Canvas(setup, highlightthickness=0, background=theme.PAPER)
         sb = ttk.Scrollbar(setup, orient="vertical", command=canvas.yview)
         sb.pack(side="right", fill="y")
         canvas.pack(fill="both", expand=True, side="left")
@@ -78,6 +89,12 @@ class App:
         win = canvas.create_window(0, 0, window=inner, anchor="nw")
         inner.bind("<Configure>", lambda e: canvas.configure(scrollregion=canvas.bbox("all")))
         canvas.bind("<Configure>", lambda e: canvas.itemconfigure(win, width=e.width))
+        self.setup_inner = inner
+        self.simple = ttk.LabelFrame(inner, text="무엇을 알고 싶나요?", padding=(10, 8))
+        self.simple.pack(fill="x", pady=(0, 6))
+        # Detailed DIDOV settings stay available but are folded away by default.
+        self.advanced = ttk.Frame(inner)
+        inner = self.advanced
         self.sheetbox = tk.Listbox(inner, selectmode="extended", exportselection=False, height=3)
         ttk.Label(
             inner, text="시트 선택 · Ctrl로 여러 시트를 선택하면 동일한 관측 단위로 병합합니다."
@@ -198,6 +215,24 @@ class App:
             )
         self.chartvar = tk.StringVar(parent)
         self.pictures = []
+        self.verdict_tab = tk.Frame(self.tabs, bg=theme.PAPER, padx=16, pady=14)
+        self.tabs.add(self.verdict_tab, text="판단 요약")
+        family = theme.font_family(parent)
+        self.badge = tk.Label(self.verdict_tab, text="분석 전", bg="#eef1f4", fg=theme.MUTED,
+                              font=(family, 11, "bold"), padx=10, pady=3)
+        self.badge.pack(anchor="w")
+        self.headline = tk.Label(self.verdict_tab, text="입력·설정에서 분석 요청을 누르면 결론이 여기에 표시됩니다.",
+                                 bg=theme.PAPER, fg=theme.INK, font=(family, 14, "bold"),
+                                 wraplength=820, justify="left", anchor="w")
+        self.headline.pack(fill="x", pady=(8, 6))
+        self.evidence = tk.Label(self.verdict_tab, text="", bg=theme.PAPER, fg=theme.INK, font=(family, 11),
+                                 wraplength=820, justify="left", anchor="w")
+        self.evidence.pack(fill="x")
+        self.advice = tk.Label(self.verdict_tab, text="", bg=theme.PAPER, fg=theme.MUTED, font=(family, 10),
+                               wraplength=820, justify="left", anchor="w")
+        self.advice.pack(fill="x", pady=(6, 6))
+        self.verdict_picture = ttk.Label(self.verdict_tab)
+        self.verdict_picture.pack(anchor="w")
         for stage in STAGES:
             f = ttk.Frame(self.tabs, padding=6)
             self.tabs.add(f, text=stage)
@@ -218,9 +253,112 @@ class App:
             txt = tk.Text(f, wrap="word", height=5, relief="flat")
             txt.pack(fill="both", expand=True)
             self.frames.append((title, pic, txt))
+        self._build_simple()
         self.guard = False
         self.panel_shown()
         self.timer = parent.after(80, self.poll)
+
+    # ----- simple settings -------------------------------------------------
+    def _build_simple(self):
+        f = self.simple
+        f.columnconfigure(1, weight=1)
+        f.columnconfigure(3, weight=1)
+        self.question = tk.StringVar(f, value=AUTO)
+        self.simple_y = tk.StringVar(f)
+        self.simple_x = tk.StringVar(f, value=NONE)
+        self.show_advanced = tk.BooleanVar(f, value=False)
+        self.syncing = False
+        ttk.Label(f, text="분석 종류").grid(row=0, column=0, sticky="w", padx=(0, 6))
+        box = ttk.Combobox(f, textvariable=self.question, values=[q for q, _, _ in QUESTIONS],
+                           state="readonly", width=18)
+        box.grid(row=0, column=1, sticky="w")
+        box.bind("<<ComboboxSelected>>", self.question_changed)
+        self.question_hint = ttk.Label(f, text=QUESTIONS[0][2], foreground=theme.MUTED, wraplength=520)
+        self.question_hint.grid(row=0, column=2, columnspan=2, sticky="w", padx=(10, 0))
+        ttk.Label(f, text="측정값").grid(row=1, column=0, sticky="w", pady=(6, 0))
+        self.ybox_simple = ttk.Combobox(f, textvariable=self.simple_y, state="readonly")
+        self.ybox_simple.grid(row=1, column=1, sticky="ew", pady=(6, 0))
+        self.ybox_simple.bind("<<ComboboxSelected>>", self.simple_y_changed)
+        ttk.Label(f, text="비교 기준").grid(row=1, column=2, sticky="w", padx=(10, 6), pady=(6, 0))
+        self.xbox_simple = ttk.Combobox(f, textvariable=self.simple_x, state="readonly")
+        self.xbox_simple.grid(row=1, column=3, sticky="ew", pady=(6, 0))
+        self.xbox_simple.bind("<<ComboboxSelected>>", self.simple_x_changed)
+        spec = ttk.Frame(f)
+        spec.grid(row=2, column=0, columnspan=4, sticky="w", pady=(6, 0))
+        ttk.Label(spec, text="규격 (선택)  하한").pack(side="left")
+        ttk.Entry(spec, textvariable=self.var["LSL"], width=9).pack(side="left", padx=(4, 10))
+        ttk.Label(spec, text="상한").pack(side="left")
+        ttk.Entry(spec, textvariable=self.var["USL"], width=9).pack(side="left", padx=(4, 14))
+        ttk.Checkbutton(spec, text="각 행이 서로 다른 시료 (같은 시료를 반복 측정한 값이 아님)",
+                        variable=self.var["independent"], command=self.invalidate_result).pack(side="left")
+        ttk.Checkbutton(f, text="고급 설정 보기 (시트·헤더·열 역할·필터·통계 옵션)", variable=self.show_advanced,
+                        command=self.toggle_advanced).grid(row=3, column=0, columnspan=4, sticky="w", pady=(8, 0))
+
+    def toggle_advanced(self):
+        if self.show_advanced.get():
+            self.advanced.pack(fill="x")
+        else:
+            self.advanced.pack_forget()
+
+    def sync_simple(self):
+        if self.table is None:
+            return
+        self.syncing = True
+        try:
+            cols = list(self.table.columns)
+            self.ybox_simple.configure(values=cols)
+            self.xbox_simple.configure(values=[NONE, *cols])
+            chosen = [self.ybox.get(i) for i in self.ybox.curselection()]
+            self.simple_y.set(chosen[0] if chosen else "")
+            self.simple_x.set(self.var["x"].get() or NONE)
+            mode = self.var["mode"].get()
+            if self.question.get() != AUTO:
+                self.question.set(next((q for q, m, _ in QUESTIONS if m == mode), AUTO))
+        finally:
+            self.syncing = False
+
+    def question_changed(self, *_):
+        q = self.question.get()
+        mode, hint = next(((m, h) for name, m, h in QUESTIONS if name == q), (None, ""))
+        self.question_hint.configure(text=hint)
+        if self.table is None:
+            return
+        if mode is None:
+            self.recommend()
+        else:
+            self.var["mode"].set(mode)
+            self.var["reference"].set("정상" if mode == PAIR else "")
+        self.sync_simple()
+        self.invalidate_result()
+
+    def simple_y_changed(self, *_):
+        if self.syncing or self.table is None:
+            return
+        y = self.simple_y.get()
+        self.ybox.selection_clear(0, "end")
+        if y in self.table.columns:
+            self.ybox.selection_set(self.table.columns.index(y))
+            self.var["unit"].set(heading_unit(y))
+        self.invalidate_result()
+
+    def simple_x_changed(self, *_):
+        if self.syncing:
+            return
+        self.var["x"].set(self.simple_x.get() or NONE)
+        self.invalidate_result()
+
+    def show_verdict(self, r):
+        v = verdict(r)
+        fg, bg = LEVEL_COLORS.get(v["level"], (theme.BLUE, "#e5efff"))
+        self.badge.configure(text=v["label"], fg=fg, bg=bg)
+        self.headline.configure(text=v["headline"])
+        self.evidence.configure(text="\n".join("•  " + e for e in v["evidence"]))
+        advice = []
+        if v["caution"]:
+            advice.append("주의 · " + v["caution"])
+        if v["next"]:
+            advice.append("다음 확인 · " + v["next"])
+        self.advice.configure(text="\n".join(advice))
 
     def panel_shown(self):
         old = self.source.get()
@@ -293,6 +431,11 @@ class App:
                 else:
                     pic.configure(image="")
                 self.set_text(txt, "")
+            self.badge.configure(text="다시 분석 필요", fg=theme.MUTED, bg="#eef1f4")
+            self.headline.configure(text="설정이 바뀌었습니다. 분석 요청을 다시 누르세요.")
+            self.evidence.configure(text="")
+            self.advice.configure(text="")
+            self.verdict_picture.configure(image="")
         self.runbutton.configure(state="normal")
 
     def invalidate_input(self):
@@ -420,9 +563,12 @@ class App:
         if "쌍 ID" in t.columns and any(r.get("쌍 ID") for r in t.rows):
             self.var["id"].set("쌍 ID")
             self.var["reference"].set("정상")
+        self.question.set(AUTO)
+        self.question_hint.configure(text=QUESTIONS[0][2])
+        self.sync_simple()
         self.guard = False
         self.status.set(
-            f"{len(t.rows)}행 · {len(t.columns)}열. Y, 조건, 독립 단위와 분석 유형을 확인하고 분석 요청을 누르세요."
+            f"{len(t.rows)}행 · {len(t.columns)}열을 읽었습니다. 분석 종류·측정값·비교 기준을 확인하고 분석 요청을 누르세요."
         )
 
     def recommend(self):
@@ -554,10 +700,11 @@ class App:
                     view.create_rectangle(
                         205, top + 4, 205 + abs(v) / scale * 210, top + 12, fill="#378b7c", outline=""
                     )
+        self.show_verdict(r)
         self.picture()
-        self.tabs.select(3)
+        self.tabs.select(self.verdict_tab)
         self.savebutton.configure(state="normal")
-        self.status.set("분석 완료 · 차트와 Verify 해석을 확인한 뒤 같은 분석 건에 저장하세요.")
+        self.status.set("분석 완료 · 판단 요약을 확인하세요. 단계별 근거는 Define~Verify 탭에 있습니다.")
 
     def picture(self):
         im = Image.open(io.BytesIO(self.png))
@@ -566,6 +713,7 @@ class App:
         self.photo = ImageTk.PhotoImage(im, master=self.parent)
         self.frames[2][1].configure(image=self.photo)
         self.frames[3][1].configure(image=self.photo)
+        self.verdict_picture.configure(image=self.photo)
 
     def redraw(self):
         if self.result:

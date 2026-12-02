@@ -11,6 +11,7 @@ import uuid
 from datetime import datetime
 from data_stats import fmt, GROUP, PAIR, CROSS, MATRIX, STAGES
 from data_charts import WHY
+from data_verdict import verdict
 
 
 def recommended(r):
@@ -157,9 +158,10 @@ def export(project, r, png, kind):
         writecsv(
             "사용값.csv", [["출처 행", "측정 열", "표준화 값", "단위", "분석 단위"], *r.get("trace", [])]
         )
+        (temp / "차트.png").write_bytes(png)
         (temp / "재현기록.json").write_text(
             json.dumps(
-                {"version": "1.6.0", "chart_type": kind, **r},
+                {"version": "1.7.0", "chart_type": kind, **r},
                 ensure_ascii=False,
                 allow_nan=False,
                 indent=1,
@@ -188,7 +190,19 @@ def export(project, r, png, kind):
             "",
             "현재 파일 내부 검증 · " + r.get("model", "로컬 규칙 해석") + " · " + " ".join(r["notes"]),
         ]
-        sections = []
+        v = verdict(r)
+        sections = [
+            '<section class="verdict"><h2>판단 요약 · '
+            + html.escape(v["label"])
+            + "</h2><p class=\"headline\">"
+            + html.escape(v["headline"])
+            + "</p><ul>"
+            + "".join("<li>" + html.escape(e) + "</li>" for e in v["evidence"])
+            + "</ul>"
+            + ("<p>주의 · " + html.escape(v["caution"]) + "</p>" if v["caution"] else "")
+            + ("<p>다음 확인 · " + html.escape(v["next"]) + "</p>" if v["next"] else "")
+            + "</section>"
+        ]
         for title, lines, detail in zip(STAGES, stage_text(r), details):
             graphic = (
                 plot
@@ -210,7 +224,7 @@ def export(project, r, png, kind):
                 + esc(detail)
                 + "</p></section>"
             )
-        css = 'body{max-width:920px;margin:36px auto;padding:0 20px;font:15px/1.55 "Malgun Gothic",sans-serif;color:#203f40}section{padding:16px 0;border-top:1px solid #cad8d4}h2{color:#156354}td{border-bottom:1px solid #d7e1de;padding:5px 12px}img{max-width:100%}.bars{max-width:560px}.bars i{height:6px;display:block;background:#51a596;border-radius:2px}.bars div{padding:3px 0}p{overflow-wrap:anywhere}'
+        css = 'body{max-width:920px;margin:36px auto;padding:0 20px;font:15px/1.55 "Malgun Gothic",sans-serif;color:#203f40}section{padding:16px 0;border-top:1px solid #cad8d4}h2{color:#156354}td{border-bottom:1px solid #d7e1de;padding:5px 12px}img{max-width:100%}.bars{max-width:560px}.bars i{height:6px;display:block;background:#51a596;border-radius:2px}.bars div{padding:3px 0}p{overflow-wrap:anywhere}.verdict{background:#f3f8f6;padding:16px 20px;border-radius:8px;border:0}.headline{font-size:19px;font-weight:700}'
         (temp / "분석보고서.html").write_text(
             '<!doctype html><html lang="ko"><meta charset="utf-8"><title>측정 데이터 분석</title><style>'
             + css

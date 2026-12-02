@@ -95,7 +95,7 @@ def main(argv=None, application_class=Application):
  (app.store.path/'startup_url.txt').write_text(url,encoding='utf-8')
  if args.ready_file: Path(args.ready_file).write_text(json.dumps({'url':url}),encoding='utf-8')
  if not args.no_browser: webbrowser.open(url)
- if sys.stdout: print('EDS Assistant: '+url,flush=True)
+ if sys.stdout: print('EDS 성분 분석: '+url,flush=True)
  try:
   while app.running and (args.hosted or time.monotonic()-app.last_seen<180): server.handle_request()
  except KeyboardInterrupt: pass

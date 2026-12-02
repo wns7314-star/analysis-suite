@@ -65,7 +65,7 @@ async function init(){config=await api('init');$('#version').textContent='v'+con
 }
 async function setupProjectFiles() {
  if (!config.analysis_project) return;
- document.title = config.analysis_project + ' · EDS Assistant';
+ document.title = config.analysis_project + ' · EDS 성분 분석';
  const panel = document.createElement('div');
  panel.className = 'card suite-project';
  const name = document.createElement('strong');
