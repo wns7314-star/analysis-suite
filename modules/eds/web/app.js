@@ -136,3 +136,5 @@ document.addEventListener('paste',safe(async ev=>{
 }));
 setupCapture('#paste-dialog','#paste-text');
 window.edsReady=init().then(setupProjectFiles); window.edsReady.catch(error);
+/* In a normal browser tab the local server stops after 3 idle minutes; keep it alive while the tab is open. */
+if(!document.documentElement.classList.contains('suite-embedded'))setInterval(()=>{api('heartbeat').catch(()=>{})},30000);

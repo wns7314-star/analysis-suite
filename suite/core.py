@@ -211,9 +211,9 @@ def project_list(root):
     return sorted(projects,key=lambda p:p.name.casefold()), errors
 
 
-def start_tool(tool, project, *, args=(), pipe_input=False):
+def start_tool(tool, project, *, args=(), pipe_input=False, extra_env=None):
     context = project.context(tool)
-    env = dict(os.environ, ANALYSIS_CONTEXT=str(context), PYTHONIOENCODING='utf-8')
+    env = dict(os.environ, ANALYSIS_CONTEXT=str(context), PYTHONIOENCODING='utf-8', **(extra_env or {}))
     command = [str(tool.entry)]
     if tool.runtime == 'python':
         command = [sys.executable, '-X', 'utf8', str(BASE/'run_module.py'), str(tool.entry)]

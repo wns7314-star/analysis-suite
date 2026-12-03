@@ -158,6 +158,42 @@ class Acceptance(unittest.TestCase):
             with patch('tkinter.messagebox.askyesno',return_value=True):
                 hub.request_close()
 
+    def test_eds_falls_back_to_the_default_browser(self):
+        """A PC whose embedded Chromium cannot open the page: normal → safe mode → default browser."""
+        import tkinter as tk
+        from suite.ui import Hub
+        prefs=self.root/'prefs'
+        prefs.mkdir()
+        root=tk.Tk()
+        with patch.dict(os.environ,{'EDS_VIEW_FAIL_TEST':'1'}), patch('suite.core.user_dir',return_value=prefs), \
+                patch('webbrowser.open') as opened:
+            hub=Hub(root,self.root)
+            try:
+                root.update()
+                hub.tool_tree.selection_set('eds')
+                until(lambda:hub.active and hub.active.tool.id=='eds',10,root.update)
+                eds=hub.active.app
+                until(lambda:eds.safe and eds.browser_button.winfo_ismapped(),120,root.update)
+                self.assertIn('열지 못함',eds.detail.cget('text'))
+                log=next(eds.project.folder.glob('.analysis/sessions/*.log'))
+                self.assertTrue(any('[EDS 화면' in f.read_text('utf-8','replace')
+                                    for f in eds.project.folder.glob('.analysis/sessions/*.log')),log)
+                text=''.join(f.read_text('utf-8','replace') for f in eds.project.folder.glob('.analysis/sessions/*.log'))
+                self.assertNotIn('could not acquire lock',text)  # no shutdown abort any more
+                os.environ['EDS_VIEW_FAIL_TEST']='0'
+                eds.browser_button.invoke()
+                until(lambda:eds.loaded,60,root.update)
+                self.assertEqual(eds.mode,'browser')
+                with urllib.request.urlopen(eds.url(),timeout=10) as page:
+                    self.assertEqual(page.status,200)
+                self.assertTrue(opened.called)
+                eds.remember.set(True)
+                eds.save_choice()
+                self.assertTrue(json.loads((prefs/'eds_view.json').read_text('utf-8'))['browser'])
+            finally:
+                with patch('tkinter.messagebox.askyesno',return_value=True):
+                    hub.request_close()
+
     def test_beginner_guides_before_and_during_a_case(self):
         import tkinter as tk
         from suite.ui import Hub

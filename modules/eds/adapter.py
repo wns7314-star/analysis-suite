@@ -70,4 +70,6 @@ if __name__=='__main__':
     if len(sys.argv)==3 and sys.argv[1]=='--panel':
         from embedded_view import run
         raise SystemExit(run(int(sys.argv[2]),ctx,lambda:main(args+['--no-browser','--hosted'],application_class=ProjectEDS)))
-    main(args+sys.argv[1:],application_class=ProjectEDS)
+    # '--browser': the same page in the PC's default browser (fallback when the embedded view cannot run).
+    extra=[a for a in sys.argv[1:] if a!='--browser']
+    main(args+extra,application_class=ProjectEDS)
