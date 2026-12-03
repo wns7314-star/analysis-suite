@@ -104,4 +104,35 @@ async function setupProjectFiles() {
  }
  document.querySelector('main').prepend(panel);
 }
+/* Captured image → offline OCR → table text in the paste box (checked by the user before applying). */
+function captureFile(ev){const items=[...(ev.clipboardData?.items||[])];const it=items.find(i=>i.kind==='file'&&i.type.startsWith('image/'));return it?it.getAsFile():null}
+function fileToDataURL(f){return new Promise((ok,no)=>{const r=new FileReader();r.onload=()=>ok(r.result);r.onerror=()=>no(Error('이미지를 읽지 못했습니다.'));r.readAsDataURL(f)})}
+async function shrinkImage(url){const img=new Image();await new Promise((ok,no)=>{img.onload=ok;img.onerror=()=>no(Error('이미지를 열 수 없습니다. 캡처 도구로 다시 캡처해 주세요.'));img.src=url});const s=Math.min(1,3000/Math.max(img.width,img.height));if(s===1&&url.length<11e6)return url;const c=document.createElement('canvas');c.width=Math.round(img.width*s);c.height=Math.round(img.height*s);const g=c.getContext('2d');g.fillStyle='#fff';g.fillRect(0,0,c.width,c.height);g.drawImage(img,0,0,c.width,c.height);return c.toDataURL('image/png')}
+function setupCapture(dialogSel,textSel){
+ const dialog=$(dialogSel),text=$(textSel);if(!dialog||dialog.querySelector('.capture-box'))return;
+ const box=document.createElement('div');box.className='capture-box';box.tabIndex=0;
+ box.innerHTML='<div class="capture-drop"><b>PDF 캡처 이미지 붙여넣기</b><span>캡처 도구(Win+Shift+S)로 원소·함유량 표를 캡처한 뒤 이 창에서 <kbd>Ctrl</kbd>+<kbd>V</kbd>. 이 PC 안에서만 글자를 읽습니다.</span><button type="button" class="capture-open">이미지 파일 열기</button><input type="file" accept="image/png,image/jpeg,image/bmp" hidden></div><img class="capture-preview" alt="붙여넣은 캡처" hidden><div class="capture-info" hidden></div>';
+ (text.previousElementSibling||dialog.querySelector('h2')).before(box);
+ const info=box.querySelector('.capture-info'),preview=box.querySelector('.capture-preview'),file=box.querySelector('input');
+ async function read(blob){if(blob.size>15e6)throw Error('이미지가 너무 큽니다. 원소 표 부분만 캡처해 주세요.');info.hidden=false;info.className='capture-info busy';info.textContent='캡처 이미지에서 원소와 함유량을 읽는 중… (처음 한 번은 몇 초 걸립니다)';const url=await shrinkImage(await fileToDataURL(blob));preview.src=url;preview.hidden=false;
+  text.value='';let d;try{d=await api('ocr_image',{image:url})}catch(e){info.className='capture-info bad';info.textContent=e.message;return}
+  text.value=d.text;info.className='capture-info '+(d.warnings.length?'warn':'good');
+  info.innerHTML=`<b>${d.rows.length}개 원소를 읽었습니다.</b> 아래 표를 캡처 원본과 비교해 확인·수정한 뒤 적용하세요.`+(d.warnings.length?'<ul>'+d.warnings.map(w=>`<li>${esc(w)}</li>`).join('')+'</ul>':'');text.focus()}
+ dialog.capture=read;
+ dialog.addEventListener('paste',safe(async ev=>{const f=captureFile(ev);if(!f)return;ev.preventDefault();await read(f)}));
+ box.querySelector('.capture-open').addEventListener('click',()=>{file.value='';file.click()});
+ file.addEventListener('change',safe(async()=>{if(file.files[0])await read(file.files[0])}));
+ dialog.addEventListener('close',()=>{preview.hidden=true;preview.removeAttribute('src');info.hidden=true});
+}
+/* Ctrl+V of a capture straight on an input page opens the right paste box. */
+document.addEventListener('paste',safe(async ev=>{
+ if($('dialog[open]'))return;const f=captureFile(ev);if(!f)return;ev.preventDefault();
+ const page=document.body.dataset.page;
+ if(page==='input'){$('#paste-text').value='';$('#paste-dialog').showModal();await $('#paste-dialog').capture(f);return}
+ if(page==='compare'){const host=document.activeElement?.closest?.('[data-sample-id]');const button=host?.querySelector('[data-action="paste"]');
+  if(!button){toast('붙여넣을 시료(정상부·불량부)의 입력 칸을 한 번 누른 뒤 다시 붙여넣으세요.');return}
+  button.click();await $('#cmp-paste-dialog').capture(f);return}
+ toast('캡처 이미지는 시료 입력 화면에서 붙여넣으세요.');
+}));
+setupCapture('#paste-dialog','#paste-text');
 window.edsReady=init().then(setupProjectFiles); window.edsReady.catch(error);
