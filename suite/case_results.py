@@ -233,6 +233,17 @@ def _fmt(v, digits=3):
     return f"{f:.{digits}f}".rstrip("0").rstrip(".")
 
 
+# Which result answers the question first: judgments, then composition, then measurements.
+CONCLUSION_ORDER = ["statistics_tool", "comparison", "eds", "metrology", "ocr", "image"]
+
+
+def conclusions(status, titles=None):
+    """[(tool title, summary)] of finished steps, most decisive first (두괄식 reports)."""
+    titles = titles or {}
+    return [(titles.get(t, t), status[t]["summary"]) for t in CONCLUSION_ORDER
+            if status.get(t, {}).get("done") and status[t].get("summary")]
+
+
 def case_status(project):
     """tool id -> dict(done, count, summary).  Never raises for unreadable results."""
     status = {}
@@ -453,11 +464,24 @@ def build_report(project, titles=None, purpose=None):
             s.set_column(3, 3, 70)
             s.write(0, 0, f"통합 분석 보고서 · {project.name}", big)
             s.write(1, 0, f"작성 {datetime.now():%Y-%m-%d %H:%M} · 원본 {len(project.inputs())}개", muted)
+            key = conclusions(status, titles)
+            s.write(2, 0, "결론 · " + (key[0][1] if key else "저장된 결과가 없습니다"),
+                    book.add_format({"bold": True, "font_color": "#A50034", "font_size": 12}))
+            row = 3
             if purpose:
-                s.write(2, 0, "목적 · " + purpose, book.add_format({"bold": True, "font_color": "#A50034"}))
+                s.write(row, 0, "목적 · " + purpose, book.add_format({"bold": True}))
+                row += 1
+            row += 1
+            s.write(row, 0, "핵심 결론", book.add_format({"bold": True, "font_size": 12}))
+            row += 1
+            for i, (t, text) in enumerate(key, 1):
+                s.write(row, 0, f"{i}. {t}", book.add_format({"bold": i == 1}))
+                s.merge_range(row, 1, row, 3, text, book.add_format({"bold": i == 1, "text_wrap": True}))
+                row += 1
+            row += 1
             for col, name in enumerate(["단계", "도구", "상태", "핵심 내용"]):
-                s.write(3, col, name, head)
-            row = 4
+                s.write(row, col, name, head)
+            row += 1
             for group, tool in STEPS:
                 st = status.get(tool, {})
                 s.write(row, 0, group, cell)

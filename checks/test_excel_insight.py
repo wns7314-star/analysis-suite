@@ -170,7 +170,8 @@ class Reports(unittest.TestCase):
                 self.assertTrue(any(n.startswith("xl/media/") for n in z.namelist()))
             deck = Presentation(pptx)
             self.assertEqual(len(deck.slides), 2 + len(result.top))  # summary, one per finding, quality
-            titles = [s.shapes[1].text_frame.text for s in deck.slides]
+            titles = [s.shapes[0].text_frame.text for s in deck.slides]
+            self.assertTrue(all(any(sh.has_text_frame and sh.text_frame.text.startswith("결론 · ") for sh in s.shapes) for s in deck.slides))
             self.assertTrue(all(titles), titles)
 
 
