@@ -47,9 +47,11 @@ modules/eds/web/index.html
 modules/eds/web/studio.css
 modules/eds/web/style.css
 modules/excel_insight/guide.json
+modules/excel_insight/guide_dialog.py
 modules/excel_insight/insight_analyze.py
 modules/excel_insight/insight_charts.py
 modules/excel_insight/insight_data.py
+modules/excel_insight/insight_guide.py
 modules/excel_insight/insight_report.py
 modules/excel_insight/module.json
 modules/excel_insight/panel.py

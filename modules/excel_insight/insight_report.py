@@ -37,13 +37,25 @@ def _josa_obj(word):
     return word + "을(를)"
 
 
+def conditions(result):
+    """The 분석 조건 the user set, as plain lines ([] when everything was automatic)."""
+    guide = getattr(result, "guide", None)
+    return guide.describe() if guide is not None else []
+
+
 def title_of(result):
+    guide = getattr(result, "guide", None)
+    if guide is not None and guide.title:
+        return guide.title
     ds = result.dataset
     name = re.sub(r"[_]+", " ", Path(ds.path).stem).strip()
     return f"{name} 데이터 분석 결과"
 
 
 def purpose_of(result):
+    guide = getattr(result, "guide", None)
+    if guide is not None and guide.purpose:
+        return guide.purpose
     names = ", ".join(c.name for c in result.measures[:3]) or "데이터"
     return f"{names}의 추이·항목별 차이·이상값을 자동으로 정리해 현황과 개선 포인트 공유"
 
@@ -116,6 +128,7 @@ td,th{{border:1px solid #d9dde2;padding:4px 8px;text-align:left}}th{{background:
 <h2>핵심 발견</h2><ol class="top">{top or "<li>눈에 띄는 차이·변화가 없습니다.</li>"}</ol>
 <div class="kpis">{kpis}</div>
 <h2>전체 분석</h2>{"".join(sections) or "<p>분석할 숫자·날짜·구분 열을 찾지 못했습니다.</p>"}
+{"<h2>분석 조건 (사용자 지정)</h2><ul>" + "".join(f"<li>{e(c)}</li>" for c in conditions(result)) + "</ul>" if conditions(result) else ""}
 <h2>데이터 품질</h2><ul>{quality}</ul>
 <h2>엑셀을 읽은 방식</h2><ul>{notes}</ul>
 <details><summary>열 구조 보기</summary><table><tr><th>열</th><th>판단</th><th>집계</th><th>단위</th><th>빈 칸</th><th>예시</th><th>이유</th></tr>{structure}</table></details>
@@ -173,6 +186,13 @@ def write_xlsx(result, folder, charts=None):
                 s.write(r, 2, v, kpi_v)
                 r += 1
             r += 1
+            if conditions(result):
+                s.write(r, 1, "분석 조건 (사용자 지정)", h2)
+                r += 1
+                for c in conditions(result):
+                    s.write(r, 2, "· " + c, wrap)
+                    r += 1
+                r += 1
             s.write(r, 1, "데이터 품질", h2)
             r += 1
             for q in result.quality:
@@ -303,9 +323,14 @@ def write_pptx(result, folder, charts=None):
                 note = ("최근 기간만 표시 · " if f.kind == TREND_KIND and len(f.table[1]) > fit else "")
                 _text(s, side, BODY_TOP + BODY_H - Inches(0.3), width, Inches(0.3),
                       [(note + "표 전체는 Excel 보고서의 ‘분석 결과’ 시트에 있습니다.", dict(size=9, color=MUTED))])
-    s = deck.slide("데이터 품질 · 엑셀을 읽은 방식", "분석 결과를 믿고 쓸 수 있는지 데이터 상태를 확인",
-                   result.quality[0])
-    lines = [("데이터 품질", dict(size=14, bold=True))] + [("•  " + q, dict(size=12)) for q in result.quality]
+    cond = conditions(result)
+    s = deck.slide(("분석 조건 · " if cond else "") + "데이터 품질 · 엑셀을 읽은 방식",
+                   "분석 결과를 믿고 쓸 수 있는지 분석 대상과 데이터 상태를 확인", result.quality[0])
+    lines = []
+    if cond:
+        lines += [("분석 조건 (사용자 지정)", dict(size=14, bold=True))] + [("•  " + c, dict(size=12)) for c in cond]
+        lines += [("", {})]
+    lines += [("데이터 품질", dict(size=14, bold=True))] + [("•  " + q, dict(size=12)) for q in result.quality]
     lines += [("", {}), ("엑셀을 읽은 방식", dict(size=14, bold=True))]
     lines += [("•  " + n, dict(size=12)) for n in ds.notes] or [("•  특별히 바꾼 내용이 없습니다.", dict(size=12))]
     _text(s, MARGIN, BODY_TOP, BODY_W, BODY_H, lines, align=PP_ALIGN.LEFT)

@@ -226,6 +226,23 @@ class Screen(unittest.TestCase):
                 app.load(samples()["production"])
                 wait(lambda: not app.busy and app.result is not None)
                 self.assertEqual(app.dataset.col("라인").kind, data.SKIP)
+                # 분석 조건 that leave no rows: a clear message, and the window can still be fixed.
+                from insight_guide import Guide
+                app.guide = Guide(filters=[{"col": "제품", "op": "포함", "values": ["없는 제품"]}])
+                app.result = None
+                app.rerun()
+                wait(lambda: not app.busy and app.events.empty() and "조건을 고쳐" in app.status.get())
+                self.assertIsNotNone(app.dataset)
+                self.assertEqual(str(app.guide_button.cget("state")), "normal")
+                app.guide = Guide(title="점검", targets={"불량률": {"op": "이하", "value": 1.5}})
+                app.rerun()
+                wait(lambda: not app.busy and app.result is not None and app.result.guide is not None
+                     and app.result.guide.title == "점검")
+                self.assertEqual(app.result.top[0].kind, "목표", [(f.kind, f.score, f.headline) for f in app.result.top])
+                self.assertIn("목표", app.guide_text.cget("text"))
+                app.load(samples()["production"])  # saved conditions come back with the file
+                wait(lambda: not app.busy and app.result is not None)
+                self.assertEqual(app.guide.title, "점검")
             finally:
                 panel.user_dir = old
                 app.close_panel()
@@ -234,3 +251,90 @@ class Screen(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class UserConditions(unittest.TestCase):
+    """분석 조건: what the user tells the program overrides the automatic reading."""
+
+    def guide(self, **kw):
+        from insight_guide import Guide
+        return Guide(**kw)
+
+    def test_conditions_choose_rows(self):
+        path = samples()["production"]
+        full = data.load(path)
+        g = self.guide(filters=[{"col": "라인", "op": "제외", "values": ["D"]},
+                                {"col": "일자", "op": "기간", "values": ["2026-07-01", ""]},
+                                {"col": "생산수량", "op": "이상", "values": ["100"]}])
+        ds = data.load(path, guide=g)
+        self.assertLess(ds.rows, full.rows)
+        self.assertEqual(ds.total_rows, full.rows)
+        self.assertNotIn("D", set(ds.col("라인").values))
+        self.assertTrue(all(d >= __import__("datetime").date(2026, 7, 1) for d in map(data.as_day, ds.col("일자").values)))
+        self.assertTrue(ds.notes[0].startswith("분석 조건 적용"))
+        self.assertIn("D", ds.choices["라인"])  # the dialog still offers every value
+        only = data.load(path, guide=self.guide(filters=[{"col": "라인", "op": "포함", "values": ["A", "b"]}]))
+        self.assertEqual(set(only.col("라인").values), {"A", "B"})
+        with self.assertRaises(ValueError):
+            data.load(path, guide=self.guide(filters=[{"col": "라인", "op": "포함", "values": ["없는 라인"]}]))
+
+    def test_header_row_and_sum_or_mean(self):
+        path = samples()["production"]
+        ds = data.load(path, guide=self.guide(header_row=4, agg={"생산수량": data.MEAN}))
+        self.assertEqual(ds.header_row, 4)
+        self.assertEqual(ds.col("생산수량").agg, data.MEAN)
+        wrong = data.load(path, guide=self.guide(header_row=5))  # the user can force a row, even a wrong one
+        self.assertEqual(wrong.header_row, 5)
+        with self.assertRaises(ValueError):
+            data.load(path, guide=self.guide(header_row=5000))
+
+    def test_targets_direction_and_focus(self):
+        path = samples()["production"]
+        g = self.guide(measures=["불량률", "생산수량"], categories=["제품"],
+                       better={"불량률": "낮을수록 좋음", "생산수량": "높을수록 좋음"},
+                       targets={"불량률": {"op": "이하", "value": 1.5}, "생산수량": {"op": "이상", "value": 200000}})
+        result = engine.analyze(data.load(path, guide=g), g)
+        self.assertEqual([m.name for m in result.measures], ["불량률", "생산수량"])
+        self.assertEqual(result.categories[0].name, "제품")
+        first = result.top[0]
+        self.assertEqual(first.kind, engine.TARGET)
+        self.assertIn("목표(1.5% 이하)를 넘었습니다", first.headline)
+        monthly = next(f for f in result.findings if f.key == "target:생산수량")
+        self.assertIn("목표 밖", monthly.headline)  # a sum target is checked per month
+        self.assertEqual(monthly.table[0][0], "월")
+        drop = next(f for f in result.findings if f.key == "trend:생산수량")
+        self.assertIn("(악화)", drop.headline)
+        compare = next(f for f in result.findings if f.key == "compare:제품:불량률")
+        self.assertTrue(compare.details[0].startswith("낮을수록 좋음 지표라"))
+        charts = report.charts_for(result)
+        self.assertTrue(charts["target:불량률"].startswith(b"\x89PNG"))
+
+    def test_time_off_and_old_settings(self):
+        from insight_guide import NONE, Guide
+        g = self.guide(time=NONE)
+        result = engine.analyze(data.load(samples()["production"], guide=g), g)
+        self.assertFalse(any(f.kind == engine.TREND for f in result.findings))
+        old = Guide.from_dict({"라인": data.SKIP})  # saved before 분석 조건 existed
+        self.assertEqual(old.kinds, {"라인": data.SKIP})
+        self.assertEqual(Guide.from_dict(g.to_dict()), g)
+        self.assertTrue(Guide().empty)
+
+    def test_reports_show_conditions(self):
+        from pptx import Presentation
+        g = self.guide(title="하반기 생산 점검", purpose="불량률 목표 관리 확인",
+                       filters=[{"col": "라인", "op": "제외", "values": ["D"]}],
+                       targets={"불량률": {"op": "이하", "value": 1.5}})
+        result = engine.analyze(data.load(samples()["production"], guide=g), g)
+        with tempfile.TemporaryDirectory() as d:
+            html = report.write_html(result, Path(d)).read_text("utf-8")
+            self.assertIn("<title>하반기 생산 점검</title>", html)
+            self.assertIn("목적 · 불량률 목표 관리 확인", html)
+            self.assertIn("분석 조건 (사용자 지정)", html)
+            deck = Presentation(report.write_pptx(result, Path(d)))
+            self.assertEqual(deck.slides[0].shapes[0].text_frame.text, "하반기 생산 점검")
+            last = " ".join(sh.text_frame.text for sh in deck.slides[-1].shapes if sh.has_text_frame)
+            self.assertIn("‘라인’이(가) D인 행 제외", last)
+            from openpyxl import load_workbook
+            book = load_workbook(report.write_xlsx(result, Path(d)))
+            texts = [c.value for row in book["요약"].iter_rows() for c in row if c.value]
+            self.assertIn("분석 조건 (사용자 지정)", texts)

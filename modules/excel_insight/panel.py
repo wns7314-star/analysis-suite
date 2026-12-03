@@ -26,6 +26,8 @@ from suite.core import open_local, user_dir, write_json  # noqa: E402
 import insight_analyze as engine  # noqa: E402
 import insight_data as data  # noqa: E402
 import insight_report as report  # noqa: E402
+from guide_dialog import GuideDialog  # noqa: E402
+from insight_guide import Guide  # noqa: E402
 from insight_charts import render  # noqa: E402
 
 TITLE = "데이터 리포트"
@@ -41,6 +43,14 @@ def load_settings():
         return json.loads((user_dir() / SETTINGS).read_text("utf-8"))
     except (OSError, ValueError):
         return {}
+
+
+class ConditionError(Exception):
+    """The user's 분석 조건 left nothing to analyse; .dataset is the file read without them."""
+
+    def __init__(self, message, dataset):
+        super().__init__(message)
+        self.dataset = dataset
 
 
 def save_settings(value):
@@ -64,6 +74,7 @@ class InsightApp:
         self.closed = False
         self.events = queue.Queue()
         self.settings = load_settings()
+        self.guide = Guide()
         self.out_dir = None
         root = ttk.Frame(parent)
         root.pack(fill="both", expand=True)
@@ -79,6 +90,8 @@ class InsightApp:
         self.file_label.pack(side="left", padx=(10, 0))
         self.rerun_button = ttk.Button(bar, text="다시 분석", command=self.rerun, state="disabled")
         self.rerun_button.pack(side="right")
+        self.guide_button = ttk.Button(bar, text="분석 조건 알려주기", command=self.edit_guide, state="disabled")
+        self.guide_button.pack(side="right", padx=(0, 8))
         self.sheet = tk.StringVar(root)
         self.sheet_box = ttk.Combobox(bar, textvariable=self.sheet, state="disabled", width=22)
         self.sheet_box.pack(side="right", padx=(0, 8))
@@ -94,7 +107,7 @@ class InsightApp:
         ttk.Label(left, text="데이터 구조 (자동 판단)", font=(family, 11, "bold")).pack(anchor="w")
         self.summary = ttk.Label(left, text="", foreground=theme.MUTED, wraplength=360, justify="left")
         self.summary.pack(anchor="w", pady=(2, 6))
-        self.columns = ttk.Treeview(left, columns=("kind", "how", "empty"), show="tree headings", height=14)
+        self.columns = ttk.Treeview(left, columns=("kind", "how", "empty"), show="tree headings", height=10)
         self.columns.heading("#0", text="열")
         self.columns.heading("kind", text="판단")
         self.columns.heading("how", text="집계")
@@ -116,6 +129,10 @@ class InsightApp:
         self.column_note = ttk.Label(left, text="판단이 틀렸으면 열을 고르고 바꾸세요. 바꾼 설정은 같은 양식 파일에 다시 적용됩니다.",
                                      foreground=theme.MUTED, wraplength=360, justify="left")
         self.column_note.pack(anchor="w", pady=(4, 0))
+        self.guide_text = tk.Label(left, text="", bg=theme.BG, fg=theme.INK, wraplength=360, justify="left",
+                                   anchor="w", cursor="hand2")
+        self.guide_text.pack(fill="x", pady=(0, 6), before=self.columns)
+        self.guide_text.bind("<Button-1>", lambda _: self.edit_guide())
         self.notes = ttk.Label(left, text="", foreground=theme.MUTED, wraplength=360, justify="left")
         self.notes.pack(anchor="w", pady=(8, 0))
 
@@ -249,16 +266,25 @@ class InsightApp:
         self.sheet_box.configure(values=sheets, state="readonly" if len(sheets) > 1 else "disabled")
         self.sheet.set(chosen or "")
         self.file_label.configure(text=f"{path.name}", foreground=theme.INK)
-        overrides = self.settings.get(self._key(path, chosen), {})
-        self.start(lambda: self._read_and_analyze(path, chosen, overrides),
-                   f"‘{path.name}’ 구조를 파악하고 분석하는 중…")
+        self.guide = Guide.from_dict(self.settings.get(self._key(path, chosen)))
+        guide = self.guide.copy()
+        self.start(lambda: self._read_and_analyze(path, chosen, guide),
+                   f"‘{path.name}’ 구조를 파악하고 분석하는 중…"
+                   + (f" (저장된 분석 조건 {guide.count()}개 적용)" if not guide.empty else ""))
 
     def _key(self, path, sheet):
         return f"{Path(path).name}|{sheet}"
 
-    def _read_and_analyze(self, path, sheet, overrides):
-        ds = data.load(path, sheet, overrides)
-        result = engine.analyze(ds)
+    def _read_and_analyze(self, path, sheet, guide):
+        try:
+            ds = data.load(path, sheet, guide=guide)
+        except ValueError as exc:
+            if not guide.filters:
+                raise
+            bare = guide.copy()
+            bare.filters = []
+            raise ConditionError(str(exc), data.load(path, sheet, guide=bare)) from exc
+        result = engine.analyze(ds, guide)
         charts = report.charts_for(result)
         return ds, result, charts
 
@@ -269,7 +295,7 @@ class InsightApp:
 
     def start(self, job, message):
         self.status.set(message)
-        for b in [self.open_button, self.rerun_button, *self.export_buttons]:
+        for b in [self.open_button, self.rerun_button, self.guide_button, *self.export_buttons]:
             b.configure(state="disabled")
 
         def run():
@@ -295,9 +321,14 @@ class InsightApp:
                 gc.collect()
                 self.open_button.configure(state="normal")
                 if kind == "error":
-                    self.status.set(f"분석하지 못했습니다 · {value}")
+                    if isinstance(value, ConditionError):
+                        self.dataset = value.dataset
+                        self.status.set(f"{value} ‘분석 조건 알려주기’에서 조건을 고쳐 주세요.")
+                    else:
+                        self.status.set(f"분석하지 못했습니다 · {value}")
                     if self.dataset:
                         self.rerun_button.configure(state="normal")
+                        self.guide_button.configure(state="normal")
                     continue
                 if isinstance(value, tuple) and len(value) == 3:
                     self.show(*value)
@@ -311,10 +342,22 @@ class InsightApp:
     def rerun(self):
         if not self.dataset:
             return
-        overrides = {c.name: c.kind for c in self.dataset.columns if not c.auto}
-        self.settings[self._key(self.path, self.dataset.sheet)] = overrides
+        key = self._key(self.path, self.dataset.sheet)
+        if self.guide.empty:
+            self.settings.pop(key, None)
+        else:
+            self.settings[key] = self.guide.to_dict()
         save_settings(self.settings)
-        self.start(lambda: self._read_and_analyze(self.path, self.dataset.sheet, overrides), "다시 분석하는 중…")
+        guide, sheet = self.guide.copy(), self.dataset.sheet
+        self.start(lambda: self._read_and_analyze(self.path, sheet, guide), "다시 분석하는 중…")
+
+    def edit_guide(self):
+        if not self.dataset or self.busy:
+            return
+        new = GuideDialog(self.root, self.dataset, self.guide).show()
+        if new is not None:
+            self.guide = new
+            self.rerun()
 
     def change_kind(self, _=None):
         selected = self.columns.selection()
@@ -322,7 +365,7 @@ class InsightApp:
             return
         col = self.dataset.columns[int(selected[0])]
         if self.kind.get() != col.kind:
-            data.apply_kind(col, self.kind.get())
+            self.guide.kinds[col.name] = self.kind.get()
             self.rerun()
 
     # ------------------------------------------------------------ show
@@ -338,6 +381,7 @@ class InsightApp:
         self.summary.configure(text=f"시트 ‘{ds.sheet}’ · 머리글 {ds.header_row}행 · {ds.rows:,}행 · {len(ds.columns)}열"
                                + (f" · {span[0]:%Y.%m.%d}~{span[1]:%Y.%m.%d}" if span else ""))
         self.notes.configure(text="\n".join("· " + n for n in ds.notes))
+        self.show_guide()
         for w in self.kpi_row.winfo_children():
             w.destroy()
         family = theme.font_family(self.root)
@@ -379,16 +423,30 @@ class InsightApp:
             self.finding_list.selection_set(result.findings[0].key)
         self.tabs.select(self.top_tab)
         self.rerun_button.configure(state="normal")
+        self.guide_button.configure(state="normal")
         for b in self.export_buttons:
             b.configure(state="normal")
         self.where.configure(text=f"저장 위치 · {self.output_folder()}")
         self.status.set(f"분석 완료 · 발견 {len(result.findings)}건 · 핵심 {len(result.top)}건. "
-                        "열 판단이 틀렸으면 왼쪽에서 바꾸면 다시 분석합니다.")
+                        "판단이 틀렸으면 왼쪽에서 열 종류를 바꾸거나 ‘분석 조건’에서 직접 알려 주세요.")
 
     def reflow(self, event=None):
         width = max(320, (event.width if event else self.top_tab.winfo_width()) - 110)
         for _, _, text in getattr(self, "top_rows", []):
             text.configure(wraplength=width)
+
+    def show_guide(self):
+        lines = self.guide.describe()
+        if self.guide.title:
+            lines.insert(0, f"제목 · {self.guide.title}")
+        if lines:
+            shown = lines[:4] + ([f"… 외 {len(lines) - 4}개"] if len(lines) > 4 else [])
+            self.guide_text.configure(text="직접 정한 분석 조건 (눌러서 수정)\n" + "\n".join("· " + t for t in shown),
+                                      bg="#FBEEF1", padx=8, pady=6)
+            self.guide_button.configure(text="분석 조건 · 적용 중")
+        else:
+            self.guide_text.configure(text="", bg=theme.BG, padx=0, pady=0)
+            self.guide_button.configure(text="분석 조건 알려주기")
 
     def photo(self, key, width=700, height=330):
         key_size = (key, width, height)
@@ -464,6 +522,7 @@ class InsightApp:
 
     def exported(self, paths):
         self.rerun_button.configure(state="normal")
+        self.guide_button.configure(state="normal")
         for b in self.export_buttons:
             b.configure(state="normal")
         self.status.set("저장 완료 · " + " / ".join(p.name for p in paths))
