@@ -30,6 +30,7 @@ modules/eds/adapter.py
 modules/eds/app_server.py
 modules/eds/comparison.py
 modules/eds/eds_engine.py
+modules/eds/eds_ocr.py
 modules/eds/elements.py
 modules/eds/embedded_view.py
 modules/eds/guide.json
@@ -37,6 +38,7 @@ modules/eds/materials.py
 modules/eds/module.json
 modules/eds/panel.py
 modules/eds/storage.py
+modules/eds/tests/test_capture_ocr.py
 modules/eds/tests/test_comparison.py
 modules/eds/tests/test_core.py
 modules/eds/web/app.js

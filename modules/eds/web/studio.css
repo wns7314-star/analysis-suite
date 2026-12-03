@@ -357,3 +357,12 @@ html.suite-embedded .hero .score b{color:#bfe3ff}html.suite-embedded .hero p,htm
 html.suite-embedded input[type=checkbox],html.suite-embedded input[type=radio]{accent-color:#1761cc}
 html.suite-embedded #quit{display:none}
 html.suite-embedded .cmp-editor-tools select{background:#f3f7fb;border-color:#b9cbdc;color:#123f76}
+
+.capture-box{border:1.5px dashed #b9a9cf;border-radius:10px;padding:12px 14px;margin:8px 0 10px;background:#faf8fd;outline:none}
+.capture-box:focus-within,.capture-box:focus{border-color:#6b4fa0;background:#f4effb}
+.capture-drop{display:flex;flex-wrap:wrap;align-items:center;gap:6px 12px}.capture-drop b{font-size:15px}
+.capture-drop span{flex:1 1 320px;color:#5f5370;font-size:13px}.capture-drop kbd{border:1px solid #c9bedb;border-bottom-width:2px;border-radius:4px;padding:0 5px;background:#fff;font-size:12px}
+.capture-preview{display:block;max-width:100%;max-height:170px;margin-top:10px;border:1px solid #ddd;border-radius:6px;object-fit:contain;background:#fff}
+.capture-info{margin-top:8px;padding:8px 10px;border-radius:6px;font-size:13px;line-height:1.5}.capture-info ul{margin:4px 0 0 18px;padding:0}
+.capture-info.busy{background:#eef2fb;color:#2f4f86}.capture-info.good{background:#e8f5ee;color:#1e5e3e}.capture-info.warn{background:#fff6e0;color:#7a5200}.capture-info.bad{background:#fdecee;color:#a50034}
+dialog:has(.capture-box){width:min(760px,92vw)}

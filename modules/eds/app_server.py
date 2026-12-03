@@ -22,6 +22,9 @@ class Application:
   if action=='heartbeat': return {'ok':True}
   if action=='demo': return {'rows':demo_rows(p.get('name','silica'))}
   if action=='parse': return parse_table(p.get('text',''))
+  if action=='ocr_image':
+   from eds_ocr import read_image  # local OCR on this PC; loaded only when a capture is pasted
+   return read_image(p.get('image'))
   if action=='comparison_validate': return validate_project(p.get('project'))
   if action=='compare':
    r=compare(p.get('project'),self.store.refs());self.comparisons[r['result_id']]=r
@@ -82,7 +85,8 @@ def main(argv=None, application_class=Application):
    if not action.startswith('api/'): return self.send(404,{'error':'지원하지 않는 경로입니다.'})
    try:
     size=int(self.headers.get('Content-Length','0'))
-    if not 0<size<=3_000_000: raise InputError('요청 크기를 확인하세요. 최대 3 MB입니다.')
+    limit=16_000_000 if action=='api/ocr_image' else 3_000_000
+    if not 0<size<=limit: raise InputError(f'요청 크기를 확인하세요. 최대 {limit//1_000_000} MB입니다.')
     p=json.loads(self.rfile.read(size),parse_constant=lambda s: (_ for _ in ()).throw(ValueError('유한하지 않은 JSON 숫자')))
     if not isinstance(p,dict): raise InputError('요청 형식을 확인하세요.')
     self.send(200,app.route(action[4:],p))
