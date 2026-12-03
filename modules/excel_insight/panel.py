@@ -1,7 +1,7 @@
-"""엑셀 자동 분석 — open any work spreadsheet and get findings, charts and reports.
+"""데이터 리포트 — open any work spreadsheet and get findings, charts and reports.
 
 Runs inside the analysis suite (results go to the case's results folder) or on
-its own via ExcelAutoReport.exe (results go next to the opened file).
+its own via DataReport.exe (results go next to the opened file).
 """
 from __future__ import annotations
 
@@ -28,7 +28,7 @@ import insight_data as data  # noqa: E402
 import insight_report as report  # noqa: E402
 from insight_charts import render  # noqa: E402
 
-TITLE = "엑셀 자동 분석"
+TITLE = "데이터 리포트"
 FILETYPES = [("Excel·CSV", "*.xlsx *.xlsm *.csv *.txt *.tsv"), ("모든 파일", "*.*")]
 SETTINGS = "excel_insight.json"
 KIND_CHOICES = [data.DATE, data.NUMBER, data.RATE, data.CATEGORY, data.IDENT, data.TEXT, data.SKIP]
@@ -224,7 +224,7 @@ class InsightApp:
             return self.project.output_dir("excel_insight")
         if self.out_dir:
             return self.out_dir
-        folder = self.path.parent / "자동분석_결과"
+        folder = self.path.parent / "데이터리포트_결과"
         return folder
 
     def open_path(self, path):
@@ -489,7 +489,7 @@ def build_panel(parent, project, tool):
 
 
 def standalone(argv=None):
-    """Window for ExcelAutoReport.exe: no analysis case, reports next to the opened file."""
+    """Window for DataReport.exe: no analysis case, reports next to the opened file."""
     argv = argv if argv is not None else sys.argv[1:]
     try:
         from tkinterdnd2 import TkinterDnD

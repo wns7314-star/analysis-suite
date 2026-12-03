@@ -50,8 +50,8 @@ def write_launcher(output, cache):
         stub = wheel.read("pip/_vendor/distlib/w64.exe")
     if hashlib.sha256(stub).hexdigest() != LAUNCHER_HASH:
         raise ValueError("Invalid launcher stub SHA-256")
-    # AnalysisSuite.exe: the full suite.  ExcelAutoReport.exe: only 엑셀 자동 분석, for other teams.
-    for exe, main in (("AnalysisSuite.exe", "tools/launcher_main.py"), ("ExcelAutoReport.exe", "tools/launcher_insight.py")):
+    # AnalysisSuite.exe: the full suite.  DataReport.exe: only 데이터 리포트, for other teams.
+    for exe, main in (("AnalysisSuite.exe", "tools/launcher_main.py"), ("DataReport.exe", "tools/launcher_insight.py")):
         payload = io.BytesIO()
         with ZipFile(payload, "w") as archive:
             archive.writestr(ZipInfo("__main__.py"), (ROOT / main).read_bytes(), compress_type=ZIP_DEFLATED)

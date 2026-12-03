@@ -53,7 +53,7 @@ def launch():
 
 
 def launch_tool(tool_id='excel_insight'):
-    """Start one tool on its own window (ExcelAutoReport.exe), without analysis cases."""
+    """Start one tool on its own window (DataReport.exe), without analysis cases."""
     setup_runtime()
     try:
         import importlib.util
@@ -86,6 +86,6 @@ def launch_tool(tool_id='excel_insight'):
             raise
         if os.name=='nt':
             import ctypes
-            ctypes.windll.user32.MessageBoxW(None,'엑셀 자동 분석 시작 오류\n'+str(log),'엑셀 자동 분석',16)
+            ctypes.windll.user32.MessageBoxW(None,'데이터 리포트 시작 오류\n'+str(log),'데이터 리포트',16)
         else:
             raise

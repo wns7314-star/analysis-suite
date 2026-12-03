@@ -1,7 +1,7 @@
 {
   "schema": 1,
   "id": "excel_insight",
-  "title": "엑셀 자동 분석",
+  "title": "데이터 리포트",
   "version": "1.0.0",
   "order": 70,
   "description": "업무 엑셀을 열면 구조를 자동으로 파악해 추이·항목별 차이·이상값을 찾고, 차트와 보고서(HTML·Excel·PPT)를 만듭니다.",

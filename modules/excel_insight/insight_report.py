@@ -25,7 +25,7 @@ def _stem(result):
     """One file-name stem per analysis so the HTML, Excel and PPT of one run match."""
     if not getattr(result, "stem", None):
         name = re.sub(r'[\\/:*?"<>|]', "_", Path(result.dataset.path).stem)[:40]
-        result.stem = f"{name}_자동분석_{datetime.now():%Y%m%d_%H%M%S}"
+        result.stem = f"{name}_데이터리포트_{datetime.now():%Y%m%d_%H%M%S}"
     return result.stem
 
 
@@ -112,7 +112,7 @@ td,th{{border:1px solid #d9dde2;padding:4px 8px;text-align:left}}th{{background:
 <div class="band"><h1>{e(title_of(result))}</h1></div>
 <div class="purpose"><span class="r">결론 · {e(result.top[0].headline if result.top else "특이 사항이 없습니다")}</span><span>목적 · {e(purpose_of(result))}</span></div>
 <main>
-<p class="muted">파일 {e(Path(ds.path).name)} · 시트 ‘{e(ds.sheet)}’ · 머리글 {ds.header_row}행 · 작성 {datetime.now():%Y-%m-%d %H:%M} · 엑셀 자동 분석</p>
+<p class="muted">파일 {e(Path(ds.path).name)} · 시트 ‘{e(ds.sheet)}’ · 머리글 {ds.header_row}행 · 작성 {datetime.now():%Y-%m-%d %H:%M} · 데이터 리포트</p>
 <h2>핵심 발견</h2><ol class="top">{top or "<li>눈에 띄는 차이·변화가 없습니다.</li>"}</ol>
 <div class="kpis">{kpis}</div>
 <h2>전체 분석</h2>{"".join(sections) or "<p>분석할 숫자·날짜·구분 열을 찾지 못했습니다.</p>"}

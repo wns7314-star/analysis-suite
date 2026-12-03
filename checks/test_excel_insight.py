@@ -1,4 +1,4 @@
-"""엑셀 자동 분석: structure reading, findings, the three report formats and the screen.
+"""데이터 리포트: structure reading, findings, the three report formats and the screen.
 
 Uses the fictional workbooks from insight_samples.py, each with planted facts.
 """
