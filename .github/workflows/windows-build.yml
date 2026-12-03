@@ -43,6 +43,13 @@ jobs:
                -Wait -PassThru -NoNewWindow
           if ($p.ExitCode -ne 0) { exit $p.ExitCode }
           Get-Content $out
+          $out2 = Join-Path $env:RUNNER_TEMP "insight_launcher.json"
+          $p = Start-Process -FilePath dist/AnalysisSuite/runtime/python.exe `
+               -ArgumentList @("-X","utf8","dist/AnalysisSuite/start_insight.py","--check-launcher",$out2) `
+               -Wait -PassThru -NoNewWindow
+          if ($p.ExitCode -ne 0) { exit $p.ExitCode }
+          Get-Content $out2
+          if (-not (Test-Path dist/AnalysisSuite/DataReport.exe)) { throw "DataReport.exe missing" }
 
       - uses: actions/upload-artifact@v4
         with:

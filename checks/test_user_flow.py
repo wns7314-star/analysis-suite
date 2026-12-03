@@ -142,7 +142,7 @@ class CaseResults(unittest.TestCase):
             self.assertEqual(ledger["D3"].number_format, "0.0")
             self.assertEqual(ledger["E4"].value, 2.35)
             self.assertEqual(len(ledger._images), 3)
-            summary = [[c.value for c in row] for row in book["요약"].iter_rows(min_row=5, max_row=10)]
+            summary = [[c.value for c in row] for row in book["요약"].iter_rows(min_row=3, max_row=20)]
             self.assertIn(["측정", "측정값 자동 읽기", "완료", "이미지 3장 · 측정 항목 2개"], summary)
             eds = [[c.value for c in row][:4] for row in book["EDS"].iter_rows()]
             self.assertIn(["Fe", "미입력", 10.0, "미입력"], eds)
@@ -158,22 +158,18 @@ class CaseResults(unittest.TestCase):
             deck = Presentation(path)
             titles, purposes = [], []
             for slide in deck.slides:
-                band = slide.shapes[0]
-                self.assertEqual(band.fill.type, 3)  # gradient
-                self.assertEqual(band.top, 0)
-                stops = band.fill.gradient_stops
-                self.assertEqual(str(stops[0].color.rgb), "A50034")
-                self.assertEqual(str(stops[len(stops) - 1].color.rgb), "FFFFFF")
-                self.assertEqual(band.height, 749808)  # 0.82 inch
-                title_run = slide.shapes[1].text_frame.paragraphs[0].runs[0]
+                self.assertFalse(any(sh.shape_type == 1 and sh.fill.type == 3 for sh in slide.shapes))  # no gradient band
+                title_run = slide.shapes[0].text_frame.paragraphs[0].runs[0]
                 self.assertEqual((str(title_run.font.color.rgb), title_run.font.bold), ("000000", True))
+                self.assertEqual(slide.shapes[0].top, 0)
                 texts = [sh.text_frame.text for sh in slide.shapes if sh.has_text_frame and sh.text_frame.text]
                 titles.append(texts[0])
-                purposes.append(next(t for t in texts if t.startswith("목적 · ")))
+                purposes.append(next(t for t in texts if t.startswith("결론 · ")))
             self.assertEqual(titles, ["패널 이물 A-01 분석 결과 요약", "사진·측정값", "측정값 (자동 읽기)",
                                       "EDS 성분 비교 · 불량부 d1", "측정 데이터 분석 · CD (nm)"])
-            self.assertTrue(purposes[0].startswith("목적 · 이물 원인 확인\n결과 · 완료 3/6단계"))
-            self.assertIn("결과 · [차이 있음]", purposes[-1])
+            self.assertTrue(purposes[0].startswith("결론 · [차이 있음]"), purposes[0])
+            self.assertIn("목적 · 이물 원인 확인", purposes[0])
+            self.assertTrue(purposes[-1].startswith("결론 · [차이 있음]"))
             pictures = [sh for sh in deck.slides[1].shapes if sh.shape_type == 13]
             self.assertEqual(len(pictures), 3)
             self.assertEqual(path.suffix, ".pptx")
@@ -258,7 +254,7 @@ class HubFlow(unittest.TestCase):
                 hub.reload_projects(case.id)
                 root.update()
                 groups = [hub.tool_tree.item(i, "text") for i in hub.tool_tree.get_children()]
-                self.assertEqual([g.split()[-1] for g in groups], ["정리", "측정", "성분", "비교·판단"])
+                self.assertEqual([g.split()[-1] for g in groups], ["정리", "측정", "성분", "비교·판단", "리포트"])
                 self.assertTrue(hub.tool_tree.item("ocr", "text").startswith("✓"))
                 self.assertFalse(hub.tool_tree.item("image", "text").startswith("✓"))
                 self.assertEqual(hub.metrics[2].get(), "2/6")

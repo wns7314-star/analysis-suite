@@ -1,7 +1,7 @@
 """Combined case report as PowerPoint in the company report layout.
 
-Every slide: a red → white (left → right) gradient band with the title on it,
-two emphasised lines under it (purpose and key result), then the content.
+Every slide, conclusion first (두괄식): the title in black on white with a rule under it,
+then the conclusion and the purpose in an emphasised box, then the content.
 Slides are made only for steps that have saved results, like the Excel report.
 """
 from __future__ import annotations
@@ -79,28 +79,15 @@ def _text(slide, left, top, width, height, lines, *, size=12, bold=False, color=
 
 
 def _band(slide, title):
-    band = slide.shapes.add_shape(MSO_SHAPE.RECTANGLE, 0, 0, SLIDE_W, BAND_H)
-    band.line.fill.background()
-    fill = band.fill
-    fill.gradient()
-    fill.gradient_angle = 0  # left -> right
-    stops = fill.gradient_stops
-    stops[0].color.rgb = RED
-    stops[0].position = 0.0
-    stops[1].color.rgb = WHITE
-    stops[1].position = 1.0
-    # A middle stop keeps the left half clearly red.
-    first = stops._gsLst[0]
-    mid = copy.deepcopy(first)
-    first.addnext(mid)
-    mid.set("pos", "55000")
-    mid[0].set("val", str(RED_MID))
-    band.shadow.inherit = False
-    _text(slide, MARGIN, 0, Inches(8.6), BAND_H, title, size=24, bold=True, color=BLACK,
-          anchor=MSO_ANCHOR.MIDDLE)
+    """Title at the top on white (the company layout no longer has a coloured band)."""
+    _text(slide, MARGIN, 0, BODY_W, BAND_H, title, size=24, bold=True, color=BLACK, anchor=MSO_ANCHOR.MIDDLE)
+    rule = slide.shapes.add_connector(1, MARGIN, BAND_H, MARGIN + BODY_W, BAND_H)
+    rule.line.color.rgb = BLACK
+    rule.line.width = Pt(1.5)
 
 
 def _purpose(slide, purpose, result):
+    """Conclusion first (두괄식), then the purpose."""
     bar = slide.shapes.add_shape(MSO_SHAPE.RECTANGLE, MARGIN, PURPOSE_TOP, Inches(0.08), PURPOSE_H)
     bar.fill.solid()
     bar.fill.fore_color.rgb = RED
@@ -112,8 +99,8 @@ def _purpose(slide, purpose, result):
     box.line.fill.background()
     box.shadow.inherit = False
     _text(slide, MARGIN + Inches(0.2), PURPOSE_TOP, BODY_W - Inches(0.3), PURPOSE_H,
-          [("목적 · " + purpose, dict(size=15, bold=True, color=INK)),
-           ("결과 · " + result, dict(size=14, bold=True, color=RED))],
+          [("결론 · " + result, dict(size=15, bold=True, color=RED)),
+           ("목적 · " + purpose, dict(size=12, color=INK))],
           anchor=MSO_ANCHOR.MIDDLE)
 
 
@@ -220,18 +207,28 @@ def build_pptx(project, titles=None, purpose=None):
     deck = Deck(project.name)
     name = project.name
 
-    # 1. summary
+    # 1. summary: the conclusions first, then the step overview
+    key = cr.conclusions(status, titles)
     s = deck.slide(f"{name} 분석 결과 요약",
                    purpose or f"{name}의 분석 결과를 단계별로 정리해 보고",
-                   f"완료 {len(done)}/{len(cr.STEPS)}단계 · "
-                   + (", ".join(titles.get(t, t) for t in done) if done else "저장된 결과 없음"))
+                   key[0][1] if key else "저장된 결과가 없습니다")
+    lines = [("핵심 결론", dict(size=15, bold=True))]
+    lines += [(f"{i}. {t} · {text}", dict(size=13, bold=i == 1)) for i, (t, text) in enumerate(key[:4], 1)]
+    if not key:
+        lines.append(("아직 저장된 분석 결과가 없습니다.", dict(size=13)))
+    lead_h = Inches(0.45) + Inches(0.36) * max(len(key[:4]), 1)
+    _text(s, MARGIN, BODY_TOP, BODY_W, lead_h, lines)
+    table_top = BODY_TOP + lead_h + Inches(0.15)
+    _text(s, MARGIN, table_top, BODY_W, Inches(0.35),
+          f"진행 단계 · 완료 {len(done)}/{len(cr.STEPS)}", size=12, bold=True)
+    table_top += Inches(0.38)
     rows = []
     for group, tool in cr.STEPS:
         st = status.get(tool, {})
         rows.append([group, titles.get(tool, tool), "완료" if st.get("done") else "미진행", st.get("summary", "")])
-    _table(s, MARGIN, BODY_TOP, BODY_W, ["단계", "도구", "상태", "핵심 내용"], rows, widths=[1.1, 2.2, 0.9, 7.8], size=12,
+    _table(s, MARGIN, table_top, BODY_W, ["단계", "도구", "상태", "핵심 내용"], rows, widths=[1.1, 2.2, 0.9, 7.8], size=11,
            left_cols=(1, 3))
-    _text(s, MARGIN, BODY_TOP + Inches(0.34) * 7 + Inches(0.15), BODY_W, Inches(0.4),
+    _text(s, MARGIN, table_top + Inches(0.34) * 7 + Inches(0.08), BODY_W, Inches(0.35),
           f"작성 {datetime.now():%Y-%m-%d %H:%M} · 원본 {len(project.inputs())}개 · 사용하지 않은 단계는 비워 두었습니다.",
           size=10, color=MUTED)
 

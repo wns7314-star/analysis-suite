@@ -5,6 +5,7 @@ BUILD_WINDOWS.cmd
 CHECK_WINDOWS.cmd
 README.md
 SOURCE_FILES.txt
+checks/insight_samples.py
 checks/samples/Comparison/A_Normal.png
 checks/samples/Comparison/B_Defect.png
 checks/samples/DIDOV/generate.py
@@ -15,6 +16,7 @@ checks/samples/ZEISS_Scale_Test_200um.png
 checks/selfcheck.py
 checks/test_comparison.py
 checks/test_data_analysis.py
+checks/test_excel_insight.py
 checks/test_metrology.py
 checks/test_user_flow.py
 modules/comparison/comparison_data.py
@@ -44,6 +46,13 @@ modules/eds/web/font.woff2
 modules/eds/web/index.html
 modules/eds/web/studio.css
 modules/eds/web/style.css
+modules/excel_insight/guide.json
+modules/excel_insight/insight_analyze.py
+modules/excel_insight/insight_charts.py
+modules/excel_insight/insight_data.py
+modules/excel_insight/insight_report.py
+modules/excel_insight/module.json
+modules/excel_insight/panel.py
 modules/image/adapter.py
 modules/image/excel_image_organizer_final_ux.py
 modules/image/guide.json
@@ -83,6 +92,7 @@ modules/statistics_tool/panel.py
 requirements.txt
 run_module.py
 start.py
+start_insight.py
 suite/__init__.py
 suite/adapters.py
 suite/boot.py
@@ -96,6 +106,7 @@ suite/report.py
 suite/theme.py
 suite/ui.py
 tools/build_windows.py
+tools/launcher_insight.py
 tools/launcher_main.py
 tools/notices/DISTLIB_LICENSE.txt
 tools/notices/Qt-notices/Components.txt

@@ -72,7 +72,7 @@ class Hub:
         self.status=tk.StringVar(value='새 분석 건을 만들거나 기존 건을 선택하세요.')
         self.project_label=tk.StringVar()
         self.tool_info=tk.StringVar()
-        root.title('분석 결과 통합 시스템 · 1.7.0')
+        root.title('분석 결과 통합 시스템 · 1.8.0')
         width=min(1320,root.winfo_screenwidth()-24)
         height=min(850,root.winfo_screenheight()-80)
         root.geometry(f'{width}x{height}')
@@ -228,7 +228,7 @@ class Hub:
         order={tool:i for i,(_,tool) in enumerate(case_results.STEPS)}
         groups=[]
         for tool in sorted(self.tools,key=lambda t:(order.get(t.id,99),t.order,t.title)):
-            group=steps.get(tool.id,'기타')
+            group=steps.get(tool.id,case_results.EXTRA_GROUPS.get(tool.id,'기타'))
             if group not in groups:
                 groups.append(group)
                 self.tool_tree.insert('','end',iid='group:'+group,text=f'{len(groups)}  {group}',open=True,tags=('group',))

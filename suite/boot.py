@@ -50,3 +50,42 @@ def launch():
             ctypes.windll.user32.MessageBoxW(None,'통합 프로그램 시작 오류\n'+str(log),'분석 결과 통합 시스템',16)
         else:
             raise
+
+
+def launch_tool(tool_id='excel_insight'):
+    """Start one tool on its own window (DataReport.exe), without analysis cases."""
+    setup_runtime()
+    try:
+        import importlib.util
+        path=BASE/'modules'/tool_id/'panel.py'
+        if str(path.parent) not in sys.path:
+            sys.path.insert(0,str(path.parent))
+        spec=importlib.util.spec_from_file_location(f'{tool_id}_standalone',path)
+        module=importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(module)
+        if len(sys.argv)==3 and sys.argv[1]=='--check-launcher':
+            import tkinter as tk
+            from .core import write_json
+            from . import theme
+            root=tk.Tk()
+            theme.apply(root)
+            app=module.InsightApp(root)
+            root.update()
+            write_json(Path(sys.argv[2]),{'tool':tool_id,'title':module.TITLE,'tk':root.tk.call('info','patchlevel')})
+            app.close_panel()
+            root.destroy()
+            return
+        module.standalone(sys.argv[1:])
+    except Exception:
+        message=traceback.format_exc()
+        folder=user_dir()
+        folder.mkdir(parents=True,exist_ok=True)
+        log=folder/f'{tool_id}_startup_error.txt'
+        log.write_text(message,encoding='utf-8')
+        if '--check-launcher' in sys.argv:
+            raise
+        if os.name=='nt':
+            import ctypes
+            ctypes.windll.user32.MessageBoxW(None,'데이터 리포트 시작 오류\n'+str(log),'데이터 리포트',16)
+        else:
+            raise
