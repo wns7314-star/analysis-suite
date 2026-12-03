@@ -111,7 +111,9 @@ def render(chart, size=(7.6, 3.7), dpi=110):
             labels, values = chart["labels"], chart["values"]
             n = len(labels)
             colors = [GRAY] * n
-            if chart.get("highlight"):
+            if chart.get("colors"):
+                colors = [RED if c == "red" else GRAY for c in chart["colors"]]
+            elif chart.get("highlight"):
                 hi, lo = chart["highlight"]
                 colors[hi] = RED
                 if n > 2:
@@ -131,6 +133,13 @@ def render(chart, size=(7.6, 3.7), dpi=110):
                 ax.axhline(chart["mean"], color="#5F6B76", linestyle="--", linewidth=1)
                 ax.text(n - 0.5, chart["mean"], f" 전체 평균 {_num(chart['mean'], unit)}", va="bottom", ha="right",
                         fontsize=8, color="#5F6B76")
+            if chart.get("target") is not None:
+                ax.axhline(chart["target"], color=RED, linestyle="--", linewidth=1.2, zorder=3)
+                ax.text(n - 0.5, chart["target"], f"{chart.get('target_label', '목표')} ", va="bottom", ha="right",
+                        fontsize=8.5, color=RED, fontweight="bold", zorder=4,
+                        bbox=dict(facecolor="white", edgecolor="none", pad=1.5, alpha=0.9))
+                top = max(max(values, default=0), chart["target"])
+                ax.set_ylim(top=top * 1.12 if top > 0 else None)
             ax.set_ylabel(chart.get("ylabel", ""))
             _axis(ax, unit)
             if kind == "pareto":

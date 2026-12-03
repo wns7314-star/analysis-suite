@@ -14,12 +14,14 @@ from datetime import date, datetime
 
 from scipy import stats
 
-from insight_data import (CATEGORY, DATE, IDENT, MEAN, NUMBER, RATE, SUM, as_day, date_span,
+from insight_data import (CATEGORY, DATE, IDENT, MEAN, NUMBER, RATE, SKIP, SUM, TEXT, as_day, date_span,
                           duplicate_rows)
+from insight_guide import AT_MOST, HIGH_GOOD, LOW_GOOD, NONE, Guide
 
 PRIORITY = ("매출", "생산", "불량", "수량", "금액", "만족", "수율", "출하", "판매", "재고", "비용", "가동", "점수")
 ALPHA = 0.01  # many comparisons are made automatically, so a stricter bar than 0.05
 TREND, COMPARE, OUTLIER, RELATION, CROSS, COUNT = "추이", "항목 비교", "이상값", "관계", "교차", "구성"
+TARGET = "목표"
 
 
 @dataclass
@@ -45,6 +47,7 @@ class Result:
     measures: list
     categories: list
     time: object
+    guide: object = None
 
 
 # ---------------------------------------------------------------- numbers
@@ -639,6 +642,93 @@ def quality(ds):
     return items
 
 
+def target(ds, measure, rule, time, category):
+    """Compare a measure with the user's target (불량률 1.5% 이하, 월 생산 90,000 이상)."""
+    goal, op = float(rule["value"]), rule["op"]
+    meets = (lambda v: v <= goal) if op == AT_MOST else (lambda v: v >= goal)
+    name, unit = label(measure), measure.unit
+    vals = [v for v in measure.values if v is not None]
+    if not vals:
+        return None
+    goal_text = f"{fmt(goal, unit)} {op}"
+    miss_word = "넘었습니다" if op == AT_MOST else "못 미쳤습니다"
+    details, chart, table = [], None, None
+    labels, values = [], []
+    by = None
+    per_period = measure.agg == SUM and time is not None
+    if per_period:
+        # A target for a sum is a target per period (월 생산 90,000 이상).
+        span = date_span(ds)
+        g = grain((span[1] - span[0]).days if span else 0)
+        groups, days = defaultdict(list), defaultdict(set)
+        for i in range(ds.rows):
+            d, v = as_day(time.values[i]), measure.values[i]
+            if d is not None and v is not None:
+                groups[period_key(d, g)].append(v)
+                days[period_key(d, g)].add(d)
+        keys = sorted(groups)
+        if len(keys) >= 2 and not ds.reshaped and g in ("월", "주"):
+            if len(days[keys[-1]]) < statistics.median(len(days[k]) for k in keys[:-1]) * 0.6:
+                details.append(f"마지막 {g}({period_name(keys[-1], g)})은 일부 기간이라 비교에서 뺐습니다.")
+                keys = keys[:-1]
+        labels = [period_name(k, g) for k in keys]
+        values = [aggregate(groups[k], SUM) for k in keys]
+        by = f"{g}별"
+    elif category is not None:
+        groups = defaultdict(list)
+        for c, v in zip(category.values, measure.values):
+            if c is not None and v is not None:
+                groups[c].append(v)
+        labels = sorted(groups, key=lambda k: aggregate(groups[k], measure.agg), reverse=op == AT_MOST)
+        values = [aggregate(groups[k], measure.agg) for k in labels]
+        by = f"{label(category)}별"
+    overall = None if per_period else aggregate(vals, measure.agg)
+    miss = [(k, v) for k, v in zip(labels, values) if not meets(v)]
+    shown = ", ".join(f"‘{k}’ {fmt(v, unit)}" for k, v in miss[:3]) + (f" 외 {len(miss) - 3}곳" if len(miss) > 3 else "")
+    if overall is not None and not meets(overall):
+        headline = f"{name} {agg_word(measure)} {fmt(overall, unit)}로 목표({goal_text})를 {miss_word}"
+        if miss:
+            headline += f" — 목표 밖: {shown}"
+        score, tone = 20.0, "warn"  # a missed target the user set always comes first
+    elif miss:
+        whole = f"전체 {fmt(overall, unit)}는 목표({goal_text}) 안이지만" if overall is not None else f"목표({goal_text}) 기준"
+        headline = f"{name} {whole} {len(miss)}곳이 목표 밖입니다: {shown}"
+        score, tone = 15.0, "warn"
+    else:
+        where = f" {by} 모두" if labels else ""
+        headline = f"{josa(name)}{where} 목표({goal_text}) 안입니다" + (f" (전체 {fmt(overall, unit)})" if overall is not None else "")
+        score, tone = 2.5, "up"
+    if labels:
+        details.append(f"{by} {len(labels)}곳 중 목표 안 {len(labels) - len(miss)}곳, 목표 밖 {len(miss)}곳")
+        chart = dict(type="bar", labels=labels, values=values, unit=unit, ylabel=f"{name} {agg_word(measure)}",
+                     target=goal, target_label=f"목표 {goal_text}",
+                     colors=["red" if not meets(v) else "gray" for v in values])
+        table = ([by[:-1], f"{name} {agg_word(measure)}", "목표 대비", "판정"],
+                 [[k, fmt(v, unit), pct((v - goal) / abs(goal) * 100) if goal else "", "달성" if meets(v) else "미달"]
+                  for k, v in zip(labels, values)])
+    return Finding(f"target:{measure.name}", TARGET, f"{name} 목표 대비", headline, details, score, chart, table, tone)
+
+
+def apply_direction(found, better):
+    """The user said which way is good: mark trends as 개선/악화 and name the worst group."""
+    for f in found:
+        parts = f.key.split(":")
+        way = better.get(parts[-1])
+        if not way:
+            continue
+        if f.kind == TREND and f.tone in ("up", "down") and "비슷합니다" not in f.headline.split(" — ")[0]:
+            good = (f.tone == "up") == (way == HIGH_GOOD)
+            first, sep, rest = f.headline.partition(" — ")
+            f.headline = first + (" (개선)" if good else " (악화)") + sep + rest
+            if not good:
+                f.tone = "warn"
+                f.score += 0.8
+        elif f.kind == COMPARE and f.chart and f.chart.get("labels"):
+            vals = f.chart["values"]
+            i = (min if way == HIGH_GOOD else max)(range(len(vals)), key=lambda k: vals[k])
+            f.details.insert(0, f"{way} 지표라 ‘{f.chart['labels'][i]}’이(가) 가장 나쁩니다.")
+
+
 def kpis(ds, measures, time):
     out = [("데이터", f"{ds.rows:,}행 · {sum(c.kind not in ('제외', '텍스트') for c in ds.columns)}개 항목")]
     span = date_span(ds)
@@ -651,10 +741,28 @@ def kpis(ds, measures, time):
     return out
 
 
-def analyze(ds):
-    measures = pick_measures(ds)
-    categories = pick_categories(ds)
-    time = pick_time(ds)
+def _chosen(ds, names, kinds):
+    out = []
+    for n in names:
+        c = next((c for c in ds.columns if c.name == n), None)
+        if c is not None and c.kind in kinds:
+            out.append(c)
+    return out
+
+
+def analyze(ds, guide=None):
+    guide = guide or Guide()
+    measures = _chosen(ds, guide.measures, (NUMBER, RATE))[:6] or pick_measures(ds)
+    chosen_cats = []
+    for c in _chosen(ds, guide.categories, (CATEGORY, IDENT, TEXT, NUMBER, RATE, DATE)):
+        chosen_cats.append(NumberGroups(c) if c.kind in (NUMBER, RATE) else c)
+    categories = chosen_cats or pick_categories(ds)
+    if guide.time == NONE:
+        time = None
+    elif guide.time:
+        time = next(iter(_chosen(ds, [guide.time], (DATE,))), None) or pick_time(ds)
+    else:
+        time = pick_time(ds)
     found = []
     main_cat = categories[0] if categories else None
     if time:
@@ -686,7 +794,7 @@ def analyze(ds):
         f = outliers(ds, m, context)
         if f:
             found.append(f)
-    nums = pick_measures(ds, limit=6)
+    nums = measures if guide.measures and len(measures) >= 2 else pick_measures(ds, limit=6)
     for i, a in enumerate(nums):
         for b in nums[i + 1:]:
             f = relation(ds, a, b)
@@ -700,6 +808,18 @@ def analyze(ds):
         f = counts(ds, cat)
         if f and (not measures or cat is categories[0]):
             found.append(f)
+    for name, rule in guide.targets.items():
+        m = next(iter(_chosen(ds, [name], (NUMBER, RATE))), None)
+        if m is not None:
+            f = target(ds, m, rule, time, main_cat)
+            if f:
+                found.append(f)
+    apply_direction(found, guide.better)
+    if guide.measures:
+        focus = set(guide.measures)
+        for f in found:
+            if f.key.split(":")[-1] in focus:
+                f.score *= 1.3
     found.sort(key=lambda f: f.score, reverse=True)
     top, per_kind = [], Counter()
     for f in found:
@@ -708,8 +828,9 @@ def analyze(ds):
             per_kind[f.kind] += 1
         if len(top) == 5:
             break
-    return Result(ds, kpis(ds, measures, time), found, top, quality(ds), measures, categories, time)
+    return Result(ds, kpis(ds, measures, time), found, top, quality(ds), measures, categories, time, guide)
 
 
-__all__ = ["Finding", "Result", "analyze", "fmt", "label", "TREND", "COMPARE", "OUTLIER", "RELATION", "CROSS", "COUNT"]
-_unused = (datetime, IDENT)
+__all__ = ["Finding", "Result", "analyze", "fmt", "label", "TREND", "COMPARE", "OUTLIER", "RELATION", "CROSS", "COUNT",
+           "TARGET"]
+_unused = (datetime, IDENT, SKIP, LOW_GOOD)

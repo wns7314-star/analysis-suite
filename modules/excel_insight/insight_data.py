@@ -70,6 +70,8 @@ class Dataset:
     notes: list = field(default_factory=list)
     skipped: list = field(default_factory=list)   # (row number, reason)
     reshaped: bool = False
+    choices: dict = field(default_factory=dict)   # column -> values before the user's conditions (for the dialog)
+    total_rows: int = 0                            # rows before the user's conditions
 
     def col(self, name):
         return next(c for c in self.columns if c.name == name)
@@ -386,9 +388,15 @@ def apply_kind(col, kind, raw=None):
 
 
 # ------------------------------------------------------------------ load
-def load(path, sheet=None, overrides=None):
-    """Read one sheet and return a Dataset with typed columns."""
+def load(path, sheet=None, overrides=None, guide=None):
+    """Read one sheet and return a Dataset with typed columns.
+
+    guide (insight_guide.Guide) carries what the user stated: header row, column kinds,
+    합계/평균, and the conditions that choose the rows to analyse.
+    """
     path = Path(path)
+    if guide is not None:
+        overrides = {**guide.kinds, **(overrides or {})}
     sheet = sheet or best_sheet(path)
     rows, merges = read_grid(path, sheet)
     rows = [list(r) for r in rows]
@@ -397,6 +405,10 @@ def load(path, sheet=None, overrides=None):
     if not rows:
         raise ValueError("시트가 비어 있습니다.")
     h = header_row(rows)
+    if guide is not None and guide.header_row:
+        if not 1 <= guide.header_row < len(rows):
+            raise ValueError(f"머리글 행 {guide.header_row}은(는) 시트 범위(1~{len(rows) - 1}행) 밖입니다.")
+        h = guide.header_row - 1
     head = list(rows[h])
     for i, left, right in merges:
         if i == h:
@@ -475,6 +487,17 @@ def load(path, sheet=None, overrides=None):
             col.values = [v * 100 if v is not None else None for v in col.values]
             col.unit = "%"
             ds.notes.append(f"‘{col.name}’은 0~1 사이 소수로 저장되어 있어 %로 바꿨습니다.")
+    if guide is not None:
+        for name, how in guide.agg.items():
+            col = next((c for c in ds.columns if c.name == name), None)
+            if col is not None and how in (SUM, MEAN) and col.kind in (NUMBER, RATE):
+                col.agg = how
+                col.note = (col.note + f" · {how}(직접 지정)").strip(" ·")
+    ds.total_rows = ds.rows
+    ds.choices = {c.name: sorted({r for r in c.raw if r}, key=_natural)[:300]
+                  for c in ds.columns if c.kind in (CATEGORY, IDENT, TEXT) or c.distinct <= 30}
+    if guide is not None and guide.filters:
+        apply_filters(ds, guide.filters)
     bad = [(c.name, c.bad) for c in ds.columns if c.bad]
     for name, count in bad:
         ds.notes.append(f"‘{name}’에서 형식이 맞지 않는 칸 {count}개는 빈 칸으로 처리했습니다.")
@@ -482,6 +505,59 @@ def load(path, sheet=None, overrides=None):
         kinds = Counter(reason for _, reason in ds.skipped)
         ds.notes.append("제외한 행 · " + ", ".join(f"{k} {v}개" for k, v in kinds.items()))
     return ds
+
+
+def _natural(text):
+    return [int(t) if t.isdigit() else t for t in re.split(r"(\d+)", str(text))]
+
+
+def apply_filters(ds, filters):
+    """Keep only the rows that meet the user's conditions (포함/제외/이상/이하/기간)."""
+    from insight_guide import AT_LEAST, AT_MOST, BETWEEN, IN, OUT, filter_text
+    keep = [True] * ds.rows
+    used = []
+    for f in filters:
+        col = next((c for c in ds.columns if c.name == f["col"]), None)
+        if col is None:
+            ds.notes.append(f"조건의 ‘{f['col']}’ 열을 이 시트에서 찾지 못해 그 조건은 쓰지 않았습니다.")
+            continue
+        op = f["op"]
+        vals = [str(v).strip() for v in f.get("values", []) if str(v).strip()]
+        if op in (IN, OUT):
+            want = {v.casefold() for v in vals}
+            match = [(col.raw[i] or "").strip().casefold() in want for i in range(ds.rows)]
+            mask = match if op == IN else [not m for m in match]
+        elif op in (AT_LEAST, AT_MOST):
+            limit = as_number(vals[0]) if vals else None
+            if limit is None:
+                ds.notes.append(f"‘{col.name}’ 조건의 숫자를 읽지 못해 그 조건은 쓰지 않았습니다.")
+                continue
+            nums = col.values if col.kind in (NUMBER, RATE) else [
+                (as_number(r) or (None,))[0] if r else None for r in col.raw]
+            mask = [v is not None and (v >= limit[0] if op == AT_LEAST else v <= limit[0]) for v in nums]
+        elif op == BETWEEN:
+            start, end = [as_day(as_date(v)) if v else None for v in (vals + ["", ""])[:2]]
+            if start is None and end is None:
+                continue
+            days = [as_day(v) for v in col.values] if col.kind == DATE else [as_day(as_date(r)) if r else None
+                                                                             for r in col.raw]
+            mask = [d is not None and (start is None or d >= start) and (end is None or d <= end) for d in days]
+        else:
+            continue
+        keep = [a and b for a, b in zip(keep, mask)]
+        used.append(filter_text(f))
+    if not used:
+        return
+    n = sum(keep)
+    if n == 0:
+        raise ValueError("분석 조건에 맞는 행이 없습니다. ‘분석 조건’에서 대상 조건을 확인하세요.")
+    for c in ds.columns:
+        c.values = [v for v, k in zip(c.values, keep) if k]
+        c.raw = [v for v, k in zip(c.raw, keep) if k]
+        if c.kind in (NUMBER, RATE):
+            c.bad = sum(1 for r, v in zip(c.raw, c.values) if r and v is None)
+    ds.notes.insert(0, f"분석 조건 적용 · {'; '.join(used)} → 전체 {ds.rows:,}행 중 {n:,}행 분석")
+    ds.rows = n
 
 
 def duplicate_rows(ds):

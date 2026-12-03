@@ -18,8 +18,9 @@ Windows x64용 분석 결과 통합 프로그램입니다. 분석 건에 사진�
 
 - 구조 판단: 제목 줄·병합 셀·합계 행/열·빈 행을 건너뛰고, 열마다 날짜·숫자·비율·구분·번호·메모를 판단합니다. 수량·금액은 합계, 단가·점수·비율은 평균으로 묶습니다. ‘1월 | 2월 | …’처럼 기간이 열인 표는 행으로 바꿔 읽습니다. 판단이 틀린 열은 화면에서 바꾸며, 같은 파일·시트에 다시 적용됩니다.
 - 분석: 기간별 추이(직전 대비·추세·특정 항목의 튀는 값), 항목별 비중·차이, 이상값, 숫자 열 사이 관계, 두 구분의 교차표, 데이터 품질(빈 칸·형식 오류·코드 중복). 핵심 발견은 최대 5개를 문장으로 보여 줍니다.
+- 분석 조건(직접 지정): 보고서 제목·목적, 분석할 행 조건(포함·제외·이상·이하·기간), 중점 지표, 합계/평균, 좋은 방향(개선/악화 표시), 목표 값(달성 여부를 가장 먼저 표시), 날짜 열, 비교 기준 열, 머리글 행. 파일·시트별로 저장되어 다시 적용되고, 모든 보고서에 ‘분석 조건’으로 적힙니다.
 - 과장 방지: 평균 비교는 통계 검정(유의수준 1%)을 거치고, 기록 건수나 항목 구성이 달라져 생긴 변화, 값이 흩어져 우연일 수 있는 변화는 문장에 ‘단, …’으로 표시합니다.
-- 코드: `insight_data.py`(읽기·구조), `insight_analyze.py`(분석), `insight_charts.py`(차트), `insight_report.py`(HTML·Excel·PPT), `panel.py`(화면). 시험용 예제는 `checks/insight_samples.py`.
+- 코드: `insight_data.py`(읽기·구조), `insight_analyze.py`(분석), `insight_charts.py`(차트), `insight_report.py`(HTML·Excel·PPT), `insight_guide.py`(분석 조건), `guide_dialog.py`(분석 조건 창), `panel.py`(화면). 시험용 예제는 `checks/insight_samples.py`.
 
 진행 현황·사진·측정값 대장·Excel 보고서는 `suite/case_results.py`, PPT 보고서는 `suite/case_pptx.py`, 판단 요약 문구는 `modules/statistics_tool/data_verdict.py`에 있습니다.
 
