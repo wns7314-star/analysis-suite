@@ -231,13 +231,14 @@ class Screen(unittest.TestCase):
                 app.guide = Guide(filters=[{"col": "제품", "op": "포함", "values": ["없는 제품"]}])
                 app.result = None
                 app.rerun()
-                wait(lambda: not app.busy and "조건" in app.status.get())
+                wait(lambda: not app.busy and app.events.empty() and "조건을 고쳐" in app.status.get())
                 self.assertIsNotNone(app.dataset)
                 self.assertEqual(str(app.guide_button.cget("state")), "normal")
                 app.guide = Guide(title="점검", targets={"불량률": {"op": "이하", "value": 1.5}})
                 app.rerun()
-                wait(lambda: not app.busy and app.result is not None)
-                self.assertEqual(app.result.top[0].kind, "목표")
+                wait(lambda: not app.busy and app.result is not None and app.result.guide is not None
+                     and app.result.guide.title == "점검")
+                self.assertEqual(app.result.top[0].kind, "목표", [(f.kind, f.score, f.headline) for f in app.result.top])
                 self.assertIn("목표", app.guide_text.cget("text"))
                 app.load(samples()["production"])  # saved conditions come back with the file
                 wait(lambda: not app.busy and app.result is not None)
