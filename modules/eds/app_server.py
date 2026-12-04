@@ -22,6 +22,9 @@ class Application:
   if action=='heartbeat': return {'ok':True}
   if action=='demo': return {'rows':demo_rows(p.get('name','silica'))}
   if action=='parse': return parse_table(p.get('text',''))
+  if action=='clipboard':
+   from clipboard_read import read_clipboard  # this PC's clipboard, read when the page got no usable paste
+   return read_clipboard()
   if action=='ocr_image':
    from eds_ocr import read_image  # local OCR on this PC; loaded only when a capture is pasted
    return read_image(p.get('image'))

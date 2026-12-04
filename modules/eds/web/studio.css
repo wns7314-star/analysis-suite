@@ -366,3 +366,4 @@ html.suite-embedded .cmp-editor-tools select{background:#f3f7fb;border-color:#b9
 .capture-info{margin-top:8px;padding:8px 10px;border-radius:6px;font-size:13px;line-height:1.5}.capture-info ul{margin:4px 0 0 18px;padding:0}
 .capture-info.busy{background:#eef2fb;color:#2f4f86}.capture-info.good{background:#e8f5ee;color:#1e5e3e}.capture-info.warn{background:#fff6e0;color:#7a5200}.capture-info.bad{background:#fdecee;color:#a50034}
 dialog:has(.capture-box){width:min(760px,92vw)}
+.capture-buttons{display:flex;gap:8px}.capture-buttons button{font-size:12px;padding:6px 12px}.capture-box.drag{border-color:#6b4fa0;background:#efe7fa}

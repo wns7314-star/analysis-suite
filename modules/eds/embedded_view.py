@@ -136,6 +136,26 @@ def run(parent_id, context, serve):
             fit()
         if data.get('refresh'):
             browser.page().runJavaScript('window.refreshProjectTables?.()')
+        if os.environ.get('EDS_VIEW_TEST') == '1':
+            test_command(data)
+    def test_command(data):
+        """Checks only (EDS_VIEW_TEST=1): run page script, press keys as the user would, set the clipboard."""
+        from PySide6.QtGui import QKeyEvent, QImage, QGuiApplication
+        out = Path(context['ready_file']).with_suffix('').with_suffix('.test.json')
+        if 'test_js' in data:
+            browser.page().runJavaScript(data['test_js'], 0,
+                                         lambda value: write_json(out, {'id': data['id'], 'value': value}))
+        if 'test_key' in data:  # Ctrl+V into the focused page element, through Qt like a real key press
+            browser.activateWindow()
+            browser.setFocus()
+            target = browser.focusProxy() or browser
+            for kind in (QKeyEvent.Type.KeyPress, QKeyEvent.Type.KeyRelease):
+                QApplication.sendEvent(target, QKeyEvent(kind, Qt.Key.Key_V, Qt.KeyboardModifier.ControlModifier, 'v'))
+            write_json(out, {'id': data['id'], 'value': True})
+        if 'test_clipboard_image' in data:
+            QGuiApplication.clipboard().setImage(QImage(data['test_clipboard_image']))
+            write_json(out, {'id': data['id'], 'value': True})
+
     channel.received.connect(message)
     channel.finished.connect(app.quit)
 
