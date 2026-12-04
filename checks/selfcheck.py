@@ -15,6 +15,7 @@ import zipfile
 from contextlib import contextmanager
 from pathlib import Path
 from unittest.mock import patch
+os.environ.setdefault('ANALYSIS_PRELAUNCH','0')  # hubs in checks start EDS only when a check asks for it
 
 BASE=Path(__file__).resolve().parents[1]
 # The packaged runtime is CPython's embeddable build. Its python312._pth disables the
@@ -160,6 +161,44 @@ class Acceptance(unittest.TestCase):
         finally:
             with patch('tkinter.messagebox.askyesno',return_value=True):
                 hub.request_close()
+
+    def test_eds_is_prepared_in_the_background(self):
+        """EDS starts hidden once the PC is idle, so opening it shows a ready screen at once."""
+        import tkinter as tk
+        from suite.ui import Hub
+        prefs=self.root/'prepare-prefs'
+        prefs.mkdir()
+        other=Project.create(self.root,'다른 분석 건')
+        root=tk.Tk()
+        with patch.dict(os.environ,{'ANALYSIS_PRELAUNCH':'1'}),patch('suite.core.user_dir',return_value=prefs), \
+                patch('suite.ui.user_dir',return_value=prefs):
+            hub=Hub(root,self.root)
+            try:
+                hub.reload_projects(self.project.id)
+                key=(self.project.folder,'eds')
+                until(lambda:key in hub.prepared and hub.prepared[key].app.loaded,120,root.update)
+                self.assertEqual(hub.sessions,{})          # not an open tool until the user opens it
+                self.assertIsNone(hub.active)
+                self.assertTrue(hub.overview.winfo_ismapped())
+                prepared=hub.prepared[key].app
+                hub.tool_tree.selection_set('eds')
+                until(lambda:hub.active and hub.active.tool.id=='eds',10,root.update)
+                self.assertIs(hub.active.app,prepared)     # the ready screen, no new start
+                self.assertTrue(prepared.loaded)
+                self.assertEqual(list(hub.sessions),[key])
+                hub.show_overview()
+                hub.select_project(next(i for i,p in enumerate(hub.projects) if p.id==other.id))
+                until(lambda:(other.folder,'eds') in hub.prepared,120,root.update)
+                hub.select_project(next(i for i,p in enumerate(hub.projects) if p.id==self.project.id))
+                self.assertNotIn((other.folder,'eds'),hub.prepared)  # only the current case is kept ready
+                # On a PC that opens EDS in the browser, nothing is started unasked.
+                (prefs/'eds_view.json').write_text('{"browser": true}','utf-8')
+                hub.select_project(next(i for i,p in enumerate(hub.projects) if p.id==other.id))
+                hub.prepare_tools()
+                self.assertNotIn((other.folder,'eds'),hub.prepared)
+            finally:
+                with patch('tkinter.messagebox.askyesno',return_value=True):
+                    hub.request_close()
 
     def test_eds_falls_back_to_the_default_browser(self):
         """A PC whose embedded Chromium cannot open the page: one more try → default browser."""
@@ -385,6 +424,11 @@ class Acceptance(unittest.TestCase):
     def test_double_click_entry_and_three_tools(self):
         manifest=BASE/'checks/release_files.json'
         if manifest.is_file():
+            # A built package ships compiled bytecode, so the first open of each tool does not compile.
+            for package in ('scipy/stats','matplotlib','numpy','PySide6'):
+                cache=BASE/'runtime'/'packages'/package/'__pycache__'
+                self.assertTrue(any(cache.glob('__init__.cpython-312.pyc')),cache)
+            self.assertTrue(any((BASE/'modules'/'eds'/'__pycache__').glob('app_server.cpython-312.pyc')))
             for relative,digest in json.loads(manifest.read_text('utf-8')).items():
                 with (BASE/relative).open('rb') as stream:
                     self.assertEqual(hashlib.file_digest(stream,'sha256').hexdigest(),digest,relative)

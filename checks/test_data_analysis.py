@@ -12,6 +12,8 @@ import tempfile
 import time
 import unittest
 from unittest.mock import patch
+import os
+os.environ.setdefault('ANALYSIS_PRELAUNCH','0')  # hubs in checks start EDS only when a check asks for it
 
 BASE = Path(__file__).resolve().parents[1]
 sys.path[:0] = [str(BASE), str(BASE / "modules/statistics_tool")]

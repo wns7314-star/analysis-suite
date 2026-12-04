@@ -61,6 +61,7 @@ class Hub:
         self.store.mkdir(parents=True,exist_ok=True)
         self.projects=[]
         self.project=None
+        self.prepared={}  # (case folder, tool id) -> hidden Session started ahead of time (EDS)
         self.tools=[]
         self.running={}
         self.sessions={}
@@ -343,6 +344,9 @@ class Hub:
         self.last_view=None
         self.refresh()
         self.status.set(f'저장 위치 · {self.project.folder if self.project else self.store}')
+        self.drop_prepared(self.project.folder if self.project else None)
+        if self.project:
+            self.schedule_prepare()
 
     def new_project(self):
         name=simpledialog.askstring('새 분석 건','시료명 또는 분석 건 이름',parent=self.root)
@@ -492,6 +496,8 @@ class Hub:
         for session in sessions:
             session.close(remember=False)
             del self.sessions[(project.folder,session.tool.id)]
+        for key in [k for k in self.prepared if k[0]==project.folder]:
+            self.prepared.pop(key).close(remember=False)
         for key in [k for k,(child,*_) in self.running.items() if k[0]==project.id and child.poll() is not None]:
             del self.running[key]
         try:
@@ -502,6 +508,7 @@ class Hub:
         self.last_view=None
         self.refresh()
         self.show_overview()
+        self.schedule_prepare(3000)
         self.status.set(f'{project.name} · 작업 화면을 처음 상태로 초기화했습니다.'
                         +(f' 이전 결과는 ‘{backup.parent.name}/{backup.name}’에 보관했습니다.' if backup else ''))
 
@@ -550,8 +557,12 @@ class Hub:
             self.launch_button.configure(text='외부 도구 실행',state='normal')
             return
         key=(self.project.folder,tool.id)
-        session=self.sessions.get(key)
+        session=self.sessions.get(key) or self.prepared.pop(key,None)
+        if session is not None:
+            self.sessions[key]=session
         if session is None:
+            self.status.set(f'{self.project.name} · {tool.title} 여는 중…')
+            self.root.update_idletasks()  # show the message before the tool is built
             try:
                 session=Session(self.deck,self.project,tool)
             except Exception as exc:
@@ -611,8 +622,10 @@ class Hub:
             self.root.after(150,self.finish_close)
             return
         self.root.after_cancel(self.poll_timer)
-        if getattr(self,'warmup_timer',None):
-            self.root.after_cancel(self.warmup_timer)
+        for timer in (getattr(self,'warmup_timer',None),getattr(self,'prepare_timer',None)):
+            if timer:
+                self.root.after_cancel(timer)
+        self.drop_prepared()
         for session in self.sessions.values():
             session.close()
         self.sessions.clear()
@@ -631,6 +644,47 @@ class Hub:
         self.warmup_timer=None
         if not warmup.finish(force=time.monotonic()>self.warmup_deadline):
             self.warmup_timer=self.root.after(200,self.finish_warmup)
+        else:
+            self.schedule_prepare()
+
+    # EDS draws its screen with a separate process and browser engine.  Its first start
+    # reads ~200 MB of engine files (scanned by the security program on company PCs), so
+    # it is started hidden in the background once the PC is idle; opening EDS then only
+    # shows the ready screen.
+    PREPARE_TOOLS=('eds',)
+
+    def schedule_prepare(self,delay=1500):
+        if getattr(self,'prepare_timer',None):
+            self.root.after_cancel(self.prepare_timer)
+        self.prepare_timer=self.root.after(delay,self.prepare_tools)
+
+    def prepare_tools(self):
+        self.prepare_timer=None
+        from . import warmup
+        if os.environ.get('ANALYSIS_PRELAUNCH','1')=='0' or not self.project or not warmup.finish():
+            return
+        for tool in self.tools:
+            key=(self.project.folder,tool.id)
+            if tool.id not in self.PREPARE_TOOLS or not tool.panel_entry or key in self.sessions or key in self.prepared:
+                continue
+            if tool.id=='eds':
+                try:
+                    if json.loads((user_dir()/'eds_view.json').read_text('utf-8')).get('browser'):
+                        continue  # this PC opens EDS in the browser: never pop one up unasked
+                except (OSError,ValueError):
+                    pass
+            try:
+                session=Session(self.deck,self.project,tool)
+            except Exception:
+                continue  # opening it by hand later will show the real error
+            session.hide()
+            if self.active is None:
+                self.overview.tkraise()
+            self.prepared[key]=session
+
+    def drop_prepared(self,keep_folder=None):
+        for key in [k for k in self.prepared if k[0]!=keep_folder]:
+            self.prepared.pop(key).close(remember=False)
 
     def _poll(self):
         for key, (child,context,title,name) in list(self.running.items()):

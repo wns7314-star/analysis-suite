@@ -1,6 +1,8 @@
 """User-facing flow added in 2026-12: progress overview, photo + value ledger,
 combined case report, OCR -> direct measurement hand-off and DIDOV verdicts."""
 from __future__ import annotations
+import os
+os.environ.setdefault('ANALYSIS_PRELAUNCH','0')  # hubs in checks start EDS only when a check asks for it
 
 import json
 import sys

@@ -94,8 +94,19 @@ def build(destination, embed):
                 target.parent.mkdir(parents=True, exist_ok=True)
                 shutil.copy2(ROOT / name, target)
         write_launcher(output, work)
+        # Ship compiled bytecode.  Without it Python compiles thousands of library files the
+        # first time each tool opens (seconds per tool, more with security scanning), and on
+        # every start when the install folder is read-only.  'unchecked-hash' keeps the
+        # .pyc valid after the folder is zipped and copied (timestamps change on the way).
+        compiled = subprocess.run(
+            [str(runtime / "python.exe"), "-m", "compileall", "-q", "-j", "0",
+             "--invalidation-mode", "unchecked-hash", str(packages), str(output / "suite"),
+             str(output / "modules"), str(output / "checks"), str(output / "start.py"), str(output / "run_module.py")],
+            cwd=output)
+        if compiled.returncode:
+            print("compileall: some files could not be compiled (they are compiled on first use instead)")
         files = {p.relative_to(output).as_posix(): digest(p)
-                 for p in sorted(output.rglob("*")) if p.is_file()}
+                 for p in sorted(output.rglob("*")) if p.is_file() and "__pycache__" not in p.parts}
         (output / "checks/release_files.json").write_text(
             json.dumps(files, ensure_ascii=False, indent=2), "utf-8")
         env = dict(os.environ, PYTHONUTF8="1")
