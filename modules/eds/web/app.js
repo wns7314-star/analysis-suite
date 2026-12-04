@@ -150,11 +150,12 @@ document.addEventListener('paste',safe(async ev=>{
  ev.preventDefault();const d=pasteDialogFor();if(!d)return;
  if(f)await d.capture(f);else d.putText(t);
 }));
+function dataURLBlob(url){const [head,data]=url.split(',');const bytes=atob(data),out=new Uint8Array(bytes.length);for(let i=0;i<bytes.length;i++)out[i]=bytes.charCodeAt(i);return new Blob([out],{type:head.slice(5).split(';')[0]||'image/png'})}
 /* Read this PC's clipboard through the local server: for PCs where the embedded view gets no
    usable paste (Ctrl+V not delivered, or the clipboard is handed only to approved programs). */
 async function pasteFromSystem(dialog,target){
  const d=await api('clipboard');
- if(d.kind==='image'){dialog=dialog||pasteDialogFor();if(dialog)await dialog.capture(await (await fetch(d.image)).blob());return true}
+ if(d.kind==='image'){dialog=dialog||pasteDialogFor();if(dialog)await dialog.capture(dataURLBlob(d.image));return true}
  if(d.kind==='text'){
   const table=/[\t\n]/.test(d.text.trim());
   if(target&&(target.matches?.('textarea')||(!table&&target.matches?.('input:not([type=file]):not([type=checkbox]):not([type=radio])')))){

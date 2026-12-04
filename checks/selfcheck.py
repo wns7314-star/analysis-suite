@@ -326,13 +326,18 @@ class Acceptance(unittest.TestCase):
                 wait_js(r"/Si\s+46\.74/.test($('#paste-text').value)",120)
                 js("$('#paste-dialog').close()")
                 # 3. The button that reads this PC's clipboard without Ctrl+V.
-                if os.name=='nt':
+                if os.name!='nt':  # no Windows clipboard here: the page gets what the local server would return
+                    import base64
+                    url='data:image/png;base64,'+base64.b64encode(capture.read_bytes()).decode()
+                    js("window.__clipData=[{kind:'image',image:'"+url+"'},{kind:'text',text:'Si\\t40\\r\\nO\\t60\\r\\n'}];"
+                       "const realApi=api;api=async(a,p)=>a==='clipboard'?window.__clipData.shift():realApi(a,p);true")
+                if True:
                     js("$('#paste-btn').click();$('#paste-text').value='';document.querySelector('#paste-dialog .capture-clip').click();true")
                     wait_js(r"/O\s+53\.26/.test($('#paste-text').value)",120)
                     js("$('#paste-dialog').close()")
                     set_clipboard('Si\t40\r\nO\t60\r\n',table)
                     js("$('#paste-btn').click();$('#paste-text').value='';document.querySelector('#paste-dialog .capture-clip').click();true")
-                    wait_js("$('#paste-text').value==='Si\t40\nO\t60'")
+                    wait_js("$('#paste-text').value==='Si\\t40\\nO\\t60'")
                     js("$('#paste-dialog').close()")
                 # 4. Ctrl+V on the input page itself opens the box with the table.
                 set_clipboard('Si\t41\r\nO\t59\r\n')
