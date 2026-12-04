@@ -141,7 +141,8 @@ def run(parent_id, context, serve):
     def test_command(data):
         """Checks only (EDS_VIEW_TEST=1): run page script, press keys as the user would, set the clipboard."""
         from PySide6.QtGui import QKeyEvent, QImage, QGuiApplication
-        out = Path(context['ready_file']).with_suffix('').with_suffix('.test.json')
+        # One answer file per command: a file being read by the check cannot be replaced on Windows.
+        out = Path(context['ready_file']).with_suffix('').with_suffix(f".test-{data.get('id', 'x')}.json")
         if 'test_js' in data:
             browser.page().runJavaScript(data['test_js'], 0,
                                          lambda value: write_json(out, {'id': data['id'], 'value': value}))

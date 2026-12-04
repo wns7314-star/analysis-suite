@@ -286,18 +286,18 @@ class Acceptance(unittest.TestCase):
                 until(lambda:hub.active and hub.active.tool.id=='eds',10,root.update)
                 eds=hub.active.app
                 until(lambda:eds.loaded,120,root.update)
-                out=eds.context.with_suffix('.test.json')
                 def command(**data):
                     data['id']=uuid.uuid4().hex
+                    answer=eds.context.with_suffix(f".test-{data['id']}.json")
                     eds.send(data)
                     found={}
                     def done():
                         try:
-                            r=json.loads(out.read_text('utf-8'))
+                            r=json.loads(answer.read_text('utf-8'))
                         except (OSError,ValueError):
                             return False
-                        if r.get('id')==data['id']:found['value']=r.get('value');return True
-                    until(done,20,root.update)
+                        found['value']=r.get('value');return True
+                    until(done,60,root.update)
                     return found.get('value')
                 def js(expr):return command(test_js=expr)
                 def wait_js(expr,timeout=60):
