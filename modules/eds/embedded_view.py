@@ -16,28 +16,29 @@ def log(message):
     sys.stderr.flush()
 
 
-def chromium_flags(safe):
-    """The EDS page is plain tables and buttons: draw it without the GPU.
+def chromium_flags():
+    """Chromium settings for the embedded EDS page.
 
-    Company PCs often have graphics drivers (or remote/virtual displays) that the
-    embedded Chromium cannot use, which can stop the page from showing at all.
-    Safe mode also turns off Chromium's process sandbox, which some security
-    programs break; external links then open in the system browser instead.
+    The standalone EDS program showed this page in Edge.  Inside the suite it is drawn
+    by the Chromium bundled with PySide6, whose sandboxed page process is blocked by
+    the security programs on company PCs (the page then never appears).  So:
+      - no Chromium sandbox: this view only ever shows the local EDS page served on
+        127.0.0.1 by this program; outside links always open in the system browser;
+      - no GPU: the page is plain tables and buttons, and some graphics drivers or
+        remote displays cannot be used by the bundled Chromium.
     """
     flags = os.environ.get('QTWEBENGINE_CHROMIUM_FLAGS', '').split()
-    for flag in ('--disable-gpu', '--disable-gpu-compositing', '--disable-gpu-rasterization'):
+    for flag in ('--no-sandbox', '--disable-gpu', '--disable-gpu-compositing', '--disable-gpu-rasterization',
+                 '--disable-features=RendererCodeIntegrity'):
         if flag not in flags:
             flags.append(flag)
-    if safe:
-        flags += ['--no-sandbox', '--disable-features=RendererCodeIntegrity']
-        os.environ['QTWEBENGINE_DISABLE_SANDBOX'] = '1'
+    os.environ['QTWEBENGINE_DISABLE_SANDBOX'] = '1'
     os.environ['QTWEBENGINE_CHROMIUM_FLAGS'] = ' '.join(dict.fromkeys(flags))
     return os.environ['QTWEBENGINE_CHROMIUM_FLAGS']
 
 
 def run(parent_id, context, serve):
-    safe = os.environ.get('EDS_VIEW_SAFE') == '1'
-    log(('안전 모드' if safe else '일반 모드') + ' · Chromium 옵션: ' + chromium_flags(safe))
+    log('Chromium 옵션: ' + chromium_flags())
     fail_file = Path(context['ready_file']).with_suffix('').with_suffix('.fail.json')
     if os.name == 'nt':
         import ctypes
@@ -83,10 +84,10 @@ def run(parent_id, context, serve):
         nonlocal reference
         if not request.isUserInitiated() or request.requestedUrl().scheme() not in ('https','http'):
             return
-        if safe:  # no sandbox: never show outside pages in this process
-            import webbrowser
-            webbrowser.open(request.requestedUrl().toString())
-            return
+        # Outside pages never open in this sandbox-free view: hand them to the system browser.
+        import webbrowser
+        webbrowser.open(request.requestedUrl().toString())
+        return
         close_reference()
         reference = QWidget(browser)
         layout = QVBoxLayout(reference)
@@ -185,7 +186,7 @@ def run(parent_id, context, serve):
 
     def fail(reason, detail):
         log(f'화면을 열지 못했습니다 · {reason} · {detail}')
-        write_json(fail_file, {'reason': reason, 'detail': detail, 'safe': safe})
+        write_json(fail_file, {'reason': reason, 'detail': detail})
         app.exit(3)
 
     def crashed(status, code):

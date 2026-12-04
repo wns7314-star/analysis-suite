@@ -481,7 +481,8 @@ class MeasurementPanel(unittest.TestCase):
         with tempfile.TemporaryDirectory() as d:
             path = Path(d)
             case = Project.create(path, "측정 검증")
-            case.add_inputs([SAMPLES / "paired.csv"])
+            original = SAMPLES / "paired.csv"
+            case.add_inputs([original])
             other = Project.create(path, "독립 분석")
             root = tk.Tk()
             hub = Hub(root, path)
@@ -507,8 +508,13 @@ class MeasurementPanel(unittest.TestCase):
                 wait(lambda: not app.busy)
                 self.assertIsNotNone(app.result, app.status.get())
                 self.assertEqual(app.result["effect"], -20)
-                self.assertEqual(len(app.tabs.tabs()), 7)
+                self.assertEqual([app.tabs.tab(t, "text") for t in app.tabs.tabs()],
+                                 ["설정", "결과", "세부 근거 (전문가용)"])
                 self.assertEqual(app.tabs.index("current"), 1)
+                self.assertEqual(len(app.stage_tabs.tabs()), 5)
+                define = app.frames[0][2].get("1.0", "end")
+                self.assertIn("원본 파일 · paired.csv", define)
+                self.assertNotIn("{", define)  # plain Korean, not the raw record
                 self.assertEqual(app.badge.cget("text"), "차이 있음")
                 self.assertIn("20 nm", app.headline.cget("text"))
                 self.assertEqual(app.question.get(), "자동 추천")
@@ -523,12 +529,19 @@ class MeasurementPanel(unittest.TestCase):
                 self.assertEqual(app.result["effect"], -20)
                 hub.help_button.invoke()
                 root.update()
-                self.assertIn("대응 비교", hub.guide.body.get("1.0", "end"))
+                self.assertIn("정상·불량 비교", hub.guide.body.get("1.0", "end"))
                 hub.guide.back.invoke()
                 hub.reload_projects(other.id)
                 root.update()
                 other_app = select("statistics_tool")
                 self.assertFalse(other_app.files)
+                other_app.try_example()  # '예제로 해보기': a bundled table, not registered in the case
+                wait(lambda: other_app.table is not None and not other_app.busy)
+                self.assertTrue(other_app.source.get().startswith("예제 · "))
+                self.assertEqual(other_app.simple_y.get(), "CD (nm)")
+                self.assertEqual(other.inputs(), [])
+                other_app.example = None
+                other_app.files = {}
                 self.assertEqual(other.results(), [])
                 hub.reload_projects(case.id)
                 root.update()
@@ -537,8 +550,10 @@ class MeasurementPanel(unittest.TestCase):
                     hub.reset_button.invoke()
                 fresh = select("statistics_tool")
                 self.assertIsNone(fresh.result)
-                self.assertEqual(len(case.results()), 6)
-                self.assertTrue(case.inputs()[0].exists())
+                self.assertEqual(case.results(), [])  # 작업 화면 초기화 starts the case over
+                self.assertEqual(case.inputs(), [])
+                self.assertTrue(original.exists())  # the original file itself is never touched
+                self.assertTrue(any((case.folder / "초기화 전 보관").rglob("분석보고서.html")))
             finally:
                 with patch("tkinter.messagebox.askyesno", return_value=True):
                     hub.request_close()

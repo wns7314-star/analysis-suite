@@ -209,9 +209,10 @@ class MetrologyWorkflow(unittest.TestCase):
                     self.assertEqual(app.draft.scale.x_nm,.5)
                     app.revert();self.assertFalse(app.draft.dirty)
                     with patch('tkinter.messagebox.askyesno',return_value=True):hub.reset_button.invoke()
-                    self.assertIsNone(hub.active);self.assertEqual(len(p.results()),3)
+                    self.assertIsNone(hub.active);self.assertEqual(p.results(),[])
+                    self.assertEqual(len([f for f in (p.folder/'초기화 전 보관').rglob('*') if f.is_file() and 'results' in f.parts]),3)
                     hub.tool_tree.selection_set('metrology');root.update()
-                    self.assertIsNone(hub.active.app.draft.scale);self.assertFalse(hub.active.app.draft.rows)
+                    self.assertIsNone(hub.active.app.draft)  # no original registered any more: nothing open
                     self.assertEqual(src.read_bytes(),original)
             finally:
                 with patch('tkinter.messagebox.askyesno',return_value=True):hub.request_close()

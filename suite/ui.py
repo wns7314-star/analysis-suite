@@ -2,6 +2,7 @@ from __future__ import annotations
 import json
 import os
 import sqlite3
+import time
 import tkinter as tk
 from datetime import datetime
 from pathlib import Path
@@ -72,7 +73,7 @@ class Hub:
         self.status=tk.StringVar(value='새 분석 건을 만들거나 기존 건을 선택하세요.')
         self.project_label=tk.StringVar()
         self.tool_info=tk.StringVar()
-        root.title('분석 결과 통합 시스템 · 1.8.0')
+        root.title('분석 결과 통합 시스템 · 1.9.0')
         width=min(1320,root.winfo_screenwidth()-24)
         height=min(850,root.winfo_screenheight()-80)
         root.geometry(f'{width}x{height}')
@@ -81,6 +82,7 @@ class Hub:
         self.reload_tools()
         self.reload_projects()
         self.poll_timer=root.after(1500,self._poll)
+        root.after(600,self.start_warmup)  # load the tools' libraries while the main screen is shown
         root.protocol("WM_DELETE_WINDOW",self.request_close)
         panels.NAVIGATOR=self.open_in_tool
         self.report_choice=['xlsx']
@@ -97,7 +99,7 @@ class Hub:
                  font=(theme.font_family(self.root),12,'bold')).pack(side='left',padx=4)
         self.home_button=ttk.Button(left,text='진행 현황 · 결과',command=self.show_overview)
         self.home_button.pack(fill='x',pady=(0,16))
-        tk.Label(left,text='작업 순서',bg=theme.RAIL,fg=theme.RAIL_MUTED).pack(anchor='w',padx=8,pady=(0,6))
+        tk.Label(left,text='분석 도구\n필요한 도구만 골라 쓰세요',bg=theme.RAIL,fg=theme.RAIL_MUTED,justify='left').pack(anchor='w',padx=8,pady=(0,6))
         self.tool_tree=ttk.Treeview(left,show='tree',style='Rail.Treeview',height=5,selectmode='browse')
         self.tool_tree.column('#0',width=176,minwidth=80)
         self.tool_tree.tag_configure('group',foreground=theme.RAIL_MUTED,font=(theme.font_family(self.root),9))
@@ -161,7 +163,7 @@ class Hub:
                           padx=12,pady=8,cursor='hand2')
             card.grid(row=i//3,column=i%3,sticky='nsew',padx=(0,6 if i%3<2 else 0),pady=(0,6))
             grid.columnconfigure(i%3,weight=1,uniform='step')
-            step=tk.Label(card,text=f'{i+1}. {group}',bg=theme.PAPER,fg=theme.MUTED,anchor='w')
+            step=tk.Label(card,text=group,bg=theme.PAPER,fg=theme.MUTED,anchor='w')
             step.pack(fill='x')
             title=tk.Label(card,text=tool_id,bg=theme.PAPER,fg=theme.INK,anchor='w',font=(family,11,'bold'))
             title.pack(fill='x')
@@ -228,10 +230,10 @@ class Hub:
         order={tool:i for i,(_,tool) in enumerate(case_results.STEPS)}
         groups=[]
         for tool in sorted(self.tools,key=lambda t:(order.get(t.id,99),t.order,t.title)):
-            group=steps.get(tool.id,case_results.EXTRA_GROUPS.get(tool.id,'기타'))
+            group=steps.get(tool.id,'기타')
             if group not in groups:
                 groups.append(group)
-                self.tool_tree.insert('','end',iid='group:'+group,text=f'{len(groups)}  {group}',open=True,tags=('group',))
+                self.tool_tree.insert('','end',iid='group:'+group,text=group,open=True,tags=('group',))
             self.tool_tree.insert('group:'+group,'end',iid=tool.id,text='   '+tool.title)
         if previous and self.tool_tree.exists(previous[0]):
             self.tool_tree.selection_set(previous[0])
@@ -399,8 +401,8 @@ class Hub:
         if selected:
             self.input_tree.selection_set([str(i) for i,p in enumerate(self.input_rows) if p in selected])
         for n,(p,tool,stamp) in enumerate(self.result_rows):
-            time=datetime.fromtimestamp(stamp).strftime('%Y-%m-%d %H:%M') if stamp else '경로 확인'
-            self.result_tree.insert('','end',iid=str(n),values=(p.name,labels.get(tool,tool),time))
+            when=datetime.fromtimestamp(stamp).strftime('%Y-%m-%d %H:%M') if stamp else '경로 확인'
+            self.result_tree.insert('','end',iid=str(n),values=(p.name,labels.get(tool,tool),when))
 
         self.metrics[0].set(str(len(self.input_rows)))
         self.metrics[1].set(str(len(self.result_rows)))
@@ -468,9 +470,12 @@ class Hub:
         if names:
             self.status.set('초기화 대기 · '+', '.join(names)+' 작업을 완료하거나 종료한 뒤 다시 누르세요.')
             return
-        prompt=(f'「{project.name}」의 모든 도구를 초기화할까요?\n\n'
-                '저장 전 입력·정렬·검토 결과를 비우고 작업 옵션을 기본값으로 되돌립니다.\n'
-                '등록한 원본, 저장한 결과, EDS 이력·자재 기준은 보관합니다. 다른 분석 건은 그대로입니다.')
+        prompt=(f'「{project.name}」의 작업을 처음 상태로 초기화할까요?\n\n'
+                '· 메인 화면의 원본 파일 목록, 분석 결과 이력, 미리보기를 비웁니다.\n'
+                '· 모든 도구의 입력·진행 내용과 EDS 분석·비교 이력을 비우고 옵션을 기본값으로 되돌립니다.\n\n'
+                '원본 파일 자체는 지우지 않습니다. 저장했던 결과 파일과 EDS 이력은 분석 건 폴더의\n'
+                '‘초기화 전 보관’에 옮겨 두므로 필요하면 다시 꺼낼 수 있습니다.\n'
+                'EDS 자재 기준과 다른 분석 건은 그대로입니다.')
         if not messagebox.askyesno('현재 분석 건 · 작업 화면 초기화',prompt,parent=self.root,default='no'):
             return
         if self.project is not project:
@@ -483,13 +488,22 @@ class Hub:
         if names:
             self.status.set('초기화 대기 · '+', '.join(names)+' 작업을 완료한 뒤 다시 누르세요.')
             return
-        # Commit case defaults before removing drafts, including the closed Excel panel.
-        write_json(project.folder/'.analysis'/'image_settings.json',{})
         self.show_overview()
         for session in sessions:
             session.close(remember=False)
             del self.sessions[(project.folder,session.tool.id)]
-        self.status.set(f'{project.name} · 도구 초기화 완료. 왼쪽에서 다시 사용할 도구를 선택하세요.')
+        for key in [k for k,(child,*_) in self.running.items() if k[0]==project.id and child.poll() is not None]:
+            del self.running[key]
+        try:
+            backup=project.reset_work()
+        except (OSError,sqlite3.Error) as exc:
+            messagebox.showerror('작업 화면 초기화',f'일부를 초기화하지 못했습니다. 결과 파일이 열려 있으면 닫고 다시 누르세요.\n\n{exc}',parent=self.root)
+            backup=None
+        self.last_view=None
+        self.refresh()
+        self.show_overview()
+        self.status.set(f'{project.name} · 작업 화면을 처음 상태로 초기화했습니다.'
+                        +(f' 이전 결과는 ‘{backup.parent.name}/{backup.name}’에 보관했습니다.' if backup else ''))
 
     def show_overview(self):
         self.hide_guide()
@@ -597,12 +611,26 @@ class Hub:
             self.root.after(150,self.finish_close)
             return
         self.root.after_cancel(self.poll_timer)
+        if getattr(self,'warmup_timer',None):
+            self.root.after_cancel(self.warmup_timer)
         for session in self.sessions.values():
             session.close()
         self.sessions.clear()
         if getattr(panels.NAVIGATOR,'__self__',None) is self:
             panels.NAVIGATOR=None
         self.root.destroy()
+
+    def start_warmup(self):
+        from . import warmup
+        warmup.start()
+        self.warmup_deadline=time.monotonic()+120
+        self.finish_warmup()
+
+    def finish_warmup(self):
+        from . import warmup
+        self.warmup_timer=None
+        if not warmup.finish(force=time.monotonic()>self.warmup_deadline):
+            self.warmup_timer=self.root.after(200,self.finish_warmup)
 
     def _poll(self):
         for key, (child,context,title,name) in list(self.running.items()):
@@ -617,7 +645,9 @@ class Hub:
                 else:
                     self.status.set(f'{name} · {title} 종료')
         try:
-            if self.project and self.root.focus_displayof() is not None:
+            # Only the main screen shows the case lists; while a tool is open, do no file checks.
+            if self.project and self.active is None and self.overview.winfo_ismapped() \
+                    and self.root.focus_displayof() is not None:
                 self.refresh()
         except (OSError,sqlite3.Error) as exc:
             self.status.set(str(exc))

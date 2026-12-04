@@ -133,7 +133,10 @@ class Acceptance(unittest.TestCase):
             self.assertFalse(image.root.winfo_ismapped())
             ocr=select('ocr')
             self.assertEqual(len(ocr.paths),1)
-            eds=select('eds')
+            prefs=self.root/'view-prefs'
+            prefs.mkdir(exist_ok=True)
+            with patch('suite.core.user_dir',return_value=prefs):  # never the PC's own '바로 브라우저로 열기' choice
+                eds=select('eds')
             def ready():
                 if eds.process is None and eds.retry.winfo_ismapped():
                     self.fail(eds.message.cget('text'))
@@ -159,7 +162,7 @@ class Acceptance(unittest.TestCase):
                 hub.request_close()
 
     def test_eds_falls_back_to_the_default_browser(self):
-        """A PC whose embedded Chromium cannot open the page: normal → safe mode → default browser."""
+        """A PC whose embedded Chromium cannot open the page: one more try → default browser."""
         import tkinter as tk
         from suite.ui import Hub
         prefs=self.root/'prefs'
@@ -173,7 +176,7 @@ class Acceptance(unittest.TestCase):
                 hub.tool_tree.selection_set('eds')
                 until(lambda:hub.active and hub.active.tool.id=='eds',10,root.update)
                 eds=hub.active.app
-                until(lambda:eds.safe and eds.browser_button.winfo_ismapped(),120,root.update)
+                until(lambda:eds.attempt==1 and eds.browser_button.winfo_ismapped(),120,root.update)
                 self.assertIn('열지 못함',eds.detail.cget('text'))
                 log=next(eds.project.folder.glob('.analysis/sessions/*.log'))
                 self.assertTrue(any('[EDS 화면' in f.read_text('utf-8','replace')
@@ -233,9 +236,18 @@ class Acceptance(unittest.TestCase):
                 hub.request_close()
 
     def test_reset_current_case_only_and_restore_defaults(self):
+        """작업 화면 초기화: originals, results, previews and every tool's history start over (kept in a backup)."""
         import tkinter as tk
         from suite.ui import Hub
         original=self.sample()
+        eds_db=self.project.folder/'.analysis'/'eds'/'eds.sqlite3'
+        eds_db.parent.mkdir(parents=True)
+        db=sqlite3.connect(eds_db)
+        db.executescript("CREATE TABLE history(id TEXT PRIMARY KEY,payload TEXT);CREATE TABLE refs(id TEXT PRIMARY KEY,payload TEXT);"
+                         "CREATE TABLE comparisons(id TEXT PRIMARY KEY,payload TEXT);"
+                         "INSERT INTO history VALUES('h','{}');INSERT INTO comparisons VALUES('c','{}');INSERT INTO refs VALUES('r','{}');")
+        db.commit()
+        db.close()
         other=Project.create(self.root,'B 다른 시료')
         external=self.root/'별도 결과.xlsx'
         external.write_bytes(b'other result')
@@ -275,25 +287,40 @@ class Acceptance(unittest.TestCase):
                 hub.reset_button.invoke()
                 self.assertIn('초기화 대기',hub.status.get())
                 ocr.cancel_button.configure(state='disabled')
-                with patch('suite.ui.write_json',side_effect=OSError('쓰기 실패')),patch('tkinter.messagebox.showerror'):
-                    hub.reset_button.invoke()
                 self.assertEqual(len(hub.sessions),3)
                 self.assertEqual(image.output_name.get(),'작업 중.xlsx')
                 hub.reset_button.invoke()
             self.assertEqual(len(hub.sessions),1)
             self.assertIsNone(hub.active)
+            # The main screen is empty again: no originals, no results, no preview.
+            root.update()
+            self.assertEqual(self.project.inputs(),[])
+            self.assertEqual(self.project.results(),[])
+            self.assertEqual(hub.input_tree.get_children(),())
+            self.assertEqual(hub.result_tree.get_children(),())
+            self.assertIn('원본 파일 (0)',hub.tabs.tab(0,'text'))
+            # Nothing is destroyed: originals stay, results and the EDS history go to the backup.
+            self.assertTrue(original.is_file())
+            self.assertEqual(external.read_bytes(),b'other result')
+            backup=next((self.project.folder/'초기화 전 보관').iterdir())
+            self.assertEqual((backup/'results'/'image'/'사진.xlsx').read_bytes(),b'saved')
+            self.assertIn(original.name,(backup/'등록 원본 목록.json').read_text('utf-8'))
+            db=sqlite3.connect(eds_db)
+            counts=[db.execute(f'SELECT COUNT(*) FROM {t}').fetchone()[0] for t in ('history','comparisons','refs')]
+            db.close()
+            self.assertEqual(counts,[0,0,1])  # EDS history cleared, custom references kept
+            self.assertIn('초기화 전 보관',hub.status.get())
             fresh=select(self.project,'image')
             from excel_image_organizer_final_ux import IMAGE_COLUMN_WIDTH
             self.assertEqual(float(fresh.image_column_width.get()),IMAGE_COLUMN_WIDTH)
             self.assertFalse(fresh.check_missing.get())
             self.assertNotEqual(fresh.output_name.get(),'작업 중.xlsx')
-            self.assertEqual(fresh.selected_paths,[original])
+            self.assertEqual(fresh.selected_paths,[])
             fresh_ocr=select(self.project,'ocr')
             self.assertFalse(fresh_ocr.deep_var.get())
             self.assertEqual(fresh_ocr.results,[])
-            self.assertEqual(self.project.results(),before)
-            self.assertEqual(external.read_bytes(),b'other result')
-            self.assertEqual(result.read_bytes(),b'saved')
+            self.assertTrue(before)
+            self.assertFalse(result.exists())
             self.assertIs(select(other,'image'),second)
             self.assertEqual(second.output_name.get(),'다른 시료 작업.xlsx')
         finally:
@@ -583,8 +610,7 @@ class Acceptance(unittest.TestCase):
 from test_data_analysis import MeasurementAnalysis, MeasurementPanel
 from test_comparison import ComparisonMath, ComparisonWorkflow
 from test_metrology import MetrologyGeometry, MetrologyWorkflow, GreenMarkerCalibration
-from test_user_flow import Verdicts, CaseResults, HubFlow, NoReferenceCycles
-from test_excel_insight import StructureReading, Findings, Reports, Screen as InsightScreen, UserConditions
+from test_user_flow import Verdicts, CaseResults, HubFlow, NoReferenceCycles, Warmup
 
 if __name__=='__main__':
     unittest.main(verbosity=2)

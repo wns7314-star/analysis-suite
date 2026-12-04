@@ -209,7 +209,8 @@ class ComparisonWorkflow(unittest.TestCase):
                 self.assertEqual((data['normal']['frame'],data['defect']['frame']),(1,2))
                 self.assertEqual(data['normal']['sha256'],data['defect']['sha256'])
                 with patch('tkinter.messagebox.askyesno',return_value=True):hub.reset_button.invoke()
-                self.assertTrue(report.is_file())
+                self.assertFalse(report.is_file())  # 작업 화면 초기화 starts over; the record is kept in the backup
+                self.assertTrue(any((project.folder/'초기화 전 보관').rglob('비교기록.json')))
                 hub.tool_tree.selection_set('comparison');root.update()
                 self.assertEqual(hub.active.app.obs.get(),'')
                 self.assertEqual(hub.active.app.sides[1].page,1)

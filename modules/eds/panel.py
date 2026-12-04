@@ -2,8 +2,9 @@
 
 The EDS page is drawn by an embedded Chromium (QtWebEngine).  Some company PCs
 cannot run it (graphics drivers, remote displays, security programs), so:
-  1. normal mode (GPU off) → 2. safe mode (sandbox off) → 3. the same page in the
-  PC's default browser (Edge/Chrome).  The browser choice can be remembered.
+  the embedded view starts with the settings that work on company PCs (see
+  embedded_view.chromium_flags); if it still cannot open it is tried once more and then
+  the same page is offered in the PC's default browser (Edge/Chrome), which can be remembered.
 Everything stays on 127.0.0.1; nothing is sent outside the PC.
 """
 import json
@@ -14,21 +15,22 @@ import uuid
 import webbrowser
 from tkinter import ttk
 
-from suite.core import start_tool, user_dir, write_json
+from suite import core
+from suite.core import start_tool, write_json
 
 PREFERENCE = 'eds_view.json'
 
 
 def load_preference():
     try:
-        return json.loads((user_dir() / PREFERENCE).read_text('utf-8'))
+        return json.loads((core.user_dir() / PREFERENCE).read_text('utf-8'))
     except (OSError, ValueError):
         return {}
 
 
 def save_preference(value):
     try:
-        write_json(user_dir() / PREFERENCE, value)
+        write_json(core.user_dir() / PREFERENCE, value)
     except OSError:
         pass
 
@@ -42,7 +44,7 @@ class EDSPanel:
         self.process = None
         self.context = None
         self.mode = None            # 'embedded' | 'browser'
-        self.safe = False
+        self.attempt = 0
         self.loaded = False
         self.surface = tk.Frame(parent, width=400, height=300, background='#f0f5f8')
         self.surface.pack(fill='both', expand=True)
@@ -51,7 +53,7 @@ class EDSPanel:
         self.message = ttk.Label(self.notice, text='EDS 입력 화면을 여는 중입니다.', wraplength=620, justify='center')
         self.message.pack()
         self.buttons = ttk.Frame(self.notice)
-        self.retry = ttk.Button(self.buttons, text='이 화면 안에서 다시 열기', command=lambda: self.start_embedded(False))
+        self.retry = ttk.Button(self.buttons, text='이 화면 안에서 다시 열기', command=lambda: self.start_embedded(0))
         self.browser_button = ttk.Button(self.buttons, text='기본 브라우저로 열기', style='Primary.TButton',
                                          command=self.start_browser)
         self.reopen = ttk.Button(self.buttons, text='브라우저 창 다시 띄우기', command=self.show_browser)
@@ -69,7 +71,7 @@ class EDSPanel:
         if load_preference().get('browser'):
             self.start_browser()
         else:
-            self.start_embedded(False)
+            self.start_embedded(0)
 
     def show_notice(self, text, buttons=(), detail='', remember=False):
         self.notice.place(relx=.5, rely=.5, anchor='center')
@@ -89,15 +91,13 @@ class EDSPanel:
             self.detail.configure(text=detail)
             self.detail.pack(pady=(10, 0))
 
-    def start_embedded(self, safe):
+    def start_embedded(self, attempt):
         self.stop()
-        self.mode, self.safe, self.loaded = 'embedded', safe, False
-        self.show_notice('EDS 입력 화면을 여는 중입니다.' if not safe else
-                         '일반 모드로 열리지 않아 안전 모드로 다시 여는 중입니다.')
+        self.mode, self.attempt, self.loaded = 'embedded', attempt, False
+        self.show_notice('EDS 입력 화면을 여는 중입니다.' if not attempt else 'EDS 입력 화면을 한 번 더 여는 중입니다.')
         try:
             self.process, self.context = start_tool(
-                self.tool, self.project, args=['--panel', str(self.surface.winfo_id())], pipe_input=True,
-                extra_env={'EDS_VIEW_SAFE': '1' if safe else '0'})
+                self.tool, self.project, args=['--panel', str(self.surface.winfo_id())], pipe_input=True)
         except OSError as exc:
             self.offer_browser(str(exc))
             return
@@ -160,8 +160,8 @@ class EDSPanel:
             if self.mode == 'browser':
                 self.show_notice('브라우저용 EDS가 닫혔습니다. 다시 열려면 아래 버튼을 누르세요.',
                                  (self.browser_button, self.retry), remember=True)
-            elif not self.safe:
-                self.start_embedded(True)  # second chance: safe mode
+            elif self.attempt == 0:
+                self.start_embedded(1)  # one more try before offering the browser
             else:
                 self.offer_browser(why)
             return
