@@ -18,6 +18,8 @@ checks/test_data_analysis.py
 checks/test_metrology.py
 checks/test_user_flow.py
 modules/comparison/comparison_data.py
+modules/comparison/group_compare.py
+modules/comparison/group_panel.py
 modules/comparison/guide.json
 modules/comparison/module.json
 modules/comparison/panel.py
@@ -26,6 +28,7 @@ modules/eds/FONT_LICENSE.txt
 modules/eds/SCIENCE_AND_VALIDATION.md
 modules/eds/adapter.py
 modules/eds/app_server.py
+modules/eds/clipboard_read.py
 modules/eds/comparison.py
 modules/eds/eds_engine.py
 modules/eds/eds_ocr.py

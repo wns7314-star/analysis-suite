@@ -2,9 +2,9 @@
   "schema": 1,
   "id": "comparison",
   "title": "정상·불량 이미지 비교",
-  "version": "1.0.0",
+  "version": "2.0.0",
   "order": 50,
-  "description": "정상부와 불량부 사진을 같은 실제 크기로 나란히 보고 측정값 차이를 저장합니다.",
+  "description": "측정값이 표시된 정상부·불량부 사진을 여러 장씩 넣으면 같은 위치의 값끼리 순번을 매겨 비교하고 결론을 냅니다. 한 쌍을 같은 실제 크기로 나란히 볼 수도 있습니다.",
   "entry": "panel.py",
   "panel_entry": "panel.py",
   "runtime": "python"
