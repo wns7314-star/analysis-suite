@@ -263,8 +263,8 @@ def conclude(results, notes=()):
             lines.append(f"{r['order']}. {r['name']}: 비교 불가 · {r['basis']}")
             continue
         pct = f" ({r['percent']:+.1f}%)" if r['percent'] is not None else ''
-        lines.append(f"{r['order']}. {r['name']}: 정상 {num(a['mean'])} → 불량 {num(b['mean'])} {r['unit']}, "
-                     f"차이 {r['difference']:+.4g} {r['unit']}{pct} · {LEVEL_LABEL[r['level']]} · {r['basis']}")
+        lines.append(f"{r['order']}. {r['name']}: 정상 {num(a['mean'], 2)} → 불량 {num(b['mean'], 2)} {r['unit']}, "
+                     f"차이 {r['difference']:+.2f} {r['unit']}{pct} · {LEVEL_LABEL[r['level']]} · {r['basis']}")
     caveats = list(notes)
     few = [r['name'] for r in results if r['level'] != 'na' and min(r['normal']['n'], r['defect']['n']) < 3]
     if few:

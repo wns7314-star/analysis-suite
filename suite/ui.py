@@ -83,7 +83,7 @@ class Hub:
         self.reload_tools()
         self.reload_projects()
         self.poll_timer=root.after(1500,self._poll)
-        root.after(600,self.start_warmup)  # load the tools' libraries while the main screen is shown
+        self.warmup_timer=root.after(600,self.start_warmup)  # load the tools' libraries while the main screen is shown
         root.protocol("WM_DELETE_WINDOW",self.request_close)
         panels.NAVIGATOR=self.open_in_tool
         self.report_choice=['xlsx']

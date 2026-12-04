@@ -199,7 +199,7 @@ def group_rows(record):
         pct = r.get("percent")
         p = r.get("p")
         rows.append([str(r.get("order", "")), r.get("name", ""), r.get("unit", ""), stat("normal"), stat("defect"),
-                     f"{r['difference']:+.4g}" if isinstance(r.get("difference"), (int, float)) else "-",
+                     f"{r['difference']:+.2f}" if isinstance(r.get("difference"), (int, float)) else "-",
                      f"{pct:+.1f}%" if isinstance(pct, (int, float)) else "-",
                      ("<0.001" if p < 0.001 else _fmt(p, 3)) if isinstance(p, (int, float)) else "-",
                      LEVEL_LABEL.get(r.get("level"), "")])

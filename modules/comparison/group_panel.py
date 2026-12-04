@@ -53,8 +53,8 @@ class GroupPanel:
         panes.pack(fill='both', expand=True, pady=(4, 0))
         left = ttk.Frame(panes)
         right = ttk.Frame(panes)
-        panes.add(left, weight=2)
-        panes.add(right, weight=5)
+        panes.add(left, weight=1)
+        panes.add(right, weight=4)
 
         # images of each side and a preview with the order numbers
         self.lists = {}
@@ -64,8 +64,8 @@ class GroupPanel:
             tree = ttk.Treeview(box, columns=('state',), height=4, selectmode='extended')
             tree.heading('#0', text='파일')
             tree.heading('state', text='읽은 값')
-            tree.column('#0', width=170)
-            tree.column('state', width=80, anchor='center')
+            tree.column('#0', width=150)
+            tree.column('state', width=72, anchor='center')
             tree.pack(fill='both', expand=True)
             tree.bind('<<TreeviewSelect>>', lambda _e, s=side: self.selected(s))
             tree.tag_configure('failed', foreground='#b3452a')
@@ -73,7 +73,7 @@ class GroupPanel:
         ref = ttk.Frame(left)
         ref.pack(fill='x')
         ttk.Label(ref, text='순서 기준 이미지').pack(side='left')
-        self.reference_box = ttk.Combobox(ref, textvariable=self.reference_choice, state='readonly', width=22)
+        self.reference_box = ttk.Combobox(ref, textvariable=self.reference_choice, state='readonly', width=16)
         self.reference_box.pack(side='left', fill='x', expand=True, padx=4)
         self.reference_box.bind('<<ComboboxSelected>>', lambda _e: self.choose_reference())
         self.preview = tk.Canvas(left, background='#1f2a2e', highlightthickness=0, height=220)
@@ -97,9 +97,9 @@ class GroupPanel:
         items.pack(fill='both', expand=True, pady=4)
         cols = ('name', 'unit', 'normal', 'defect', 'diff', 'pct', 'p', 'verdict')
         self.item_tree = ttk.Treeview(items, columns=cols, height=5, selectmode='browse')
-        for c, text, w in (('#0', '순번', 40), ('name', '항목', 80), ('unit', '단위', 38), ('normal', '정상 평균±편차 (n)', 132),
-                           ('defect', '불량 평균±편차 (n)', 132), ('diff', '차이', 66), ('pct', '변화율', 58),
-                           ('p', 'p값', 52), ('verdict', '판정', 96)):
+        for c, text, w in (('#0', '순번', 40), ('name', '항목', 80), ('unit', '단위', 38), ('normal', '정상 평균±편차 (n)', 124),
+                           ('defect', '불량 평균±편차 (n)', 124), ('diff', '차이', 62), ('pct', '변화율', 58),
+                           ('p', 'p값', 52), ('verdict', '판정', 92)):
             self.item_tree.heading(c, text=text)
             self.item_tree.column(c, width=w, anchor='w' if c in ('name', 'verdict') else 'center', stretch=c == 'name')
         self.item_tree.pack(fill='both', expand=True)
@@ -317,12 +317,12 @@ class GroupPanel:
         def stat(s):
             if not s['n']:
                 return '-'
-            sd = f" ± {gc.num(s['sd'])}" if s['sd'] is not None else ''
-            return f"{gc.num(s['mean'])}{sd} ({s['n']})"
+            sd = f" ± {gc.num(s['sd'], 2)}" if s['sd'] is not None else ''
+            return f"{gc.num(s['mean'], 2)}{sd} ({s['n']})"
         for r in self.results:
             tree.insert('', 'end', iid=r['key'], text=str(r['order']),
                         values=(r['name'], r['unit'], stat(r['normal']), stat(r['defect']),
-                                '-' if r['difference'] is None else f"{r['difference']:+.4g}",
+                                '-' if r['difference'] is None else f"{r['difference']:+.2f}",
                                 '-' if r['percent'] is None else f"{r['percent']:+.1f}%",
                                 '-' if r['p'] is None else ('<0.001' if r['p'] < 0.001 else gc.num(r['p'], 3)),
                                 gc.LEVEL_LABEL[r['level']]),
