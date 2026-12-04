@@ -301,8 +301,16 @@ class Acceptance(unittest.TestCase):
                     return found.get('value')
                 def js(expr):return command(test_js=expr)
                 def wait_js(expr,timeout=60):
-                    until(lambda:js(expr),timeout,root.update)
-                js("go('input')")
+                    try:
+                        until(lambda:js(expr),timeout,root.update)
+                    except AssertionError:
+                        js("api('clipboard').then(d=>window.__clip=d.kind+' '+(d.formats||[]).join(',')+' '+(d.message||'')).catch(e=>window.__clip='error '+e.message);true")
+                        time.sleep(3)
+                        self.fail(js("JSON.stringify({paste:window.__pasteLog,info:document.querySelector('dialog[open] .capture-info')?.textContent,"
+                                     "text:document.querySelector('dialog[open] textarea')?.value,clip:window.__clip,err:$('#error')?.textContent})"))
+                js("go('input');window.__pasteLog=[];document.addEventListener('paste',e=>window.__pasteLog.push({types:[...(e.clipboardData?.types||[])],"
+                   "items:[...(e.clipboardData?.items||[])].map(i=>i.kind+':'+i.type),target:e.target?.tagName}),true);"
+                   "document.addEventListener('keydown',e=>window.__pasteLog.push({key:e.key,code:e.code,ctrl:e.ctrlKey}),true);true")
                 # 1. Excel: the cells come as text and as a picture; the text goes into the box as typed.
                 set_clipboard('Element\tWt%\r\nSi\t46.74\r\nO\t53.26\r\n',table if os.name=='nt' else None)
                 js("$('#paste-btn').click();$('#paste-text').value='';$('#paste-text').focus();true")
@@ -751,7 +759,7 @@ class Acceptance(unittest.TestCase):
 
 
 from test_data_analysis import MeasurementAnalysis, MeasurementPanel
-from test_comparison import ComparisonMath, ComparisonWorkflow
+from test_comparison import ComparisonMath, ComparisonWorkflow, GroupComparison, GroupComparisonScreen
 from test_metrology import MetrologyGeometry, MetrologyWorkflow, GreenMarkerCalibration
 from test_user_flow import Verdicts, CaseResults, HubFlow, NoReferenceCycles, Warmup
 

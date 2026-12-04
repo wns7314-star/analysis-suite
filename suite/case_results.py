@@ -171,6 +171,41 @@ def comparison_records(project):
     return out
 
 
+def group_comparison_records(project):
+    """Many-image normal vs defect comparisons (그룹비교기록.json), oldest first."""
+    out = []
+    for path in _files(project, "comparison", "*/그룹비교기록.json"):
+        data = _json(path)
+        if isinstance(data, dict) and data.get("kind") == "group" and isinstance(data.get("conclusion"), dict):
+            data["_folder"] = path.parent
+            out.append(data)
+    return out
+
+
+LEVEL_LABEL = {"diff": "차이 있음", "minor": "유의하나 변화 작음", "trend": "차이 경향", "same": "차이 없음",
+               "na": "비교 불가"}
+
+
+def group_rows(record):
+    """Table rows of one group comparison: order, item, unit, normal, defect, difference, change, p, verdict."""
+    rows = []
+    for r in sorted(record.get("results") or [], key=lambda r: r.get("order", 0)):
+        def stat(side):
+            s = r.get(side) or {}
+            if not s.get("n"):
+                return "-"
+            sd = f" ± {_fmt(s['sd'])}" if isinstance(s.get("sd"), (int, float)) else ""
+            return f"{_fmt(s.get('mean'))}{sd} (n={s['n']})"
+        pct = r.get("percent")
+        p = r.get("p")
+        rows.append([str(r.get("order", "")), r.get("name", ""), r.get("unit", ""), stat("normal"), stat("defect"),
+                     f"{r['difference']:+.4g}" if isinstance(r.get("difference"), (int, float)) else "-",
+                     f"{pct:+.1f}%" if isinstance(pct, (int, float)) else "-",
+                     ("<0.001" if p < 0.001 else _fmt(p, 3)) if isinstance(p, (int, float)) else "-",
+                     LEVEL_LABEL.get(r.get("level"), "")])
+    return rows
+
+
 # -------------------------------------------------------------------------- EDS
 def eds_records(project):
     out = []
@@ -263,15 +298,18 @@ def case_status(project):
     eds_any = len(_files(project, "eds", "*.*"))
     put("eds", eds_any, eds_summary(eds[-1]) if eds else f"보고서 {eds_any}개")
     cmp_records = comparison_records(project)
+    groups = group_comparison_records(project)
     summary = ""
-    if cmp_records:
+    if groups and (not cmp_records or groups[-1]["_folder"].stat().st_mtime >= cmp_records[-1]["_folder"].stat().st_mtime):
+        summary = groups[-1]["conclusion"].get("headline", "")
+    elif cmp_records:
         c = cmp_records[-1].get("comparison") or {}
         if c:
             summary = (f"{c.get('mode', '')} {_fmt(c.get('normal'))} → {_fmt(c.get('defect'))} {c.get('unit', '')}"
                        + (f" ({_fmt(c.get('percent'), 1)}%)" if c.get("percent") is not None else ""))
         else:
             summary = "영상 관찰 기록"
-    put("comparison", len(cmp_records), summary)
+    put("comparison", len(cmp_records) + len(groups), summary)
     didov = didov_records(project)
     if didov:
         try:
@@ -439,6 +477,7 @@ def build_report(project, titles=None, purpose=None):
     ocr_path, ocr_headers, ocr_rows = latest_ocr(project)
     met = metrology_records(project)
     cmp_records = comparison_records(project)
+    groups = group_comparison_records(project)
     eds = eds_records(project)
     didov = didov_records(project)
     try:
@@ -572,6 +611,37 @@ def build_report(project, titles=None, purpose=None):
                 if picture.is_file():
                     c.write(r_i + 1, 0, "최근 비교 이미지", h2)
                     c.insert_image(r_i + 2, 0, str(picture), {"x_scale": 0.55, "y_scale": 0.55})
+
+            # 5b. normal vs defect over many images
+            if groups:
+                g = book.add_worksheet("정상·불량 여러장 비교")
+                rec = groups[-1]
+                g.set_column(0, 0, 6)
+                g.set_column(1, 1, 16)
+                g.set_column(2, 2, 6)
+                g.set_column(3, 4, 22)
+                g.set_column(5, 7, 10)
+                g.set_column(8, 8, 14)
+                g.write(0, 0, "정상부 vs 불량부 측정값 비교 (여러 장, 차이 = 불량 − 정상)", h2)
+                g.write(1, 0, "결론 · " + rec["conclusion"].get("headline", ""),
+                        book.add_format({"bold": True, "font_color": "#A50034"}))
+                n = {side: sum(1 for i in rec.get("images") or [] if i.get("side") == side) for side in ("normal", "defect")}
+                g.write(2, 0, f"정상부 {n['normal']}장 · 불량부 {n['defect']}장 · {rec.get('test', '')}", note)
+                for col, name in enumerate(["순번", "항목", "단위", "정상 평균 ± 표준편차", "불량 평균 ± 표준편차",
+                                            "차이", "변화율", "p값", "판정"]):
+                    g.write(4, col, name, head)
+                rows = group_rows(rec)
+                for r_i, values in enumerate(rows, 5):
+                    for col, v in enumerate(values):
+                        g.write(r_i, col, v, cell)
+                r_i = 6 + len(rows)
+                for line in rec["conclusion"].get("notes") or []:
+                    g.write(r_i, 0, line, note)
+                    r_i += 1
+                chart = rec["_folder"] / "항목별_비교.png"
+                if chart.is_file():
+                    g.insert_image(r_i + 1, 0, str(chart), {"x_scale": 0.7, "y_scale": 0.7})
+                _print_setup(g, 4)
 
             # 6. EDS
             if eds:

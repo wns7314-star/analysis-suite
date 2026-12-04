@@ -322,6 +322,24 @@ def build_pptx(project, titles=None, purpose=None):
         if rec.get("observation"):
             _text(s, MARGIN, BODY_TOP - Inches(0.05), BODY_W, Inches(0.3), "관찰 · " + rec["observation"], size=10, color=MUTED)
 
+    # 5b. normal vs defect over many images
+    groups = cr.group_comparison_records(project)
+    if groups:
+        rec = groups[-1]
+        rows = cr.group_rows(rec)
+        n = {side: sum(1 for i in rec.get("images") or [] if i.get("side") == side) for side in ("normal", "defect")}
+        for page, chunk in _chunks(rows, 6):
+            s = deck.slide("정상부·불량부 측정값 비교",
+                           f"측정값이 표시된 이미지 정상부 {n['normal']}장 · 불량부 {n['defect']}장을 순번(측정 위치)별로 비교",
+                           rec["conclusion"].get("headline", ""))
+            table_h = Inches(0.34) * (len(chunk) + 1)
+            chart = rec["_folder"] / "항목별_비교.png"
+            if page == 0 and chart.is_file():
+                _picture(s, str(chart), MARGIN, BODY_TOP, int(BODY_W), int(BODY_H - table_h - Inches(0.25)))
+            _table(s, MARGIN, SLIDE_H - Inches(0.45) - table_h, BODY_W,
+                   ["순번", "항목", "단위", "정상 평균±편차", "불량 평균±편차", "차이", "변화율", "p값", "판정"], chunk,
+                   widths=[0.6, 1.5, 0.6, 2.2, 2.2, 1.0, 0.9, 0.8, 1.4], size=10)
+
     # 6. EDS
     eds = cr.eds_records(project)
     if eds:
