@@ -15,6 +15,7 @@ import zipfile
 from contextlib import contextmanager
 from pathlib import Path
 from unittest.mock import patch
+os.environ.setdefault('ANALYSIS_PRELAUNCH','0')  # hubs in checks start EDS only when a check asks for it
 
 BASE=Path(__file__).resolve().parents[1]
 # The packaged runtime is CPython's embeddable build. Its python312._pth disables the
@@ -133,7 +134,10 @@ class Acceptance(unittest.TestCase):
             self.assertFalse(image.root.winfo_ismapped())
             ocr=select('ocr')
             self.assertEqual(len(ocr.paths),1)
-            eds=select('eds')
+            prefs=self.root/'view-prefs'
+            prefs.mkdir(exist_ok=True)
+            with patch('suite.core.user_dir',return_value=prefs):  # never the PC's own '바로 브라우저로 열기' choice
+                eds=select('eds')
             def ready():
                 if eds.process is None and eds.retry.winfo_ismapped():
                     self.fail(eds.message.cget('text'))
@@ -157,6 +161,192 @@ class Acceptance(unittest.TestCase):
         finally:
             with patch('tkinter.messagebox.askyesno',return_value=True):
                 hub.request_close()
+
+    def test_eds_is_prepared_in_the_background(self):
+        """EDS starts hidden once the PC is idle, so opening it shows a ready screen at once."""
+        import tkinter as tk
+        from suite.ui import Hub
+        prefs=self.root/'prepare-prefs'
+        prefs.mkdir()
+        other=Project.create(self.root,'다른 분석 건')
+        root=tk.Tk()
+        with patch.dict(os.environ,{'ANALYSIS_PRELAUNCH':'1'}),patch('suite.core.user_dir',return_value=prefs), \
+                patch('suite.ui.user_dir',return_value=prefs):
+            hub=Hub(root,self.root)
+            try:
+                hub.reload_projects(self.project.id)
+                key=(self.project.folder,'eds')
+                until(lambda:key in hub.prepared and hub.prepared[key].app.loaded,120,root.update)
+                self.assertEqual(hub.sessions,{})          # not an open tool until the user opens it
+                self.assertIsNone(hub.active)
+                self.assertTrue(hub.overview.winfo_ismapped())
+                prepared=hub.prepared[key].app
+                hub.tool_tree.selection_set('eds')
+                until(lambda:hub.active and hub.active.tool.id=='eds',10,root.update)
+                self.assertIs(hub.active.app,prepared)     # the ready screen, no new start
+                self.assertTrue(prepared.loaded)
+                self.assertEqual(list(hub.sessions),[key])
+                hub.show_overview()
+                hub.select_project(next(i for i,p in enumerate(hub.projects) if p.id==other.id))
+                until(lambda:(other.folder,'eds') in hub.prepared,120,root.update)
+                hub.select_project(next(i for i,p in enumerate(hub.projects) if p.id==self.project.id))
+                self.assertNotIn((other.folder,'eds'),hub.prepared)  # only the current case is kept ready
+                # On a PC that opens EDS in the browser, nothing is started unasked.
+                (prefs/'eds_view.json').write_text('{"browser": true}','utf-8')
+                hub.select_project(next(i for i,p in enumerate(hub.projects) if p.id==other.id))
+                hub.prepare_tools()
+                self.assertNotIn((other.folder,'eds'),hub.prepared)
+            finally:
+                with patch('tkinter.messagebox.askyesno',return_value=True):
+                    hub.request_close()
+
+    def test_eds_falls_back_to_the_default_browser(self):
+        """A PC whose embedded Chromium cannot open the page: one more try → default browser."""
+        import tkinter as tk
+        from suite.ui import Hub
+        prefs=self.root/'prefs'
+        prefs.mkdir()
+        root=tk.Tk()
+        with patch.dict(os.environ,{'EDS_VIEW_FAIL_TEST':'1'}), patch('suite.core.user_dir',return_value=prefs), \
+                patch('webbrowser.open') as opened:
+            hub=Hub(root,self.root)
+            try:
+                root.update()
+                hub.tool_tree.selection_set('eds')
+                until(lambda:hub.active and hub.active.tool.id=='eds',10,root.update)
+                eds=hub.active.app
+                until(lambda:eds.attempt==1 and eds.browser_button.winfo_ismapped(),120,root.update)
+                self.assertIn('열지 못함',eds.detail.cget('text'))
+                log=next(eds.project.folder.glob('.analysis/sessions/*.log'))
+                self.assertTrue(any('[EDS 화면' in f.read_text('utf-8','replace')
+                                    for f in eds.project.folder.glob('.analysis/sessions/*.log')),log)
+                text=''.join(f.read_text('utf-8','replace') for f in eds.project.folder.glob('.analysis/sessions/*.log'))
+                self.assertNotIn('could not acquire lock',text)  # no shutdown abort any more
+                os.environ['EDS_VIEW_FAIL_TEST']='0'
+                eds.browser_button.invoke()
+                until(lambda:eds.loaded,60,root.update)
+                self.assertEqual(eds.mode,'browser')
+                with urllib.request.urlopen(eds.url(),timeout=10) as page:
+                    self.assertEqual(page.status,200)
+                self.assertTrue(opened.called)
+                eds.remember.set(True)
+                eds.save_choice()
+                self.assertTrue(json.loads((prefs/'eds_view.json').read_text('utf-8'))['browser'])
+            finally:
+                with patch('tkinter.messagebox.askyesno',return_value=True):
+                    hub.request_close()
+
+    def test_eds_paste_of_excel_table_and_capture(self):
+        """Ctrl+V of an Excel table (text + cell picture) and of a capture (picture only) in the EDS paste box."""
+        import tkinter as tk
+        import uuid
+        from suite.ui import Hub
+        from PIL import Image,ImageDraw,ImageFont
+        fonts=[r'C:\Windows\Fonts\arial.ttf','/usr/share/fonts/truetype/liberation/LiberationSans-Regular.ttf',
+               '/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf']
+        font=ImageFont.truetype(next(f for f in fonts if os.path.exists(f)),18)
+        table=Image.new('RGB',(420,170),'white')
+        draw=ImageDraw.Draw(table)
+        for y,row in zip((15,55,95,130),(('Element','Wt%','Atomic %'),('O','53.26','66.62'),('Si','46.74','33.38'),('Total','100.00','100.00'))):
+            for x,v in zip((20,170,290),row):draw.text((x,y),v,font=font,fill='black')
+        capture=self.root/'capture.png'
+        table.save(capture)
+        prefs=self.root/'paste-prefs'
+        prefs.mkdir()
+        root=tk.Tk()
+        def set_clipboard(text=None,image=None):
+            if os.name!='nt':
+                root.clipboard_clear()
+                if text:root.clipboard_append(text)
+                root.update()
+                return
+            import ctypes,io
+            from ctypes import wintypes
+            u=ctypes.WinDLL('user32');k=ctypes.WinDLL('kernel32')
+            k.GlobalAlloc.restype=wintypes.HGLOBAL;k.GlobalAlloc.argtypes=[wintypes.UINT,ctypes.c_size_t]
+            k.GlobalLock.restype=ctypes.c_void_p;k.GlobalLock.argtypes=[wintypes.HGLOBAL];k.GlobalUnlock.argtypes=[wintypes.HGLOBAL]
+            u.SetClipboardData.argtypes=[wintypes.UINT,wintypes.HANDLE];u.SetClipboardData.restype=wintypes.HANDLE
+            u.OpenClipboard.argtypes=[wintypes.HWND]
+            def put(fmt,data):
+                h=k.GlobalAlloc(0x2,len(data));ctypes.memmove(k.GlobalLock(h),data,len(data));k.GlobalUnlock(h)
+                self.assertTrue(u.SetClipboardData(fmt,h))
+            until(lambda:u.OpenClipboard(None),5)
+            try:
+                u.EmptyClipboard()
+                if text:put(13,(text+'\0').encode('utf-16-le'))
+                if image:
+                    b=io.BytesIO();image.convert('RGB').save(b,'BMP');put(8,b.getvalue()[14:])
+            finally:
+                u.CloseClipboard()
+        with patch.dict(os.environ,{'EDS_VIEW_TEST':'1'}),patch('suite.core.user_dir',return_value=prefs):
+            hub=Hub(root,self.root)
+            try:
+                root.update()
+                hub.tool_tree.selection_set('eds')
+                until(lambda:hub.active and hub.active.tool.id=='eds',10,root.update)
+                eds=hub.active.app
+                until(lambda:eds.loaded,120,root.update)
+                def command(**data):
+                    data['id']=uuid.uuid4().hex
+                    answer=eds.context.with_suffix(f".test-{data['id']}.json")
+                    eds.send(data)
+                    found={}
+                    def done():
+                        try:
+                            r=json.loads(answer.read_text('utf-8'))
+                        except (OSError,ValueError):
+                            return False
+                        found['value']=r.get('value');return True
+                    until(done,60,root.update)
+                    return found.get('value')
+                def js(expr):return command(test_js=expr)
+                def wait_js(expr,timeout=60):
+                    try:
+                        until(lambda:js(expr),timeout,root.update)
+                    except AssertionError:
+                        js("api('clipboard').then(d=>window.__clip=d.kind+' '+(d.formats||[]).join(',')+' '+(d.message||'')).catch(e=>window.__clip='error '+e.message);true")
+                        time.sleep(3)
+                        self.fail(js("JSON.stringify({paste:window.__pasteLog,info:document.querySelector('dialog[open] .capture-info')?.textContent,"
+                                     "text:document.querySelector('dialog[open] textarea')?.value,clip:window.__clip,err:$('#error')?.textContent})"))
+                js("go('input');window.__pasteLog=[];document.addEventListener('paste',e=>window.__pasteLog.push({types:[...(e.clipboardData?.types||[])],"
+                   "items:[...(e.clipboardData?.items||[])].map(i=>i.kind+':'+i.type),target:e.target?.tagName}),true);"
+                   "document.addEventListener('keydown',e=>window.__pasteLog.push({key:e.key,code:e.code,ctrl:e.ctrlKey}),true);true")
+                # 1. Excel: the cells come as text and as a picture; the text goes into the box as typed.
+                set_clipboard('Element\tWt%\r\nSi\t46.74\r\nO\t53.26\r\n',table if os.name=='nt' else None)
+                js("$('#paste-btn').click();$('#paste-text').value='';$('#paste-text').focus();true")
+                command(test_key=True)
+                wait_js("$('#paste-text').value.includes('Si\t46.74')")
+                self.assertTrue(js("$('.capture-preview').hidden"))   # no OCR of Excel's cell picture
+                js("$('#paste-dialog').close()")
+                # 2. A capture (picture only): read by OCR into the box.
+                if os.name=='nt':set_clipboard(image=table)
+                else:command(test_clipboard_image=str(capture))
+                js("$('#paste-btn').click();$('#paste-text').value='';document.querySelector('#paste-dialog .capture-box').focus();true")
+                command(test_key=True)
+                wait_js(r"/Si\s+46\.74/.test($('#paste-text').value)",120)
+                js("$('#paste-dialog').close()")
+                # 3. The button that reads this PC's clipboard without Ctrl+V.
+                if os.name!='nt':  # no Windows clipboard here: the page gets what the local server would return
+                    import base64
+                    url='data:image/png;base64,'+base64.b64encode(capture.read_bytes()).decode()
+                    js("window.__clipData=[{kind:'image',image:'"+url+"'},{kind:'text',text:'Si\\t40\\r\\nO\\t60\\r\\n'}];"
+                       "const realApi=api;api=async(a,p)=>a==='clipboard'?window.__clipData.shift():realApi(a,p);true")
+                if True:
+                    js("$('#paste-btn').click();$('#paste-text').value='';document.querySelector('#paste-dialog .capture-clip').click();true")
+                    wait_js(r"/O\s+53\.26/.test($('#paste-text').value)",120)
+                    js("$('#paste-dialog').close()")
+                    set_clipboard('Si\t40\r\nO\t60\r\n',table)
+                    js("$('#paste-btn').click();$('#paste-text').value='';document.querySelector('#paste-dialog .capture-clip').click();true")
+                    wait_js("$('#paste-text').value==='Si\\t40\\nO\\t60'")
+                    js("$('#paste-dialog').close()")
+                # 4. Ctrl+V on the input page itself opens the box with the table.
+                set_clipboard('Si\t41\r\nO\t59\r\n')
+                js("document.activeElement.blur();true")
+                command(test_key=True)
+                wait_js("$('#paste-dialog').open && $('#paste-text').value.includes('Si\t41')")
+            finally:
+                with patch('tkinter.messagebox.askyesno',return_value=True):
+                    hub.request_close()
 
     def test_beginner_guides_before_and_during_a_case(self):
         import tkinter as tk
@@ -197,9 +387,18 @@ class Acceptance(unittest.TestCase):
                 hub.request_close()
 
     def test_reset_current_case_only_and_restore_defaults(self):
+        """작업 화면 초기화: originals, results, previews and every tool's history start over (kept in a backup)."""
         import tkinter as tk
         from suite.ui import Hub
         original=self.sample()
+        eds_db=self.project.folder/'.analysis'/'eds'/'eds.sqlite3'
+        eds_db.parent.mkdir(parents=True)
+        db=sqlite3.connect(eds_db)
+        db.executescript("CREATE TABLE history(id TEXT PRIMARY KEY,payload TEXT);CREATE TABLE refs(id TEXT PRIMARY KEY,payload TEXT);"
+                         "CREATE TABLE comparisons(id TEXT PRIMARY KEY,payload TEXT);"
+                         "INSERT INTO history VALUES('h','{}');INSERT INTO comparisons VALUES('c','{}');INSERT INTO refs VALUES('r','{}');")
+        db.commit()
+        db.close()
         other=Project.create(self.root,'B 다른 시료')
         external=self.root/'별도 결과.xlsx'
         external.write_bytes(b'other result')
@@ -239,25 +438,40 @@ class Acceptance(unittest.TestCase):
                 hub.reset_button.invoke()
                 self.assertIn('초기화 대기',hub.status.get())
                 ocr.cancel_button.configure(state='disabled')
-                with patch('suite.ui.write_json',side_effect=OSError('쓰기 실패')),patch('tkinter.messagebox.showerror'):
-                    hub.reset_button.invoke()
                 self.assertEqual(len(hub.sessions),3)
                 self.assertEqual(image.output_name.get(),'작업 중.xlsx')
                 hub.reset_button.invoke()
             self.assertEqual(len(hub.sessions),1)
             self.assertIsNone(hub.active)
+            # The main screen is empty again: no originals, no results, no preview.
+            root.update()
+            self.assertEqual(self.project.inputs(),[])
+            self.assertEqual(self.project.results(),[])
+            self.assertEqual(hub.input_tree.get_children(),())
+            self.assertEqual(hub.result_tree.get_children(),())
+            self.assertIn('원본 파일 (0)',hub.tabs.tab(0,'text'))
+            # Nothing is destroyed: originals stay, results and the EDS history go to the backup.
+            self.assertTrue(original.is_file())
+            self.assertEqual(external.read_bytes(),b'other result')
+            backup=next((self.project.folder/'초기화 전 보관').iterdir())
+            self.assertEqual((backup/'results'/'image'/'사진.xlsx').read_bytes(),b'saved')
+            self.assertIn(original.name,(backup/'등록 원본 목록.json').read_text('utf-8'))
+            db=sqlite3.connect(eds_db)
+            counts=[db.execute(f'SELECT COUNT(*) FROM {t}').fetchone()[0] for t in ('history','comparisons','refs')]
+            db.close()
+            self.assertEqual(counts,[0,0,1])  # EDS history cleared, custom references kept
+            self.assertIn('초기화 전 보관',hub.status.get())
             fresh=select(self.project,'image')
             from excel_image_organizer_final_ux import IMAGE_COLUMN_WIDTH
             self.assertEqual(float(fresh.image_column_width.get()),IMAGE_COLUMN_WIDTH)
             self.assertFalse(fresh.check_missing.get())
             self.assertNotEqual(fresh.output_name.get(),'작업 중.xlsx')
-            self.assertEqual(fresh.selected_paths,[original])
+            self.assertEqual(fresh.selected_paths,[])
             fresh_ocr=select(self.project,'ocr')
             self.assertFalse(fresh_ocr.deep_var.get())
             self.assertEqual(fresh_ocr.results,[])
-            self.assertEqual(self.project.results(),before)
-            self.assertEqual(external.read_bytes(),b'other result')
-            self.assertEqual(result.read_bytes(),b'saved')
+            self.assertTrue(before)
+            self.assertFalse(result.exists())
             self.assertIs(select(other,'image'),second)
             self.assertEqual(second.output_name.get(),'다른 시료 작업.xlsx')
         finally:
@@ -322,6 +536,11 @@ class Acceptance(unittest.TestCase):
     def test_double_click_entry_and_three_tools(self):
         manifest=BASE/'checks/release_files.json'
         if manifest.is_file():
+            # A built package ships compiled bytecode, so the first open of each tool does not compile.
+            for package in ('scipy/stats','matplotlib','numpy','PySide6'):
+                cache=BASE/'runtime'/'packages'/package/'__pycache__'
+                self.assertTrue(any(cache.glob('__init__.cpython-312.pyc')),cache)
+            self.assertTrue(any((BASE/'modules'/'eds'/'__pycache__').glob('app_server.cpython-312.pyc')))
             for relative,digest in json.loads(manifest.read_text('utf-8')).items():
                 with (BASE/relative).open('rb') as stream:
                     self.assertEqual(hashlib.file_digest(stream,'sha256').hexdigest(),digest,relative)
@@ -545,10 +764,9 @@ class Acceptance(unittest.TestCase):
 
 
 from test_data_analysis import MeasurementAnalysis, MeasurementPanel
-from test_comparison import ComparisonMath, ComparisonWorkflow
+from test_comparison import ComparisonMath, ComparisonWorkflow, GroupComparison, GroupComparisonScreen
 from test_metrology import MetrologyGeometry, MetrologyWorkflow, GreenMarkerCalibration
-from test_user_flow import Verdicts, CaseResults, HubFlow, NoReferenceCycles
-from test_excel_insight import StructureReading, Findings, Reports, Screen as InsightScreen, UserConditions
+from test_user_flow import Verdicts, CaseResults, HubFlow, NoReferenceCycles, Warmup
 
 if __name__=='__main__':
     unittest.main(verbosity=2)

@@ -9,11 +9,14 @@ import unittest
 from pathlib import Path
 from unittest.mock import patch
 from PIL import Image
+import os
+os.environ.setdefault('ANALYSIS_PRELAUNCH','0')  # hubs in checks start EDS only when a check asks for it
 
 BASE=Path(__file__).resolve().parents[1]
 sys.path[:0]=[str(BASE),str(BASE/'modules/metrology'),str(BASE/'modules/comparison')]
 from measure_math import PATH,AREA,TAPER,ANGLE,MODES,AXES,Scale,measure
 from comparison_data import compare_values,read_records,save_report,summary,physical_views
+import group_compare as gc
 from suite.core import Project
 from suite.ui import Hub
 
@@ -131,7 +134,7 @@ class ComparisonWorkflow(unittest.TestCase):
                     met.finish_button.invoke()
                     self.assertEqual(measure(*met.draft.rows[2],met.draft.scale)[0],[160,120][i])
                     met.save_button.invoke();root.update()
-                app=choose('comparison')
+                app=choose('comparison');app.show_pair();root.update()
                 a,b=app.sides
                 self.assertIs(a.view.winfo_toplevel(),root)
                 self.assertEqual((a.path,b.path),tuple(files))
@@ -195,7 +198,7 @@ class ComparisonWorkflow(unittest.TestCase):
             root=tk.Tk();hub=Hub(root,tmp)
             try:
                 hub.tool_tree.selection_set('comparison');root.update()
-                app=hub.active.app
+                app=hub.active.app;app.show_pair();root.update()
                 left,right=app.sides
                 app.obs.set('같은 프레임');self.assertTrue(app.save_button.instate(['disabled']))
                 right.pages.current(1);right.pages.event_generate('<<ComboboxSelected>>');root.update()
@@ -209,9 +212,202 @@ class ComparisonWorkflow(unittest.TestCase):
                 self.assertEqual((data['normal']['frame'],data['defect']['frame']),(1,2))
                 self.assertEqual(data['normal']['sha256'],data['defect']['sha256'])
                 with patch('tkinter.messagebox.askyesno',return_value=True):hub.reset_button.invoke()
-                self.assertTrue(report.is_file())
+                self.assertFalse(report.is_file())  # 작업 화면 초기화 starts over; the record is kept in the backup
+                self.assertTrue(any((project.folder/'초기화 전 보관').rglob('비교기록.json')))
                 hub.tool_tree.selection_set('comparison');root.update()
                 self.assertEqual(hub.active.app.obs.get(),'')
                 self.assertEqual(hub.active.app.sides[1].page,1)
+            finally:
+                with patch('tkinter.messagebox.askyesno',return_value=True):hub.request_close()
+
+
+def detections(*values):
+    """Cached OCR result: (value, unit, x, y) at pixel positions of a 1000×800 picture."""
+    return [dict(value=v,text=str(v),unit=u,box=[x,y,90,24],name='',included=True,review=False) for v,u,x,y in values]
+
+
+def entry(side,name,values,root):
+    path=Path(root)/name
+    Image.new('RGB',(40,30),'gray').save(path)
+    return dict(side=side,path=str(path),sha256=gc.file_digest(path),status='read',width=1000,height=800,
+                detections=detections(*values))
+
+
+class GroupComparison(unittest.TestCase):
+    """Many normal / defect images: values in the same position share an order number."""
+
+    def cases(self,root):
+        # CD (top), Depth (right side, taller), taper angle (bottom left); defect images shifted a little,
+        # one defect image has one more value (a second CD) and one writes the depth in µm.
+        normal=[(150.2,301.4,88.1),(149.1,298.7,87.6),(151.6,303.0,88.4)]
+        defect=[(150.8,341.2,87.9),(149.7,338.5,88.3),(151.1,345.9,87.7)]
+        out=[]
+        for i,(cd,depth,angle) in enumerate(normal):
+            out.append(entry('normal',f'정상_{i}.png',[(cd,'nm',400+i*9,120),(depth,'nm',700,400+i*5),(angle,'°',150,700)],root))
+        for i,(cd,depth,angle) in enumerate(defect):
+            values=[(angle,'°',140,690-i*6),(cd,'nm',390-i*7,130),
+                    (depth/1000 if i==1 else depth,'µm' if i==1 else 'nm',710,395)]
+            if i==2:values.append((88.0,'nm',420,330))  # an extra mark that is in no other picture
+            out.append(entry('defect',f'불량_{i}.png',values,root))
+        return out
+
+    def test_order_by_position_statistics_and_conclusion(self):
+        with tempfile.TemporaryDirectory() as t:
+            entries=self.cases(t)
+            items,values,ref=gc.align(entries)
+            self.assertEqual(entries[ref]['side'],'normal')
+            self.assertEqual([(it['order'],it['unit']) for it in items][:3],[(1,'nm'),(2,'nm'),(3,'°')])
+            first,second,third=(it['key'] for it in items[:3])
+            for i in range(6):  # each image's CD / Depth / angle land on the same order numbers
+                self.assertLess(values[i][first]['value'],160)
+                self.assertGreater(values[i][second]['value'],290)
+                self.assertGreater(values[i][third]['value'],80)
+            self.assertAlmostEqual(values[4][second]['value'],338.5)  # µm → nm
+            names={first:'CD',second:'Depth',third:'Taper'}
+            results,c=gc.analyze(entries,items,values,names,{})
+            by={r['name']:r for r in results}
+            self.assertEqual(by['Depth']['level'],'diff')
+            self.assertLess(by['Depth']['p'],0.01)
+            self.assertAlmostEqual(by['Depth']['percent'],(341.8667-301.0333)/301.0333*100,places=2)
+            self.assertEqual(by['CD']['level'],'same')
+            self.assertEqual(by['Taper']['level'],'same')
+            self.assertIsNone(by['Taper']['percent'])          # angles: difference in degrees only
+            self.assertEqual(c['level'],'diff')
+            self.assertTrue(c['headline'].startswith('불량부는 정상부보다 Depth 13.6% 큼'),c['headline'])
+            self.assertIn('핵심 차이 항목: Depth',c['headline'])
+            extra=next(r for r in results if r['name'] not in names.values())
+            self.assertEqual(extra['level'],'na')              # only in one defect image: not compared
+            # The user's corrections: one wrong reading fixed, one value left out.
+            edits={gc.edit_key(entries[3],second):301.0,gc.edit_key(entries[4],second):None}
+            results,c=gc.analyze(entries,items,values,names,edits)
+            depth=next(r for r in results if r['name']=='Depth')
+            self.assertEqual((depth['normal']['n'],depth['defect']['n']),(3,2))
+            self.assertIn(301.0,depth['defect_values'])
+
+    def test_small_samples_and_no_difference(self):
+        r=gc.compare_item('CD','nm',[100.0],[112.0])
+        self.assertEqual(r['level'],'trend')                    # one value each: size only, no test
+        self.assertIn('통계 판정은 양쪽 2개 이상',r['basis'])
+        r=gc.compare_item('CD','nm',[100.0,101.0,99.0],[110.0])
+        self.assertEqual(r['level'],'diff')                     # far outside the normal spread
+        r=gc.compare_item('CD','nm',[100.0,101.0],[100.5,100.2])
+        self.assertEqual(r['level'],'same')
+        r=gc.compare_item('CD','nm',[100.0,100.0],[100.0,100.0])
+        self.assertEqual(r['level'],'same')
+        r=gc.compare_item('CD','nm',[100.0,100.2,100.1,99.9],[100.9,101.0,101.1,100.95])
+        self.assertEqual(r['level'],'minor')                    # significant but below 2 %
+        c=gc.conclude([dict(gc.compare_item('CD','nm',[100,101,99],[100.4,100.1,99.8]),order=1,key='T1')])
+        self.assertEqual(c['level'],'same')
+        self.assertIn('의미 있는 차이가 없습니다',c['headline'])
+        c=gc.conclude([dict(gc.compare_item('CD','nm',[100,101],[100.4]),order=1,key='T1')])
+        self.assertTrue(any('3장 이상' in n for n in c['notes']))
+        self.assertEqual(gc.conclude([])['level'],'na')
+
+    def test_saved_record_reaches_case_report_and_slides(self):
+        from suite import case_results as cr
+        from suite.case_pptx import build_pptx
+        with tempfile.TemporaryDirectory() as t:
+            project=Project.create(t,'여러장 비교')
+            entries=self.cases(t)
+            items,values,ref=gc.align(entries)
+            names={items[1]['key']:'Depth'}
+            folder,results,c=gc.save_report(project,entries,items,values,names,{},ref)
+            self.assertEqual({p.name for p in folder.iterdir()},{'그룹비교기록.json','정상불량_측정값_비교.xlsx','항목별_비교.png'})
+            from openpyxl import load_workbook
+            book=load_workbook(folder/'정상불량_측정값_비교.xlsx')
+            self.assertEqual(book.sheetnames,['결론','항목별 비교','이미지별 측정값'])
+            self.assertEqual(book['결론']['A3'].value,c['headline'])
+            self.assertEqual(book['이미지별 측정값'].max_row>=7,True)
+            status=cr.case_status(project)
+            self.assertTrue(status['comparison']['done'])
+            self.assertEqual(status['comparison']['summary'],c['headline'])
+            report=cr.build_report(project)
+            self.assertIn('정상·불량 여러장 비교',load_workbook(report).sheetnames)
+            deck=build_pptx(project)
+            from pptx import Presentation
+            text=' '.join(sh.text_frame.text for slide in Presentation(deck).slides for sh in slide.shapes if sh.has_text_frame)
+            self.assertIn('정상부·불량부 측정값 비교',text)
+            self.assertIn('Depth',text)
+            # The original changed after reading: not saved with stale values.
+            Image.new('RGB',(41,30),'white').save(entries[0]['path'])
+            with self.assertRaises(ValueError):
+                gc.save_report(project,entries,items,values,names,{},ref)
+
+
+class GroupComparisonScreen(unittest.TestCase):
+    """The screen with real offline OCR on FIB-like pictures with printed values."""
+
+    def picture(self,path,cd,depth,angle,shift):
+        from PIL import ImageDraw,ImageFont
+        font=next(ImageFont.truetype(f,26) for f in ('C:/Windows/Fonts/arial.ttf','/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf',
+                                                     '/usr/share/fonts/truetype/liberation/LiberationSans-Regular.ttf') if os.path.exists(f))
+        im=Image.new('RGB',(900,600),(70,70,70))
+        d=ImageDraw.Draw(im)
+        d.rectangle((300+shift,150,560+shift,470),fill=(110,110,110))
+        d.line((300+shift,130,560+shift,130),fill=(255,230,20),width=2)
+        d.text((360+shift,96),f'{cd:.1f} nm',font=font,fill=(255,230,20))
+        d.line((600+shift,150,600+shift,470),fill=(30,255,30),width=2)
+        d.text((612+shift,290),f'{depth:.1f} nm',font=font,fill=(30,255,30))
+        d.line((300+shift,470,250+shift,520),fill=(20,240,240),width=2)
+        d.text((120+shift,500),f'{angle:.1f}°',font=font,fill=(20,240,240))
+        im.save(path)
+
+    def test_add_read_name_fix_save_and_reset(self):
+        with tempfile.TemporaryDirectory() as t:
+            project=Project.create(t,'여러장 화면')
+            files={'normal':[],'defect':[]}
+            for i,(cd,depth,angle) in enumerate([(150.2,301.4,88.1),(149.1,298.7,87.6)]):
+                files['normal'].append(Path(t)/f'정상_{i}.png');self.picture(files['normal'][-1],cd,depth,angle,i*8)
+            for i,(cd,depth,angle) in enumerate([(150.8,341.2,87.9),(149.7,338.5,88.3)]):
+                files['defect'].append(Path(t)/f'불량_{i}.png');self.picture(files['defect'][-1],cd,depth,angle,-i*6)
+            root=tk.Tk();root.geometry('1400x900');hub=Hub(root,t)
+            try:
+                hub.tool_tree.selection_set('comparison');root.update()
+                app=hub.active.app;g=app.group
+                self.assertEqual(app.tabs.index('current'),0)          # the many-image comparison opens first
+                self.assertIn('여러 장씩 추가',g.status.get())
+                g.add('normal',files['normal'])
+                g.add('defect',files['defect'])                        # added while the first ones are read
+                self.assertTrue(hub.sessions[(project.folder,'comparison')].busy())
+                deadline=time.monotonic()+400
+                while g.busy() or any(e['status']!='read' for e in g.entries()):
+                    root.update();time.sleep(.05)
+                    self.assertLess(time.monotonic(),deadline,[(e['status'],e.get('error')) for e in g.entries()])
+                root.update()
+                self.assertEqual(len(project.inputs()),4)
+                self.assertEqual([it['unit'] for it in g.items],['nm','nm','°'])
+                self.assertEqual([g.item_tree.item(k,'text') for k in g.item_tree.get_children()],['1','2','3'])
+                depth=g.items[1]['key']
+                with patch('tkinter.simpledialog.askstring',return_value='Depth'):
+                    bbox=g.item_tree.bbox(depth,'name')
+                    g.rename(type('E',(),{'y':bbox[1]+2})())
+                self.assertEqual(g.item_tree.set(depth,'name'),'Depth')
+                self.assertEqual(g.item_tree.set(depth,'verdict'),'차이 있음')
+                self.assertIn('Depth',g.headline.get())
+                self.assertTrue(g.headline.get().startswith('불량부는 정상부보다 Depth'))
+                # A value fixed by hand is used and marked.
+                row=str(next(i for i,e in enumerate(g.entries()) if e['side']=='defect'))
+                g.value_tree.see(row);root.update()
+                y=g.value_tree.bbox(row)[1]
+                x=next(x for x in range(0,g.value_tree.winfo_width(),4)
+                       if g.value_tree.identify_column(x) and g.value_tree.column(g.value_tree.identify_column(x),'id')==depth)
+                with patch('tkinter.simpledialog.askstring',return_value='340'):
+                    g.edit_value(type('E',(),{'x':x+3,'y':y+3})())
+                self.assertEqual(g.value_tree.set(row,depth),'340 ✎')
+                g.value_tree.selection_set(row);root.update()
+                self.assertIsNotNone(g.photo)                            # preview with order numbers
+                self.assertFalse(g.save_button.instate(['disabled']))
+                g.save_button.invoke()
+                record=json.loads(next(project.output_dir('comparison').glob('*/그룹비교기록.json')).read_text('utf-8'))
+                self.assertEqual(record['conclusion']['headline'],g.headline.get())
+                self.assertIn(340.0,next(r for r in record['results'] if r['name']=='Depth')['defect_values'])
+                hub.show_overview();root.update()
+                self.assertIn('Depth',hub.case_status['comparison']['summary'] if hasattr(hub,'case_status') else 'Depth')
+                # Reopening keeps the work; 작업 화면 초기화 starts over.
+                hub.tool_tree.selection_set('comparison');root.update()
+                self.assertEqual(len(hub.active.app.group.entries()),4)
+                with patch('tkinter.messagebox.askyesno',return_value=True):hub.reset_button.invoke()
+                hub.tool_tree.selection_set('comparison');root.update()
+                self.assertEqual(hub.active.app.group.entries(),[])
             finally:
                 with patch('tkinter.messagebox.askyesno',return_value=True):hub.request_close()

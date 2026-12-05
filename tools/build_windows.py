@@ -50,12 +50,13 @@ def write_launcher(output, cache):
         stub = wheel.read("pip/_vendor/distlib/w64.exe")
     if hashlib.sha256(stub).hexdigest() != LAUNCHER_HASH:
         raise ValueError("Invalid launcher stub SHA-256")
-    # AnalysisSuite.exe: the full suite.  DataReport.exe: only 데이터 리포트, for other teams.
-    for exe, main in (("AnalysisSuite.exe", "tools/launcher_main.py"), ("DataReport.exe", "tools/launcher_insight.py")):
-        payload = io.BytesIO()
-        with ZipFile(payload, "w") as archive:
-            archive.writestr(ZipInfo("__main__.py"), (ROOT / main).read_bytes(), compress_type=ZIP_DEFLATED)
-        (output / exe).write_bytes(stub + b"#!<launcher_dir>\\runtime\\pythonw.exe\n" + payload.getvalue())
+    payload = io.BytesIO()
+    with ZipFile(payload, "w") as archive:
+        archive.writestr(ZipInfo("__main__.py"), (ROOT / "tools/launcher_main.py").read_bytes(),
+                         compress_type=ZIP_DEFLATED)
+    (output / "AnalysisSuite.exe").write_bytes(
+        stub + b"#!<launcher_dir>\\runtime\\pythonw.exe\n" + payload.getvalue()
+    )
 
 
 def build(destination, embed):
@@ -87,14 +88,25 @@ def build(destination, embed):
         shutil.copytree(ROOT / "tools/notices/Qt-notices", packages / "Qt-notices")
         for name in (ROOT / "SOURCE_FILES.txt").read_text("utf-8").splitlines():
             if name.startswith(("modules/", "checks/", "suite/")) or name in {
-                "start.py", "start_insight.py", "run_module.py", "CHECK_WINDOWS.cmd", "시작하기.html", "모듈_추가.md"
+                "start.py", "run_module.py", "CHECK_WINDOWS.cmd", "시작하기.html", "모듈_추가.md"
             }:
                 target = output / name
                 target.parent.mkdir(parents=True, exist_ok=True)
                 shutil.copy2(ROOT / name, target)
         write_launcher(output, work)
+        # Ship compiled bytecode.  Without it Python compiles thousands of library files the
+        # first time each tool opens (seconds per tool, more with security scanning), and on
+        # every start when the install folder is read-only.  'unchecked-hash' keeps the
+        # .pyc valid after the folder is zipped and copied (timestamps change on the way).
+        compiled = subprocess.run(
+            [str(runtime / "python.exe"), "-m", "compileall", "-q", "-j", "0",
+             "--invalidation-mode", "unchecked-hash", str(packages), str(output / "suite"),
+             str(output / "modules"), str(output / "checks"), str(output / "start.py"), str(output / "run_module.py")],
+            cwd=output)
+        if compiled.returncode:
+            print("compileall: some files could not be compiled (they are compiled on first use instead)")
         files = {p.relative_to(output).as_posix(): digest(p)
-                 for p in sorted(output.rglob("*")) if p.is_file()}
+                 for p in sorted(output.rglob("*")) if p.is_file() and "__pycache__" not in p.parts}
         (output / "checks/release_files.json").write_text(
             json.dumps(files, ensure_ascii=False, indent=2), "utf-8")
         env = dict(os.environ, PYTHONUTF8="1")

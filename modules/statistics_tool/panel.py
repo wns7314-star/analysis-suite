@@ -34,13 +34,18 @@ BUNDLE_MET = "현재 건 · 전체 직접 측정 기록"
 BUNDLE_CMP = "현재 건 · 전체 정량 비교 기록"
 AUTO = "자동 추천"
 QUESTIONS = [
-    (AUTO, None, "데이터의 열 이름을 보고 알맞은 분석을 고릅니다."),
-    ("정상·불량 비교", PAIR, "같은 패널(시료)의 정상부와 불량부 값을 짝지어 비교합니다. 비교 기준에 정상/불량 구분 열을 고르세요."),
-    ("조건별 비교", GROUP, "설비·조건·Lot처럼 나뉜 그룹끼리 평균을 비교합니다. 비교 기준에 조건 열을 고르세요."),
-    ("시간에 따른 변화", TIME, "측정 순서·날짜에 따라 값이 흔들리거나 관리한계를 벗어나는지 봅니다. 비교 기준에 순서·시간 열을 고르세요."),
-    ("값 분포·규격 확인", DIST, "값이 어떻게 퍼져 있고 규격을 벗어난 값이 있는지 봅니다."),
-    ("두 값의 관계", CORR, "한 값이 커질 때 다른 값도 함께 변하는지 봅니다. 비교 기준에 다른 측정값 열을 고르세요."),
+    (AUTO, None, "열 이름을 보고 알맞은 분석을 자동으로 고릅니다. 잘 모르겠으면 이대로 두세요."),
+    ("정상·불량 비교", PAIR, "정상부와 불량부 값이 다른지 봅니다. 필요한 열: 측정값 + 정상/불량 구분 + 패널(시료) 번호."),
+    ("조건별 비교", GROUP, "설비·조건·Lot끼리 값이 다른지 봅니다. 필요한 열: 측정값 + 조건(그룹) 열."),
+    ("시간에 따른 변화", TIME, "측정 순서·날짜에 따라 값이 변하거나 관리한계를 벗어나는지 봅니다. 필요한 열: 측정값 + 순서/날짜 열."),
+    ("값 분포·규격 확인", DIST, "값이 어떻게 퍼져 있고 규격을 벗어난 값이 있는지 봅니다. 필요한 열: 측정값 (규격 하한·상한 입력)."),
+    ("두 값의 관계", CORR, "한 값이 커질 때 다른 값도 같이 변하는지 봅니다. 필요한 열: 측정값 두 개."),
 ]
+EXAMPLES = Path(__file__).resolve().parent / "examples"
+EXAMPLE_PREFIX = "예제 · "
+# The five DIDOV stages, shown as plain Korean sub-tabs of '세부 근거'.
+STAGE_NAMES = {"Define": "1 분석 대상", "Identify": "2 제외·변환", "Design": "3 차트·방법",
+               "Optimize": "4 값 표", "Verify": "5 검증"}
 LEVEL_COLORS = {CLEAR: ("#b3261e", "#fdecea"), CALM: ("#1e7b4f", "#e6f4ec"), HOLD: ("#9a6400", "#fff4dc")}
 
 
@@ -79,7 +84,7 @@ class App:
         self.tabs = ttk.Notebook(self.body)
         self.tabs.pack(fill="both", expand=True)
         setup = ttk.Frame(self.tabs)
-        self.tabs.add(setup, text="입력·설정")
+        self.tabs.add(setup, text="설정")
         canvas = tk.Canvas(setup, highlightthickness=0, background=theme.PAPER)
         sb = ttk.Scrollbar(setup, orient="vertical", command=canvas.yview)
         sb.pack(side="right", fill="y")
@@ -90,7 +95,8 @@ class App:
         inner.bind("<Configure>", lambda e: canvas.configure(scrollregion=canvas.bbox("all")))
         canvas.bind("<Configure>", lambda e: canvas.itemconfigure(win, width=e.width))
         self.setup_inner = inner
-        self.simple = ttk.LabelFrame(inner, text="무엇을 알고 싶나요?", padding=(10, 8))
+        self._build_howto(inner)
+        self.simple = ttk.LabelFrame(inner, text="② 무엇을 볼지 고르기", padding=(10, 8))
         self.simple.pack(fill="x", pady=(0, 6))
         # Detailed DIDOV settings stay available but are folded away by default.
         self.advanced = ttk.Frame(inner)
@@ -216,12 +222,12 @@ class App:
         self.chartvar = tk.StringVar(parent)
         self.pictures = []
         self.verdict_tab = tk.Frame(self.tabs, bg=theme.PAPER, padx=16, pady=14)
-        self.tabs.add(self.verdict_tab, text="판단 요약")
+        self.tabs.add(self.verdict_tab, text="결과")
         family = theme.font_family(parent)
         self.badge = tk.Label(self.verdict_tab, text="분석 전", bg="#eef1f4", fg=theme.MUTED,
                               font=(family, 11, "bold"), padx=10, pady=3)
         self.badge.pack(anchor="w")
-        self.headline = tk.Label(self.verdict_tab, text="입력·설정에서 분석 요청을 누르면 결론이 여기에 표시됩니다.",
+        self.headline = tk.Label(self.verdict_tab, text="설정 탭에서 ‘분석 요청’을 누르면 결론이 여기에 표시됩니다.",
                                  bg=theme.PAPER, fg=theme.INK, font=(family, 14, "bold"),
                                  wraplength=820, justify="left", anchor="w")
         self.headline.pack(fill="x", pady=(8, 6))
@@ -233,11 +239,23 @@ class App:
         self.advice.pack(fill="x", pady=(6, 6))
         self.verdict_picture = ttk.Label(self.verdict_tab)
         self.verdict_picture.pack(anchor="w")
+        tk.Label(self.verdict_tab, bg=theme.PAPER, fg=theme.MUTED, font=(family, 9), justify="left", anchor="w",
+                 wraplength=820,
+                 text="결론 읽는 법 · 차이 있음: 우연으로 보기 어려운 차이 · 차이 불명확: 이 데이터로는 차이가 있다고 말하기 어려움 · "
+                      "판단 보류: 시료 수나 데이터 구조가 부족해 판단하지 않음 · 규격 이탈/관리 이탈: 기준을 벗어난 값이 있음. "
+                      "숫자의 계산 근거는 ‘세부 근거’ 탭에 있습니다.").pack(fill="x", pady=(0, 6), before=self.verdict_picture)
+        details = ttk.Frame(self.tabs, padding=6)
+        self.tabs.add(details, text="세부 근거 (전문가용)")
+        ttk.Label(details, foreground=theme.MUTED, wraplength=840, justify="left",
+                  text="결과의 근거를 분석 단계별(DIDOV: Define 대상 → Identify 정리 → Design 방법 → Optimize 값 → Verify 검증)로 "
+                       "보여 줍니다. 보고서를 검토하거나 숫자를 확인할 때만 보면 됩니다.").pack(fill="x", pady=(0, 4))
+        self.stage_tabs = ttk.Notebook(details)
+        self.stage_tabs.pack(fill="both", expand=True)
         for stage in STAGES:
-            f = ttk.Frame(self.tabs, padding=6)
-            self.tabs.add(f, text=stage)
+            f = ttk.Frame(self.stage_tabs, padding=6)
+            self.stage_tabs.add(f, text=STAGE_NAMES.get(stage, stage))
             title = ttk.Label(
-                f, text="입력·설정에서 분석 요청을 누르세요.", wraplength=825, justify="left"
+                f, text="설정 탭에서 ‘분석 요청’을 누르세요.", wraplength=825, justify="left"
             )
             title.pack(fill="x")
             if stage == "Design":
@@ -257,6 +275,49 @@ class App:
         self.guard = False
         self.panel_shown()
         self.timer = parent.after(80, self.poll)
+
+    # ----- how to use ------------------------------------------------------
+    def _build_howto(self, parent):
+        box = ttk.LabelFrame(parent, text="사용 방법 · 3단계", padding=(10, 6))
+        box.pack(fill="x", pady=(0, 6))
+        family = theme.font_family(parent)
+        steps = [
+            ("① 데이터 고르기", "위 목록에서 측정 표(CSV·XLSX)를 고르거나 ‘파일 추가’를 누르세요. 이 분석 건의 "
+                              "‘측정값 자동 읽기’·‘직접 측정’·‘이미지 비교’ 결과도 목록에 있습니다."),
+            ("② 무엇을 볼지 고르기", "아래에서 분석 종류, 측정값 열, 비교 기준 열을 고르세요. 모르면 ‘자동 추천’ 그대로 두세요."),
+            ("③ 분석 요청", "‘분석 요청’을 누르면 결과 탭에 결론 한 줄과 근거·차트가 나옵니다. ‘결과 저장’으로 보고서를 남기세요."),
+        ]
+        for i, (head, text) in enumerate(steps):
+            ttk.Label(box, text=head, font=(family, 10, "bold")).grid(row=i, column=0, sticky="nw", padx=(0, 8), pady=1)
+            ttk.Label(box, text=text, wraplength=560, justify="left").grid(row=i, column=1, sticky="w", pady=1)
+        shape = ttk.Frame(box)
+        shape.grid(row=0, column=2, rowspan=3, sticky="ne", padx=(12, 0))
+        ttk.Label(shape, text="표 모양 예 (한 행 = 측정값 하나)", foreground=theme.MUTED).pack(anchor="w")
+        sample = ttk.Treeview(shape, columns=("a", "b", "c"), show="headings", height=4)
+        for key, head, width in (("a", "Panel ID", 72), ("b", "구분", 56), ("c", "CD (nm)", 70)):
+            sample.heading(key, text=head)
+            sample.column(key, width=width, anchor="center")
+        for row in (("001", "정상", "100"), ("001", "불량", "80"), ("002", "정상", "99"), ("002", "불량", "79")):
+            sample.insert("", "end", values=row)
+        sample.pack()
+        ttk.Button(shape, text="예제로 해보기", command=self.try_example).pack(fill="x", pady=(4, 0))
+        box.columnconfigure(1, weight=1)
+
+    def try_example(self):
+        """Load a bundled example table (not registered in the case) and analyse it."""
+        path = EXAMPLES / "예제1_정상불량_CD비교.csv"
+        if not path.is_file():
+            self.status.set("예제 파일이 없습니다. 배포 폴더 전체를 다시 복사하세요.")
+            return
+        self.example = path
+        self.panel_shown()
+        self.source.set(EXAMPLE_PREFIX + path.stem)
+        self.source_change()
+        self.question.set(AUTO)
+        self.question_changed()
+        self.run()  # reads the table; the user then presses '분석 요청'
+        if self.busy:
+            self.status.set("예제(정상·불량 CD 비교)를 읽는 중… 다 읽으면 ‘분석 요청’을 누르세요.")
 
     # ----- simple settings -------------------------------------------------
     def _build_simple(self):
@@ -382,6 +443,8 @@ class App:
                 files[key] = paths
                 for p in paths:
                     files[str(p)] = [p]
+        if getattr(self, "example", None):
+            files[EXAMPLE_PREFIX + self.example.stem] = [self.example]
         self.files = files
         self.source.configure(values=list(files))
         if old not in files:
@@ -670,11 +733,7 @@ class App:
         lines = stage_text(r)
         metrics = "\n".join(f"{k}    {fmt(v)}" for k, v in r["metrics"])
         details = [
-            json.dumps(
-                {"원본": r["source"], "열 역할": r["config"]["roles"], "필터": r["config"]["filters"]},
-                ensure_ascii=False,
-                indent=2,
-            ),
+            readable_source(r),
             "\n".join(" · ".join(v) for v in r["log"][:1000]) or "제외·변환 내역 없음",
             WHY[r["chart"]["mode"]] + "\n표본 단위와 추론 전제\n" + "\n".join(r["notes"]),
             "\n".join("    ".join(fmt(z) for z in row) for row in list(report_rows(r))[:1000]),
@@ -704,12 +763,12 @@ class App:
         self.picture()
         self.tabs.select(self.verdict_tab)
         self.savebutton.configure(state="normal")
-        self.status.set("분석 완료 · 판단 요약을 확인하세요. 단계별 근거는 Define~Verify 탭에 있습니다.")
+        self.status.set("분석 완료 · 결과 탭에서 결론을 확인하고 ‘결과 저장’을 누르세요. 숫자의 근거는 ‘세부 근거’ 탭에 있습니다.")
 
     def picture(self):
         im = Image.open(io.BytesIO(self.png))
         maxw = max(350, min(760, self.body.winfo_width() - 25))
-        im.thumbnail((maxw, 305))
+        im.thumbnail((maxw, 255))
         self.photo = ImageTk.PhotoImage(im, master=self.parent)
         self.frames[2][1].configure(image=self.photo)
         self.frames[3][1].configure(image=self.photo)
@@ -742,6 +801,28 @@ class App:
         self.closed = True
         self.generation += 1
         self.parent.after_cancel(self.timer)
+
+
+def readable_source(r):
+    """Plain text for '1 분석 대상' instead of the raw JSON record."""
+    src, cfg = r.get("source", {}), r.get("config", {})
+    lines = [f"원본 파일 · {Path(str(src.get('file', ''))).name or '-'}"]
+    ranges = src.get("시트범위") or {}
+    for sheet, rng in ranges.items():
+        try:
+            head, depth, first, last = rng
+            lines.append(f"시트 ‘{sheet}’ · 머리글 {head}행({depth}줄) · 데이터 {first}~{last}행")
+        except (TypeError, ValueError):
+            lines.append(f"시트 ‘{sheet}’")
+    roles = cfg.get("roles") or {}
+    if roles:
+        lines.append("열 역할")
+        lines += [f"  · {col} → {role}" for col, role in roles.items()]
+    filters = cfg.get("filters") or {}
+    lines.append("필터 · " + (", ".join(f"{k}={v}" for k, v in filters.items()) if filters else "없음 (모든 행 사용)"))
+    if src.get("sha256"):
+        lines.append(f"원본 식별값(SHA-256) · {src['sha256'][:16]}… (보고서의 재현 기록에 전체 값)")
+    return "\n".join(lines)
 
 
 def build_panel(parent, project, tool):

@@ -186,6 +186,55 @@ class Project:
                 return 0
         return sorted([(p,tool,modified(p)) for p,tool in rows.items()],key=lambda row:(-row[2],str(row[0])))
 
+    def reset_work(self):
+        """Start the case over: originals unregistered, results and tool histories cleared.
+
+        Nothing is destroyed: result files and the EDS history database are moved to
+        '초기화 전 보관/<date time>/' inside the case folder (shown nowhere in the program),
+        so an accidental reset can be undone by hand.  The originals themselves are
+        never touched; only their registration in this case is removed.
+        EDS custom reference materials (자재 기준) are a library, not work, and are kept.
+        Returns the backup folder, or None when there was nothing to keep.
+        """
+        import shutil
+        backup = self.folder/'초기화 전 보관'/datetime.now().strftime('%Y%m%d_%H%M%S')
+        moved = False
+        results = self.folder/'results'
+        for item in list(results.iterdir()) if results.is_dir() else ():
+            if any(True for f in item.rglob('*') if f.is_file()) or item.is_file():
+                (backup/'results').mkdir(parents=True, exist_ok=True)
+                shutil.move(str(item), str(backup/'results'/item.name))
+                moved = True
+            elif item.is_dir():
+                shutil.rmtree(item, ignore_errors=True)
+        eds = self.folder/'.analysis'/'eds'/'eds.sqlite3'
+        if eds.is_file():
+            backup.mkdir(parents=True, exist_ok=True)
+            shutil.copy2(eds, backup/'eds.sqlite3')
+            moved = True
+            db = sqlite3.connect(eds)
+            try:
+                with db:
+                    tables = {r[0] for r in db.execute("SELECT name FROM sqlite_master WHERE type='table'")}
+                    for table in ('history', 'comparisons'):
+                        if table in tables:
+                            db.execute(f'DELETE FROM {table}')
+            finally:
+                db.close()
+        with self.connect() as conn:
+            if moved or conn.execute('SELECT COUNT(*) FROM inputs').fetchone()[0]:
+                backup.mkdir(parents=True, exist_ok=True)
+                rows = [dict(path=r[0]) for r in conn.execute('SELECT path FROM inputs ORDER BY rowid')]
+                ext = [dict(path=r[0], tool=r[1]) for r in conn.execute('SELECT path,tool FROM external_results')]
+                write_json(backup/'등록 원본 목록.json', dict(inputs=rows, external_results=ext))
+            conn.execute('DELETE FROM inputs')
+            conn.execute('DELETE FROM external_results')
+        sessions = self.folder/'.analysis'/'sessions'
+        shutil.rmtree(sessions, ignore_errors=True)
+        write_json(self.folder/'.analysis'/'image_settings.json', {})
+        results.mkdir(exist_ok=True)
+        return backup if backup.exists() else None
+
     def context(self, tool):
         output = self.output_dir(tool.id)
         sessions = self.folder/'.analysis'/'sessions'
@@ -211,9 +260,9 @@ def project_list(root):
     return sorted(projects,key=lambda p:p.name.casefold()), errors
 
 
-def start_tool(tool, project, *, args=(), pipe_input=False):
+def start_tool(tool, project, *, args=(), pipe_input=False, extra_env=None):
     context = project.context(tool)
-    env = dict(os.environ, ANALYSIS_CONTEXT=str(context), PYTHONIOENCODING='utf-8')
+    env = dict(os.environ, ANALYSIS_CONTEXT=str(context), PYTHONIOENCODING='utf-8', **(extra_env or {}))
     command = [str(tool.entry)]
     if tool.runtime == 'python':
         command = [sys.executable, '-X', 'utf8', str(BASE/'run_module.py'), str(tool.entry)]

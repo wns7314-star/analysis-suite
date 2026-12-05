@@ -9,6 +9,8 @@ import unittest
 from pathlib import Path
 from unittest.mock import patch
 from PIL import Image,ImageDraw
+import os
+os.environ.setdefault('ANALYSIS_PRELAUNCH','0')  # hubs in checks start EDS only when a check asks for it
 
 BASE=Path(__file__).resolve().parents[1]
 sys.path[:0]=[str(BASE),str(BASE/'modules'/'metrology')]
@@ -209,9 +211,10 @@ class MetrologyWorkflow(unittest.TestCase):
                     self.assertEqual(app.draft.scale.x_nm,.5)
                     app.revert();self.assertFalse(app.draft.dirty)
                     with patch('tkinter.messagebox.askyesno',return_value=True):hub.reset_button.invoke()
-                    self.assertIsNone(hub.active);self.assertEqual(len(p.results()),3)
+                    self.assertIsNone(hub.active);self.assertEqual(p.results(),[])
+                    self.assertEqual(len([f for f in (p.folder/'초기화 전 보관').rglob('*') if f.is_file() and 'results' in f.parts]),3)
                     hub.tool_tree.selection_set('metrology');root.update()
-                    self.assertIsNone(hub.active.app.draft.scale);self.assertFalse(hub.active.app.draft.rows)
+                    self.assertIsNone(hub.active.app.draft)  # no original registered any more: nothing open
                     self.assertEqual(src.read_bytes(),original)
             finally:
                 with patch('tkinter.messagebox.askyesno',return_value=True):hub.request_close()

@@ -13,6 +13,7 @@ from measure_io import FORMATS,load_raster
 from measure_math import display,segments
 from measure_view import ImageView
 from comparison_data import read_records,summary,save_report,physical_views
+from group_panel import GroupPanel
 
 
 class Side:
@@ -164,8 +165,14 @@ class Comparison:
         self.status=tk.StringVar(parent)
         self.result=tk.StringVar(parent)
         self.obs=tk.StringVar(parent)
-        outer=ttk.Frame(parent,padding=6);outer.pack(fill='both',expand=True)
-        theme.banner(outer,'정상·불량 이미지 비교',project.name)
+        page=ttk.Frame(parent,padding=6);page.pack(fill='both',expand=True)
+        theme.banner(page,'정상·불량 이미지 비교',project.name)
+        self.tabs=ttk.Notebook(page);self.tabs.pack(fill='both',expand=True,pady=(4,0))
+        group_tab=ttk.Frame(self.tabs,padding=4)
+        outer=ttk.Frame(self.tabs,padding=4)
+        self.tabs.add(group_tab,text='여러 장 측정값 비교 (정상부 vs 불량부)')
+        self.tabs.add(outer,text='한 쌍 나란히 보기 (직접 측정 기록)')
+        self.group=GroupPanel(group_tab,project)
         bar=ttk.Frame(outer);bar.pack(fill='x',pady=3)
         ttk.Button(bar,text='이미지 추가',command=self.add).pack(side='left')
         ttk.Button(bar,text='측정 기록 새로고침',command=self.panel_shown).pack(side='left',padx=4)
@@ -188,6 +195,13 @@ class Comparison:
             self.sides.append(side)
         self.obs.trace_add('write',lambda *_:self.update_result())
         self.panel_shown()
+
+    @property
+    def worker(self):
+        return self.group.worker  # reading images: the hub keeps the tool open until it finishes
+
+    def show_pair(self):
+        self.tabs.select(1)
 
     def add(self):
         files=filedialog.askopenfilenames(filetypes=[('현미경 이미지',' '.join('*'+s for s in sorted(FORMATS))),('모든 파일','*')])
@@ -253,6 +267,7 @@ class Comparison:
         self.status.set('비교표 CSV · 비교 영상 PNG · 비교기록 JSON 저장 완료 · '+folder.name)
 
     def close_panel(self):
+        self.group.close()
         for side in self.sides:side.view.shutdown()
 
 

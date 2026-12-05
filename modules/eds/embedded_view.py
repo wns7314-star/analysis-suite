@@ -9,7 +9,37 @@ from pathlib import Path
 from suite.core import write_json
 
 
+def log(message):
+    """One line in the tool's diagnostic log (stderr is redirected to it)."""
+    import time
+    sys.stderr.write(f"[EDS 화면 {time.strftime('%H:%M:%S')}] {message}\n")
+    sys.stderr.flush()
+
+
+def chromium_flags():
+    """Chromium settings for the embedded EDS page.
+
+    The standalone EDS program showed this page in Edge.  Inside the suite it is drawn
+    by the Chromium bundled with PySide6, whose sandboxed page process is blocked by
+    the security programs on company PCs (the page then never appears).  So:
+      - no Chromium sandbox: this view only ever shows the local EDS page served on
+        127.0.0.1 by this program; outside links always open in the system browser;
+      - no GPU: the page is plain tables and buttons, and some graphics drivers or
+        remote displays cannot be used by the bundled Chromium.
+    """
+    flags = os.environ.get('QTWEBENGINE_CHROMIUM_FLAGS', '').split()
+    for flag in ('--no-sandbox', '--disable-gpu', '--disable-gpu-compositing', '--disable-gpu-rasterization',
+                 '--disable-features=RendererCodeIntegrity'):
+        if flag not in flags:
+            flags.append(flag)
+    os.environ['QTWEBENGINE_DISABLE_SANDBOX'] = '1'
+    os.environ['QTWEBENGINE_CHROMIUM_FLAGS'] = ' '.join(dict.fromkeys(flags))
+    return os.environ['QTWEBENGINE_CHROMIUM_FLAGS']
+
+
 def run(parent_id, context, serve):
+    log('Chromium 옵션: ' + chromium_flags())
+    fail_file = Path(context['ready_file']).with_suffix('').with_suffix('.fail.json')
     if os.name == 'nt':
         import ctypes
         from ctypes import wintypes
@@ -31,6 +61,8 @@ def run(parent_id, context, serve):
     from PySide6.QtWidgets import QApplication, QWidget, QVBoxLayout, QPushButton
     from PySide6.QtWebEngineWidgets import QWebEngineView
 
+    from PySide6.QtCore import QCoreApplication
+    QCoreApplication.setAttribute(Qt.ApplicationAttribute.AA_UseSoftwareOpenGL)
     app = QApplication([sys.argv[0]])
     app.setQuitOnLastWindowClosed(False)
     foreign = QWindow.fromWinId(parent_id)
@@ -52,6 +84,10 @@ def run(parent_id, context, serve):
         nonlocal reference
         if not request.isUserInitiated() or request.requestedUrl().scheme() not in ('https','http'):
             return
+        # Outside pages never open in this sandbox-free view: hand them to the system browser.
+        import webbrowser
+        webbrowser.open(request.requestedUrl().toString())
+        return
         close_reference()
         reference = QWidget(browser)
         layout = QVBoxLayout(reference)
@@ -100,6 +136,27 @@ def run(parent_id, context, serve):
             fit()
         if data.get('refresh'):
             browser.page().runJavaScript('window.refreshProjectTables?.()')
+        if os.environ.get('EDS_VIEW_TEST') == '1':
+            test_command(data)
+    def test_command(data):
+        """Checks only (EDS_VIEW_TEST=1): run page script, press keys as the user would, set the clipboard."""
+        from PySide6.QtGui import QKeyEvent, QImage, QGuiApplication
+        # One answer file per command: a file being read by the check cannot be replaced on Windows.
+        out = Path(context['ready_file']).with_suffix('').with_suffix(f".test-{data.get('id', 'x')}.json")
+        if 'test_js' in data:
+            browser.page().runJavaScript(data['test_js'], 0,
+                                         lambda value: write_json(out, {'id': data['id'], 'value': value}))
+        if 'test_key' in data:  # Ctrl+V into the focused page element, through Qt like a real key press
+            browser.activateWindow()
+            browser.setFocus()
+            target = browser.focusProxy() or browser
+            for kind in (QKeyEvent.Type.KeyPress, QKeyEvent.Type.KeyRelease):
+                QApplication.sendEvent(target, QKeyEvent(kind, Qt.Key.Key_V, Qt.KeyboardModifier.ControlModifier, 'v'))
+            write_json(out, {'id': data['id'], 'value': True})
+        if 'test_clipboard_image' in data:
+            QGuiApplication.clipboard().setImage(QImage(data['test_clipboard_image']))
+            write_json(out, {'id': data['id'], 'value': True})
+
     channel.received.connect(message)
     channel.finished.connect(app.quit)
 
@@ -127,7 +184,8 @@ def run(parent_id, context, serve):
     timer = QTimer()
     def navigate():
         if not server.is_alive():
-            app.exit(2)
+            timer.stop()
+            fail('server', 'EDS 계산 서버가 시작되지 않음')
             return
         if ready.is_file():
             try:
@@ -138,14 +196,47 @@ def run(parent_id, context, serve):
                 app.exit(2)
                 return
             url.setQuery('panel=1')
+            if os.environ.get('EDS_VIEW_FAIL_TEST') == '1':  # used by the checks to rehearse a PC where the page cannot open
+                url = QUrl('http://127.0.0.1:9/')
+            state['url'] = url
             browser.load(url)
             timer.stop()
     timer.timeout.connect(navigate)
     timer.start(50)
+    state = {'tries': 0, 'shown': False, 'url': None}
+
+    def fail(reason, detail):
+        log(f'화면을 열지 못했습니다 · {reason} · {detail}')
+        write_json(fail_file, {'reason': reason, 'detail': detail})
+        app.exit(3)
+
+    def crashed(status, code):
+        log(f'화면 프로세스 종료 · 상태 {status} · 코드 {code}')
+        if 'Normal' in str(status):
+            return  # a page that failed to load also ends its process normally; loaded() handles that
+        if state['tries'] < 2:
+            state['tries'] += 1
+            QTimer.singleShot(800, lambda: browser.load(state['url']))
+        else:
+            fail('render', f'화면 프로세스가 반복해서 종료됨 (상태 {status}, 코드 {code})')
+    browser.page().renderProcessTerminated.connect(crashed)
+
     def loaded(ok):
         if not ok:
-            app.exit(3)
+            if state['shown']:
+                log('페이지 이동 실패(무시) · ' + browser.url().toString()[:80])
+                return
+            state['tries'] += 1
+            log(f'페이지 열기 실패 {state["tries"]}회')
+            if state['tries'] <= 3:
+                QTimer.singleShot(700, lambda: browser.load(state['url']))
+            else:
+                fail('load', '내장 브라우저가 로컬 EDS 페이지를 열지 못함')
             return
+        if state['shown']:
+            return
+        state['shown'] = True
+        log('페이지 열림')
         attach()
         browser.show()
         attach()
@@ -166,6 +257,12 @@ def run(parent_id, context, serve):
     browser.loadFinished.connect(loaded)
     threading.Thread(target=read_commands,daemon=True).start()
     result = app.exec()
+    log(f'화면 종료 (코드 {result})')
     browser.hide()
     browser.close()
-    return result
+    # The stdin reader thread is still blocked on a read; a normal interpreter shutdown
+    # would then abort with "could not acquire lock for <stdin>".  Results are already
+    # committed by the server, so leave directly.
+    sys.stdout.flush()
+    sys.stderr.flush()
+    os._exit(result)

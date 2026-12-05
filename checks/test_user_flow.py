@@ -1,6 +1,8 @@
 """User-facing flow added in 2026-12: progress overview, photo + value ledger,
 combined case report, OCR -> direct measurement hand-off and DIDOV verdicts."""
 from __future__ import annotations
+import os
+os.environ.setdefault('ANALYSIS_PRELAUNCH','0')  # hubs in checks start EDS only when a check asks for it
 
 import json
 import sys
@@ -254,7 +256,7 @@ class HubFlow(unittest.TestCase):
                 hub.reload_projects(case.id)
                 root.update()
                 groups = [hub.tool_tree.item(i, "text") for i in hub.tool_tree.get_children()]
-                self.assertEqual([g.split()[-1] for g in groups], ["정리", "측정", "성분", "비교·판단", "리포트"])
+                self.assertEqual([g.split()[-1] for g in groups], ["정리", "측정", "성분", "비교·판단"])
                 self.assertTrue(hub.tool_tree.item("ocr", "text").startswith("✓"))
                 self.assertFalse(hub.tool_tree.item("image", "text").startswith("✓"))
                 self.assertEqual(hub.metrics[2].get(), "2/6")
@@ -299,3 +301,20 @@ class HubFlow(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)
+
+
+class Warmup(unittest.TestCase):
+    """The tools' libraries load in the background so the first switch to a tool is fast."""
+
+    def test_libraries_load_in_background(self):
+        import subprocess
+        code = ("import sys, threading; sys.path.insert(0, sys.argv[1]);"
+                "from suite import warmup; t = warmup.start(); assert warmup.start() is None; t.join(120);"
+                "import onnxruntime;"
+                "print(warmup.state['finished'], len(warmup.state['done']), warmup.state['failed'],"
+                " 'tkinter' in sys.modules)")
+        out = subprocess.run([sys.executable, "-c", code, str(BASE)], capture_output=True, text=True, timeout=180)
+        self.assertEqual(out.returncode, 0, out.stderr)
+        self.assertTrue(out.stdout.startswith("True "), out.stdout)
+        self.assertIn("[]", out.stdout)          # every library loaded
+        self.assertTrue(out.stdout.rstrip().endswith("False"), out.stdout)  # no Tk touched off the window thread
