@@ -79,7 +79,7 @@ def main(argv=None, application_class=Application):
   def do_GET(self):
    if not self.authorized(): return self.send(403,{'error':'접근이 허용되지 않습니다.'})
    name=urlsplit(self.path).path[len(token)+2:] or 'index.html'
-   types={'index.html':'text/html; charset=utf-8','app.js':'text/javascript; charset=utf-8','compare.js':'text/javascript; charset=utf-8','compare.css':'text/css; charset=utf-8','studio.css':'text/css; charset=utf-8','style.css':'text/css; charset=utf-8','font.woff2':'font/woff2'}
+   types={'index.html':'text/html; charset=utf-8','app.js':'text/javascript; charset=utf-8','compare.js':'text/javascript; charset=utf-8','compare.css':'text/css; charset=utf-8','studio.css':'text/css; charset=utf-8','astryx.css':'text/css; charset=utf-8','style.css':'text/css; charset=utf-8','font.woff2':'font/woff2'}
    if name not in types: return self.send(404,{'error':'파일이 없습니다.'})
    self.send(200,(ROOT/'web'/name).read_bytes(),types[name])
   def do_POST(self):

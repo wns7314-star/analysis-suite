@@ -1,0 +1,70 @@
+/* Neutral look shared with the analysis workspace.
+   Tokens from the Astryx Neutral theme (Meta, MIT licence): monochrome base, white cards on
+   #f1f1f1, near-black primary actions, 10px controls / 12px cards, colour only for meaning. */
+:root,html.suite-embedded{
+ --ax-body:#f1f1f1;--ax-card:#fff;--ax-subtle:#f7f7f7;--ax-ink:#1b1b1b;--ax-muted:#5e5e5e;--ax-faint:#919191;
+ --ax-line:#e2e2e2;--ax-control:#c6c6c6;--ax-hover:#ebebeb;--ax-selected:#e2e2e2;
+ --ax-info:#0074e2;--ax-info-soft:#e8f2ff;--ax-info-ink:#003978;
+ --ax-good:#198100;--ax-good-soft:#e7f4e4;--ax-good-ink:#00490b;--ax-bad:#c9303a;--ax-bad-soft:#ffeceb;--ax-bad-ink:#76000c;
+ --ax-warn-soft:#fdf1cc;--ax-warn-ink:#4b3900;
+ --ax-r-inner:6px;--ax-r-el:10px;--ax-r-card:12px;
+ --ax-shadow:0 2px 4px rgb(0 0 0/5%),0 4px 8px rgb(0 0 0/6%);
+ --ink:var(--ax-ink);--muted:var(--ax-muted);--line:var(--ax-line);--border:var(--ax-line);
+ --purple:var(--ax-ink);--purple-dark:#000;--purple-soft:var(--ax-selected);--soft:var(--ax-subtle);
+ --normal:#2f7d33;--normal-soft:var(--ax-good-soft);--defect:#b4510f}
+body{background:var(--ax-body)!important;color:var(--ax-ink)}
+h1,h2,h3,.studio-page-header h1{color:var(--ax-ink);letter-spacing:-.4px}
+.muted,small,.input-help,.footnote{color:var(--ax-muted)}
+/* controls */
+button{background:var(--ax-card);border:1px solid var(--ax-control);border-radius:var(--ax-r-el);color:var(--ax-ink);font-weight:500}
+button:hover{background:var(--ax-hover);border-color:var(--ax-control)}
+button.primary,#cmp-run,button[data-action=run],.capture-buttons .primary{background:var(--ax-ink)!important;border-color:var(--ax-ink)!important;color:#fff!important}
+button.primary:hover,#cmp-run:hover{background:#303030!important}
+input,select,textarea{border:1px solid var(--ax-control);border-radius:var(--ax-r-el);background:var(--ax-card);color:var(--ax-ink)}
+input[readonly]{background:var(--ax-subtle);border-color:var(--ax-line);color:var(--ax-muted)}
+button:focus-visible,input:focus,input:focus-visible,select:focus,select:focus-visible,textarea:focus{outline:2px solid var(--ax-info);outline-offset:1px}
+input[type=checkbox],input[type=radio]{accent-color:var(--ax-ink)!important}
+/* top bar: white, hairline, black active pill */
+.studio-topbar,html.suite-embedded .studio-topbar{background:var(--ax-card)!important;color:var(--ax-ink)!important;border-bottom:1px solid var(--ax-line)!important;box-shadow:none}
+.studio-topbar *{color:inherit}
+.studio-brand strong{color:var(--ax-ink)!important}
+.studio-mark i{background:#6a6a6a!important}.studio-mark i+i{background:var(--ax-ink)!important}
+.studio-nav button{color:var(--ax-muted)!important;border-radius:var(--ax-r-el);background:transparent}
+.studio-nav button:hover{background:var(--ax-hover)!important}
+.studio-nav button.active{background:var(--ax-ink)!important;color:#fff!important;font-weight:600}
+.studio-status{color:var(--ax-muted)!important}.studio-status .dot{background:var(--ax-good)!important}
+.studio-subnav{background:var(--ax-card)!important;border-bottom:1px solid var(--ax-line)!important}
+.studio-subnav button,.studio-subnav .nav{color:var(--ax-muted)!important;border-radius:var(--ax-r-inner)}
+.studio-subnav .nav.active{background:var(--ax-selected)!important;color:var(--ax-ink)!important}
+/* cards */
+.card,.cmp-comparison-card,.cmp-editor-card,.cmp-editor{background:var(--ax-card);border:1px solid var(--ax-line)!important;border-radius:var(--ax-r-card)!important;box-shadow:var(--ax-shadow)!important}
+.cmp-editor{border-top:1px solid var(--ax-line)!important}
+.pill,.header-chip,.eyebrow{border-radius:999px}
+/* steps */
+.studio-steps span{background:var(--ax-card)!important;border:1px solid var(--ax-line);color:var(--ax-muted)}
+.studio-steps b{color:var(--ax-faint)!important}
+.studio-steps>span.active{background:var(--ax-ink)!important;border-color:var(--ax-ink)!important;color:#fff!important}
+.studio-steps>span.active b{color:#c6c6c6!important}
+.studio-steps i{background:var(--ax-control)!important}
+.segmented button.active,.cmp-controls button.active{background:var(--ax-ink)!important;border-color:var(--ax-ink)!important;color:#fff!important}
+#cmp-tabs button.active,html.suite-embedded #cmp-tabs button.active{background:var(--ax-selected)!important;color:var(--ax-ink)!important;border-color:var(--ax-ink)!important}
+/* tables */
+table th,.cmp-input-table th{background:var(--ax-subtle)!important;color:var(--ax-muted)!important;border-color:var(--ax-line)!important}
+.cmp-input-table tfoot th,.cmp-input-table tfoot td,html.suite-embedded .cmp-input-table tfoot th,html.suite-embedded .cmp-input-table tfoot td,html.suite-embedded .studio-delta>b{background:var(--ax-subtle)!important;color:var(--ax-ink)!important}
+.candidate-table tr.selected,.cmp-selected{background:var(--ax-info-soft)!important}
+.cmp-editor-tools select{background:var(--ax-card)!important;border-color:var(--ax-control)!important;color:var(--ax-ink)!important}
+/* results */
+.hero,html.suite-embedded .hero{background:var(--ax-ink)!important;border-radius:var(--ax-r-card)}
+.hero .pill{background:#303030!important;border-color:#525252!important;color:#e2e2e2!important}
+.hero .score b{color:#fff!important}
+.bar,.legend i{background:var(--ax-ink)!important}
+#toast{background:var(--ax-ink)!important;border-radius:var(--ax-r-el)}
+dialog{border:1px solid var(--ax-line);border-radius:var(--ax-r-card);box-shadow:0 8px 32px rgb(0 0 0/18%)}
+.capture-box{border-radius:var(--ax-r-el);border-color:var(--ax-control)!important;background:var(--ax-subtle)!important}
+.capture-box.drag{border-color:var(--ax-info)!important;background:var(--ax-info-soft)!important}
+.capture-info.good{background:var(--ax-good-soft)!important;color:var(--ax-good-ink)!important}
+.capture-info.bad{background:var(--ax-bad-soft)!important;color:var(--ax-bad-ink)!important}
+.capture-info.warn{background:var(--ax-warn-soft)!important;color:var(--ax-warn-ink)!important}
+.capture-info.busy{background:var(--ax-info-soft)!important;color:var(--ax-info-ink)!important}
+h1,.intro h1,main h1{color:var(--ax-ink)!important}
+input[readonly],.cmp-input-table input[readonly]{background:var(--ax-subtle)!important;border-color:var(--ax-line)!important;color:var(--ax-muted)!important}

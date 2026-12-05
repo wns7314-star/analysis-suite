@@ -46,7 +46,7 @@ EXAMPLE_PREFIX = "예제 · "
 # The five DIDOV stages, shown as plain Korean sub-tabs of '세부 근거'.
 STAGE_NAMES = {"Define": "1 분석 대상", "Identify": "2 제외·변환", "Design": "3 차트·방법",
                "Optimize": "4 값 표", "Verify": "5 검증"}
-LEVEL_COLORS = {CLEAR: ("#b3261e", "#fdecea"), CALM: ("#1e7b4f", "#e6f4ec"), HOLD: ("#9a6400", "#fff4dc")}
+LEVEL_COLORS = {CLEAR: (theme.RED_INK, theme.RED_SOFT), CALM: (theme.GREEN_INK, theme.GREEN_SOFT), HOLD: (theme.YELLOW_INK, theme.YELLOW_SOFT)}
 
 
 class App:
@@ -224,7 +224,7 @@ class App:
         self.verdict_tab = tk.Frame(self.tabs, bg=theme.PAPER, padx=16, pady=14)
         self.tabs.add(self.verdict_tab, text="결과")
         family = theme.font_family(parent)
-        self.badge = tk.Label(self.verdict_tab, text="분석 전", bg="#eef1f4", fg=theme.MUTED,
+        self.badge = tk.Label(self.verdict_tab, text="분석 전", bg=theme.BG, fg=theme.MUTED,
                               font=(family, 11, "bold"), padx=10, pady=3)
         self.badge.pack(anchor="w")
         self.headline = tk.Label(self.verdict_tab, text="설정 탭에서 ‘분석 요청’을 누르면 결론이 여기에 표시됩니다.",
@@ -266,7 +266,7 @@ class App:
                 pic = ttk.Label(f)
                 pic.pack()
             else:
-                pic = tk.Canvas(f, height=110, background="#f5faf8", highlightthickness=0)
+                pic = tk.Canvas(f, height=110, background=theme.SUBTLE, highlightthickness=0)
                 pic.pack(fill="x")
             txt = tk.Text(f, wrap="word", height=5, relief="flat")
             txt.pack(fill="both", expand=True)
@@ -410,7 +410,7 @@ class App:
 
     def show_verdict(self, r):
         v = verdict(r)
-        fg, bg = LEVEL_COLORS.get(v["level"], (theme.BLUE, "#e5efff"))
+        fg, bg = LEVEL_COLORS.get(v["level"], (theme.BLUE_INK, theme.BLUE_SOFT))
         self.badge.configure(text=v["label"], fg=fg, bg=bg)
         self.headline.configure(text=v["headline"])
         self.evidence.configure(text="\n".join("•  " + e for e in v["evidence"]))
@@ -494,7 +494,7 @@ class App:
                 else:
                     pic.configure(image="")
                 self.set_text(txt, "")
-            self.badge.configure(text="다시 분석 필요", fg=theme.MUTED, bg="#eef1f4")
+            self.badge.configure(text="다시 분석 필요", fg=theme.MUTED, bg=theme.BG)
             self.headline.configure(text="설정이 바뀌었습니다. 분석 요청을 다시 누르세요.")
             self.evidence.configure(text="")
             self.advice.configure(text="")
@@ -755,9 +755,9 @@ class App:
                 view.configure(height=max(32, len(data) * 22))
                 for i, (k, v) in enumerate(data):
                     top = i * 22 + 3
-                    view.create_text(8, top, anchor="nw", text=k + "   " + fmt(v), fill="#234c46")
+                    view.create_text(8, top, anchor="nw", text=k + "   " + fmt(v), fill=theme.INK)
                     view.create_rectangle(
-                        205, top + 4, 205 + abs(v) / scale * 210, top + 12, fill="#378b7c", outline=""
+                        205, top + 4, 205 + abs(v) / scale * 210, top + 12, fill=theme.MUTED, outline=""
                     )
         self.show_verdict(r)
         self.picture()

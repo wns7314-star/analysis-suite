@@ -46,7 +46,7 @@ class EDSPanel:
         self.mode = None            # 'embedded' | 'browser'
         self.attempt = 0
         self.loaded = False
-        self.surface = tk.Frame(parent, width=400, height=300, background='#f0f5f8')
+        self.surface = tk.Frame(parent, width=400, height=300, background='#f1f1f1')
         self.surface.pack(fill='both', expand=True)
         self.notice = ttk.Frame(self.surface, padding=20)
         self.notice.place(relx=.5, rely=.5, anchor='center')
@@ -60,7 +60,7 @@ class EDSPanel:
         self.remember = tk.BooleanVar(self.surface, bool(load_preference().get('browser')))
         self.remember_box = ttk.Checkbutton(self.notice, text='이 PC에서는 다음부터 바로 브라우저로 열기',
                                             variable=self.remember, command=self.save_choice)
-        self.detail = ttk.Label(self.notice, text='', foreground='#6b6b6b', wraplength=620, justify='center')
+        self.detail = ttk.Label(self.notice, text='', foreground='#5e5e5e', wraplength=620, justify='center')
         self.surface.bind('<Configure>', self.schedule_resize)
         self.surface.bind('<Destroy>', self.on_destroy)
         self.timer = parent.after_idle(self.start)
