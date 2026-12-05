@@ -44,4 +44,4 @@ Windows x64용 분석 결과 통합 프로그램입니다. 분석 건에 사진�
 기준 배포본 SHA-256은 `67688f60c9974d3f33d8ebcd7a655ebb0d71d2aac2482fc6779fe9d2fd27c29c`입니다. 배포본에서 가져온 앱 소스, 테스트, UI 자산, 사용 안내 77개를 배포본 내부 파일 해시와 대조했습니다.
 
 ## 화면 스타일 출처
-- 색·모서리·그림자 값은 [Astryx](https://github.com/meta/astryx) Stone·Matcha·Butter 테마(MIT License, Copyright (c) 2026 Meta Platforms, Inc.)의 토큰을 참고했습니다. 코드는 가져오지 않았고 값만 Tk 테마(`suite/theme.py`)와 EDS 화면(`modules/eds/web/astryx.css`)에 옮겼습니다.
+- 색·모서리·그림자 값은 [Astryx](https://github.com/meta/astryx) Butter 테마(기본, `ANALYSIS_THEME`로 stone·matcha 선택 가능)(MIT License, Copyright (c) 2026 Meta Platforms, Inc.)의 토큰을 참고했습니다. 코드는 가져오지 않았고 값만 Tk 테마(`suite/theme.py`)와 EDS 화면(`modules/eds/web/astryx.css`)에 옮겼습니다.

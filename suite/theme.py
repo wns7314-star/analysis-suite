@@ -92,9 +92,9 @@ PALETTES = {
         "YELLOW_INK": "#443c00"
     }
 }
-THEME = os.environ.get('ANALYSIS_THEME', 'stone')
+THEME = os.environ.get('ANALYSIS_THEME', 'butter')
 if THEME not in PALETTES:
-    THEME = 'stone'
+    THEME = 'butter'
 globals().update(PALETTES[THEME])
 # Older names still used by the tools
 NAVY = ACCENT
