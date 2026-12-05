@@ -68,7 +68,7 @@ class GroupPanel:
             tree.column('state', width=72, anchor='center')
             tree.pack(fill='both', expand=True)
             tree.bind('<<TreeviewSelect>>', lambda _e, s=side: self.selected(s))
-            tree.tag_configure('failed', foreground='#b3452a')
+            tree.tag_configure('failed', foreground=theme.RED)
             self.lists[side] = tree
         ref = ttk.Frame(left)
         ref.pack(fill='x')
@@ -76,7 +76,7 @@ class GroupPanel:
         self.reference_box = ttk.Combobox(ref, textvariable=self.reference_choice, state='readonly', width=16)
         self.reference_box.pack(side='left', fill='x', expand=True, padx=4)
         self.reference_box.bind('<<ComboboxSelected>>', lambda _e: self.choose_reference())
-        self.preview = tk.Canvas(left, background='#1f2a2e', highlightthickness=0, height=220)
+        self.preview = tk.Canvas(left, background=theme.INK, highlightthickness=0, height=220)
         self.preview.pack(fill='both', expand=True, pady=(4, 0))
         self.preview.bind('<Configure>', lambda _e: self.draw_preview())
         self.preview_index = None
@@ -86,7 +86,7 @@ class GroupPanel:
         result.pack(fill='x')
         family = theme.font_family(parent)
         ttk.Label(result, textvariable=self.headline, wraplength=760, font=(family, 12, 'bold'),
-                  foreground=theme.RAIL_INK).pack(fill='x')
+                  foreground=theme.INK).pack(fill='x')
         self.detail = tk.Text(result, height=5, wrap='word', relief='flat', background=theme.PAPER,
                               font=(family, 9), foreground=theme.INK)
         self.detail.pack(fill='x', pady=(4, 0))
@@ -104,8 +104,8 @@ class GroupPanel:
             self.item_tree.column(c, width=w, anchor='w' if c in ('name', 'verdict') else 'center', stretch=c == 'name')
         self.item_tree.pack(fill='both', expand=True)
         self.item_tree.bind('<Double-1>', self.rename)
-        self.item_tree.tag_configure('diff', foreground='#b3452a', font=(family, 9, 'bold'))
-        self.item_tree.tag_configure('trend', foreground='#a06a00')
+        self.item_tree.tag_configure('diff', foreground=theme.RED, background=theme.RED_SOFT, font=(family, 9, 'bold'))
+        self.item_tree.tag_configure('trend', foreground=theme.YELLOW_INK, background=theme.YELLOW_SOFT)
         self.item_tree.tag_configure('na', foreground=theme.MUTED)
 
         values = ttk.LabelFrame(right, text='이미지별 측정값 · 값을 두 번 눌러 고치기 (비우면 제외) · 노란 줄: 판독 확인 필요', padding=3)
@@ -117,8 +117,8 @@ class GroupPanel:
         scroll.pack(fill='x')
         self.value_tree.bind('<Double-1>', self.edit_value)
         self.value_tree.bind('<<TreeviewSelect>>', lambda _e: self.value_selected())
-        self.value_tree.tag_configure('review', background='#fff2cc')
-        self.value_tree.tag_configure('defect', foreground='#8a3b20')
+        self.value_tree.tag_configure('review', background=theme.YELLOW_SOFT)
+        self.value_tree.tag_configure('defect', foreground=theme.RED_INK)
 
         self.refresh()
         if any(e.get('status') == 'pending' for e in self.state['entries']):

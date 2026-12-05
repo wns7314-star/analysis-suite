@@ -90,21 +90,21 @@ class Hub:
 
     def _widgets(self):
         theme.apply(self.root)
-        left=tk.Frame(self.root,bg=theme.RAIL,width=212,padx=12,pady=16)
+        left=tk.Frame(self.root,bg=theme.RAIL,width=220,padx=12,pady=16,highlightbackground=theme.LINE,highlightthickness=1)
         left.pack(side='left',fill='y')
         left.pack_propagate(False)
         brand=tk.Frame(left,bg=theme.RAIL)
         brand.pack(fill='x',pady=(0,25))
         theme.mark(brand, rail=True).pack(side='left')
         tk.Label(brand,text='분석 워크스페이스',bg=theme.RAIL,fg=theme.RAIL_INK,
-                 font=(theme.font_family(self.root),12,'bold')).pack(side='left',padx=4)
+                 font=(theme.font_family(self.root),12,'bold')).pack(side='left',padx=6)
         self.home_button=ttk.Button(left,text='진행 현황 · 결과',command=self.show_overview)
         self.home_button.pack(fill='x',pady=(0,16))
-        tk.Label(left,text='분석 도구\n필요한 도구만 골라 쓰세요',bg=theme.RAIL,fg=theme.RAIL_MUTED,justify='left').pack(anchor='w',padx=8,pady=(0,6))
+        tk.Label(left,text='분석 도구\n필요한 도구만 골라 쓰세요',bg=theme.RAIL,fg=theme.RAIL_MUTED,justify='left',font=(theme.font_family(self.root),9)).pack(anchor='w',padx=8,pady=(0,6))
         self.tool_tree=ttk.Treeview(left,show='tree',style='Rail.Treeview',height=5,selectmode='browse')
         self.tool_tree.column('#0',width=176,minwidth=80)
-        self.tool_tree.tag_configure('group',foreground=theme.RAIL_MUTED,font=(theme.font_family(self.root),9))
-        self.tool_tree.tag_configure('done',foreground='#1e7b4f')
+        self.tool_tree.tag_configure('group',foreground=theme.FAINT,font=(theme.font_family(self.root),9,'bold'))
+        self.tool_tree.tag_configure('done',foreground=theme.GREEN)
         scroll=ttk.Scrollbar(left,orient='vertical',command=self.tool_tree.yview)
         def scroll_tools(first,last):
             if float(first)>0 or float(last)<1:
@@ -114,11 +114,11 @@ class Hub:
             scroll.set(first,last)
         self.tool_tree.configure(yscrollcommand=scroll_tools)
         self.tool_tree.pack(fill='both',expand=True)
-        shell=ttk.Frame(self.root,padding=(17,12),style='Page.TFrame')
+        shell=ttk.Frame(self.root,padding=(20,14),style='Page.TFrame')
         shell.pack(fill='both',expand=True)
-        bar=ttk.Frame(shell,padding=(10,7))
-        bar.pack(fill='x',pady=(0,10))
-        ttk.Label(bar,text='분석 건').pack(side='left',padx=(0,8))
+        bar=tk.Frame(shell,bg=theme.PAPER,padx=12,pady=8,highlightbackground=theme.LINE,highlightthickness=1)
+        bar.pack(fill='x',pady=(0,12))
+        tk.Label(bar,text='분석 건',bg=theme.PAPER,fg=theme.MUTED).pack(side='left',padx=(0,8))
         self.combo=ttk.Combobox(bar,state='readonly',width=24)
         self.combo.pack(side='left',fill='x',expand=True)
         self.combo.bind('<<ComboboxSelected>>',lambda _:self.select_project(self.combo.current()))
@@ -154,17 +154,17 @@ class Hub:
         self.counts=tk.StringVar()
         tk.Label(right,textvariable=self.counts,bg=theme.BG,fg=theme.MUTED,anchor='w').pack(fill='x')
         self.next_text=tk.StringVar()
-        tk.Label(right,textvariable=self.next_text,bg='#e5efff',fg='#123f76',anchor='w',justify='left',
-                 padx=12,pady=8,font=(family,10,'bold'),wraplength=900).pack(fill='x',pady=(6,8))
+        tk.Label(right,textvariable=self.next_text,bg=theme.BLUE_SOFT,fg=theme.BLUE_INK,anchor='w',justify='left',
+                 padx=14,pady=10,font=(family,10,'bold'),wraplength=900).pack(fill='x',pady=(6,8))
         self.step_cards={}
         grid=tk.Frame(right,bg=theme.BG)
         grid.pack(fill='x',pady=(0,8))
         for i,(group,tool_id) in enumerate(case_results.STEPS):
             card=tk.Frame(grid,bg=theme.PAPER,highlightbackground=theme.LINE,highlightthickness=1,
-                          padx=12,pady=8,cursor='hand2')
+                          padx=14,pady=10,cursor='hand2')
             card.grid(row=i//3,column=i%3,sticky='nsew',padx=(0,6 if i%3<2 else 0),pady=(0,6))
             grid.columnconfigure(i%3,weight=1,uniform='step')
-            step=tk.Label(card,text=group,bg=theme.PAPER,fg=theme.MUTED,anchor='w')
+            step=tk.Label(card,text=group,bg=theme.PAPER,fg=theme.FAINT,anchor='w',font=(family,9,'bold'))
             step.pack(fill='x')
             title=tk.Label(card,text=tool_id,bg=theme.PAPER,fg=theme.INK,anchor='w',font=(family,11,'bold'))
             title.pack(fill='x')
@@ -262,8 +262,8 @@ class Hub:
             st=status.get(tool_id,{})
             if st.get('done'):
                 done+=1
-                state.configure(text='✓ 완료 · '+st.get('summary',''),fg='#1e7b4f')
-                card.configure(highlightbackground='#8cc9a8')
+                state.configure(text='✓ 완료 · '+st.get('summary',''),fg=theme.GREEN_INK)
+                card.configure(highlightbackground='#9fcf97')
             else:
                 state.configure(text='미진행 · 필요할 때만 사용',fg=theme.MUTED)
                 card.configure(highlightbackground=theme.LINE)

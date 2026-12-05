@@ -11,6 +11,16 @@ from storage import Store, export_csv, export_html
 from comparison import compare, validate_project, export_comparison_csv, export_comparison_html
 ROOT=Path(__file__).resolve().parent
 
+def theme_css():
+ """Colour tokens of the workspace theme (suite/theme.py), empty when it cannot be read."""
+ try:
+  import sys
+  base=str(ROOT.parents[1])
+  if base not in sys.path: sys.path.append(base)
+  from suite.theme import css_variables
+  return '\n'+css_variables()+'\n'
+ except Exception:
+  return ''
 def data_directory():
  return Path(os.environ.get('EDS_DATA_DIR') or (Path(os.environ.get('LOCALAPPDATA',Path.home()/'.local/share'))/'EDS_Material_Assistant'))
 class Application:
@@ -79,9 +89,11 @@ def main(argv=None, application_class=Application):
   def do_GET(self):
    if not self.authorized(): return self.send(403,{'error':'접근이 허용되지 않습니다.'})
    name=urlsplit(self.path).path[len(token)+2:] or 'index.html'
-   types={'index.html':'text/html; charset=utf-8','app.js':'text/javascript; charset=utf-8','compare.js':'text/javascript; charset=utf-8','compare.css':'text/css; charset=utf-8','studio.css':'text/css; charset=utf-8','style.css':'text/css; charset=utf-8','font.woff2':'font/woff2'}
+   types={'index.html':'text/html; charset=utf-8','app.js':'text/javascript; charset=utf-8','compare.js':'text/javascript; charset=utf-8','compare.css':'text/css; charset=utf-8','studio.css':'text/css; charset=utf-8','astryx.css':'text/css; charset=utf-8','style.css':'text/css; charset=utf-8','font.woff2':'font/woff2'}
    if name not in types: return self.send(404,{'error':'파일이 없습니다.'})
-   self.send(200,(ROOT/'web'/name).read_bytes(),types[name])
+   body=(ROOT/'web'/name).read_bytes()
+   if name=='astryx.css': body+=theme_css().encode()  # the workspace's colour theme, last so it wins
+   self.send(200,body,types[name])
   def do_POST(self):
    if not self.authorized() or self.headers.get('X-EDS-Token')!=token or self.headers.get('Origin',origin)!=origin: return self.send(403,{'error':'접근이 허용되지 않습니다.'})
    action=urlsplit(self.path).path[len(token)+2:]

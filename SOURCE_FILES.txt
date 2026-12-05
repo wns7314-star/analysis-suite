@@ -43,6 +43,7 @@ modules/eds/tests/test_capture_ocr.py
 modules/eds/tests/test_comparison.py
 modules/eds/tests/test_core.py
 modules/eds/web/app.js
+modules/eds/web/astryx.css
 modules/eds/web/compare.css
 modules/eds/web/compare.js
 modules/eds/web/font.woff2
