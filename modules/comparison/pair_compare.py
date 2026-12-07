@@ -128,10 +128,37 @@ def difference(a_image, aligned, mask, threshold):
 # --------------------------------------------------------------------------- measurements
 @dataclass
 class PairRow:
-    axis: str = AXES[2]
+    """One measured feature on A and on B.  Each side keeps its own direction and kind of
+    measurement; values are compared only when direction, unit and kind agree (or the user
+    confirmed that two differently named measurements are the same feature)."""
+    axis: str = AXES[2]            # direction on A
     a: list | None = None          # two points in A pixels
     b: list | None = None          # two points in B pixels
     source: str = '이 화면'
+    axis_b: str | None = None      # direction on B (None: same as A)
+    kind_a: str = DISTANCE         # kind of measurement as saved (CD, Depth, ...)
+    kind_b: str | None = None      # None: same as A
+    confirmed: bool = False        # user confirmed the pair although the kinds differ
+
+    @property
+    def axis_a(self):
+        return self.axis
+
+    @property
+    def b_axis(self):
+        return self.axis_b or self.axis
+
+    @property
+    def b_kind(self):
+        return self.kind_b or self.kind_a
+
+    @property
+    def needs_confirmation(self):
+        return self.a is not None and self.b is not None and self.kind_a != self.b_kind and not self.confirmed
+
+
+def short_kind(kind):
+    return (kind or '').split(' ·')[0]
 
 
 def line_value(points, axis, scale):
@@ -143,14 +170,40 @@ def line_value(points, axis, scale):
     return math.hypot(q[0] - p[0], q[1] - p[1])
 
 
-def row_values(row: PairRow, a: Picture, b: Picture):
-    va = line_value(row.a, row.axis, a.scale)
-    vb = line_value(row.b, row.axis, b.scale)
+def compare_row(row: PairRow, a: Picture, b: Picture):
+    """Both values (each with its own direction and scale) and, only when the two are
+    really the same kind of quantity, the difference B − A; otherwise the reason."""
+    va = line_value(row.a, row.axis_a, a.scale)
+    vb = line_value(row.b, row.b_axis, b.scale)
     diff = pct = None
-    if va is not None and vb is not None and a.unit == b.unit:
+    reason = ''
+    if va is None and vb is None:
+        reason = '측정 없음'
+    elif va is None:
+        reason = '정상 A 측정이 없어 비교할 수 없음'
+    elif vb is None:
+        reason = '불량 B 측정이 없어 비교할 수 없음'
+    elif row.needs_confirmation:
+        reason = f'측정 종류가 달라(A {short_kind(row.kind_a)} · B {short_kind(row.b_kind)}) 같은 부분인지 확인 필요'
+    elif row.axis_a != row.b_axis:
+        reason = f'측정 방향이 달라 비교할 수 없음 (A {row.axis_a} · B {row.b_axis})'
+    elif a.unit != b.unit:
+        reason = f'단위가 달라 비교할 수 없음 (A {a.unit} · B {b.unit}: 축척이 없는 쪽을 확인하세요)'
+    else:
         diff = vb - va
         pct = diff / va * 100 if va else None
-    return va, vb, diff, pct
+    return dict(a_value=va, b_value=vb, unit_a=a.unit, unit_b=b.unit, axis_a=row.axis_a, axis_b=row.b_axis,
+                kind_a=row.kind_a, kind_b=row.b_kind, difference=diff, percent=pct,
+                comparable=diff is not None, reason=reason)
+
+
+def row_values(row: PairRow, a: Picture, b: Picture):
+    r = compare_row(row, a, b)
+    return r['a_value'], r['b_value'], r['difference'], r['percent']
+
+
+def axis_text(axis_a, axis_b):
+    return axis_a if axis_a == axis_b else f'A {axis_a} · B {axis_b}'
 
 
 def fmt(value, unit):
@@ -162,7 +215,8 @@ def fmt(value, unit):
 
 
 def rows_from_records(records, a: Picture, b: Picture):
-    """Lines saved in 직접 측정 for these two images, paired by their number."""
+    """Lines saved in 직접 측정 for these two images, paired by their number.  Each side keeps
+    its own direction and kind; a pair whose kinds differ waits for the user's confirmation."""
     def lines(picture):
         found = records.get((picture.digest, 1, picture.image.size), [])
         return [r for r in found[0].rows if len(r['points']) == 2] if found else []
@@ -171,8 +225,12 @@ def rows_from_records(records, a: Picture, b: Picture):
     for i in range(max(len(la), len(lb))):
         ra = la[i] if i < len(la) else None
         rb = lb[i] if i < len(lb) else None
-        axis = (ra or rb)['axis'] or AXES[2]
-        out.append(PairRow(axis, ra['points'] if ra else None, rb['points'] if rb else None, '직접 측정 기록'))
+        first = ra or rb
+        out.append(PairRow(axis=(first.get('axis') or AXES[2]), a=ra['points'] if ra else None,
+                           b=rb['points'] if rb else None, source='직접 측정 기록',
+                           axis_b=(rb.get('axis') or AXES[2]) if rb else None,
+                           kind_a=first.get('mode') or DISTANCE,
+                           kind_b=(rb.get('mode') or DISTANCE) if rb else None))
     return out
 
 
@@ -227,17 +285,17 @@ def save_pair(project, a: Picture, b: Picture, ratio, offset, rows, threshold, n
     changed, percent = difference(a.image, aligned, mask, threshold)
     table = []
     for n, row in enumerate(rows, 1):
-        va, vb, diff, pct = row_values(row, a, b)
-        table.append(dict(number=n, axis=row.axis, source=row.source, a_points=row.a, b_points=row.b,
-                          a_value=va, b_value=vb, unit_a=a.unit, unit_b=b.unit, difference=diff, percent=pct))
+        r = compare_row(row, a, b)
+        table.append(dict(number=n, axis=axis_text(r['axis_a'], r['axis_b']), source=row.source,
+                          a_points=row.a, b_points=row.b, confirmed=row.confirmed, **r))
     root = project.output_dir('comparison')
     ident = uuid.uuid4().hex
     target = root / (datetime.now().strftime('%Y%m%d_%H%M%S') + '_겹쳐_' + ident[:6])
     temp = root / ('.' + ident)
     temp.mkdir(parents=True)
     try:
-        a_lines = [(t['number'], t['axis'], t['a_points'], fmt(t['a_value'], a.unit)) for t in table]
-        b_lines = [(t['number'], t['axis'], t['b_points'], fmt(t['b_value'], b.unit)) for t in table]
+        a_lines = [(t['number'], t['axis_a'], t['a_points'], fmt(t['a_value'], a.unit)) for t in table]
+        b_lines = [(t['number'], t['axis_b'], t['b_points'], fmt(t['b_value'], b.unit)) for t in table]
         left = draw_lines(a.image, a_lines, '#25e4cf')
         right = draw_lines(b.image, b_lines, '#ff9f5a')
         side_by_side(left, right, (f'정상부 A · {a.path.name}', f'불량부 B · {b.path.name}')).save(temp / '나란히.png')
@@ -245,12 +303,13 @@ def save_pair(project, a: Picture, b: Picture, ratio, offset, rows, threshold, n
         highlight(a.image, changed).save(temp / '차이_강조.png')
         with (temp / '측정값_비교.csv').open('w', newline='', encoding='utf-8-sig') as f:
             w = csv.writer(f)
-            w.writerow(['번호', '방향', '정상 A', 'A 단위', '불량 B', 'B 단위', '차이(B−A)', '변화율(%)', '출처'])
+            w.writerow(['번호', 'A 방향', 'A 종류', '정상 A', 'A 단위', 'B 방향', 'B 종류', '불량 B', 'B 단위',
+                        '차이(B−A)', '변화율(%)', '비교 불가 사유', '출처'])
             for t in table:
-                w.writerow([t['number'], t['axis'], '' if t['a_value'] is None else t['a_value'], t['unit_a'],
-                            '' if t['b_value'] is None else t['b_value'], t['unit_b'],
-                            '' if t['difference'] is None else t['difference'],
-                            '' if t['percent'] is None else t['percent'], t['source']])
+                w.writerow([t['number'], t['axis_a'], short_kind(t['kind_a']), '' if t['a_value'] is None else t['a_value'],
+                            t['unit_a'], t['axis_b'], short_kind(t['kind_b']), '' if t['b_value'] is None else t['b_value'],
+                            t['unit_b'], '' if t['difference'] is None else t['difference'],
+                            '' if t['percent'] is None else t['percent'], t['reason'], t['source']])
         record = dict(schema=1, kind='overlay', case_id=project.id, created=datetime.now().isoformat(timespec='seconds'),
                       a=dict(file=a.path.name, path=str(a.path), sha256=a.digest, size_px=list(a.image.size),
                              scale_nm_px=a.scale.x_nm if a.scale else None, scale_source=a.scale_source),

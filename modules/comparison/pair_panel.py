@@ -129,8 +129,10 @@ class PairPanel:
         line.pack(side='bottom', fill='x', pady=(4, 0))
         ttk.Button(line, text='선택 삭제', command=self.remove).pack(side='left')
         ttk.Button(line, text='찍던 점 취소', command=self.cancel_points).pack(side='left', padx=4)
-        self.table = ttk.Treeview(box, columns=('a', 'b', 'diff', 'pct'), height=6, selectmode='browse')
-        for c, t, w in (('#0', '#', 30), ('a', '정상 A', 72), ('b', '불량 B', 72), ('diff', '차이 B−A', 64), ('pct', '변화율', 58)):
+        ttk.Button(line, text='선택한 짝 확인', command=self.confirm_pair).pack(side='left')
+        self.table = ttk.Treeview(box, columns=('axis', 'a', 'b', 'diff', 'pct', 'why'), height=6, selectmode='browse')
+        for c, t, w in (('#0', '#', 30), ('axis', '방향', 56), ('a', '정상 A', 72), ('b', '불량 B', 72),
+                        ('diff', '차이 B−A', 64), ('pct', '변화율', 58), ('why', '비교 불가 사유', 220)):
             self.table.heading(c, text=t)
             self.table.column(c, width=w, minwidth=28, anchor='center', stretch=False)
         self.table.pack(fill='both', expand=True, pady=(4, 0))
@@ -404,7 +406,7 @@ class PairPanel:
                 pts = getattr(row, side)
                 if side == 'b':
                     pts = [self.b_to_a(p) for p in pts]
-                (p, q), = segments(pc.DISTANCE, row.axis, pts)
+                (p, q), = segments(pc.DISTANCE, row.axis_a if side == 'a' else row.b_axis, pts)
                 width = 4 if str(n) in selected else 2
                 c.create_line(*self.to_screen(p), *self.to_screen(q), fill=COLOR[side], width=width)
                 x, y = self.to_screen(q)
@@ -436,6 +438,11 @@ class PairPanel:
                 row = pc.PairRow(self.axis.get())
                 self.rows.append(row)
             setattr(row, name, [list(pts[0]), list(pts[1])])
+            # Each side keeps the direction chosen when it was measured.
+            if name == 'a':
+                row.axis = self.axis.get()
+            else:
+                row.axis_b = self.axis.get()
             other = 'B' if name == 'a' else 'A'
             self.keep_status = True
             self.status.set(f'#{self.rows.index(row) + 1} 측정 · ' +
@@ -457,6 +464,22 @@ class PairPanel:
             self.rows.pop(int(chosen[0]) - 1)
             self.refresh()
 
+    def confirm_pair(self):
+        """The user says the two differently named measurements are the same feature."""
+        chosen = self.table.selection()
+        if not chosen:
+            self.status.set('짝을 확인할 행을 표에서 먼저 선택하세요.')
+            return
+        row = self.rows[int(chosen[0]) - 1]
+        if row.a is None or row.b is None or row.kind_a == row.b_kind:
+            self.status.set('확인이 필요한 짝이 아닙니다 (측정 종류가 같거나 한쪽 측정이 없음).')
+            return
+        row.confirmed = True
+        self.keep_status = True
+        self.status.set(f'#{chosen[0]} A {pc.short_kind(row.kind_a)}와 B {pc.short_kind(row.b_kind)}를 같은 부분으로 확인했습니다.')
+        self.refresh()
+        self.keep_status = False
+
     def import_records(self):
         if not (self.a and self.b):
             return
@@ -472,8 +495,13 @@ class PairPanel:
             if hit:
                 picture.scale = hit[0].scale
                 picture.scale_source = f'직접 측정 기록의 축척 ({hit[0].scale.x_nm:.4g} nm/px)'
-        self.status.set(f'직접 측정 기록에서 {len(found)}개 측정을 번호 순서대로 가져왔습니다.')
+        waiting = sum(1 for r in found if r.needs_confirmation)
+        self.status.set(f'직접 측정 기록에서 {len(found)}개 측정을 번호 순서대로 가져왔습니다.' +
+                        (f' 측정 종류가 다른 {waiting}개 짝은 자동으로 비교하지 않았습니다: 같은 부분이면 행을 선택하고 ‘선택한 짝 확인’을 누르세요.'
+                         if waiting else ''))
+        self.keep_status = True
         self.refresh()
+        self.keep_status = False
 
     # ------------------------------------------------------------------ table, result
     def difference_percent(self):
@@ -489,13 +517,19 @@ class PairPanel:
         keep = t.selection()
         t.delete(*t.get_children())
         biggest = None
+        blocked = 0
         for n, row in enumerate(self.rows, 1):
-            va, vb, diff, pct = pc.row_values(row, self.a, self.b) if self.a and self.b else (None,) * 4
+            r = pc.compare_row(row, self.a, self.b) if self.a and self.b else None
+            va, vb, diff, pct = (r['a_value'], r['b_value'], r['difference'], r['percent']) if r else (None,) * 4
             big = pct is not None and abs(pct) >= 5
             t.insert('', 'end', iid=str(n), text=str(n),
-                     values=(pc.fmt(va, self.a.unit) if self.a else '-', pc.fmt(vb, self.b.unit) if self.b else '-',
-                             '-' if diff is None else f'{diff:+.4g}', '-' if pct is None else f'{pct:+.1f}%'),
+                     values=(pc.axis_text(row.axis_a, row.b_axis),
+                             pc.fmt(va, self.a.unit) if self.a else '-', pc.fmt(vb, self.b.unit) if self.b else '-',
+                             '-' if diff is None else f'{diff:+.4g}', '-' if pct is None else f'{pct:+.1f}%',
+                             r['reason'] if r else ''),
                      tags=('big',) if big else ())
+            if r and r['a_value'] is not None and r['b_value'] is not None and not r['comparable']:
+                blocked += 1
             if pct is not None and (biggest is None or abs(pct) > abs(biggest[1])):
                 biggest = (n, pct)
         t.selection_set([k for k in keep if t.exists(k)])
@@ -505,13 +539,15 @@ class PairPanel:
             self.info[side].set(f'{name}: {picture.path.name} · {picture.scale_source}' if picture else f'{name}: 선택 안 됨')
         if self.a and self.b:
             if self.a.unit != self.b.unit:
-                self.info['b'].set(self.info['b'].get() + ' · A와 단위가 달라 차이를 계산하지 않습니다.')
+                self.info['b'].set(self.info['b'].get() + f' · A({self.a.unit})와 단위가 달라 차이를 계산하지 않습니다.')
             pct = self.difference_percent()
             parts = []
             if pct is not None:
                 parts.append(f'겹친 영역 중 밝기 차이가 큰 부분 {pct:.1f}%')
             if biggest:
                 parts.append(f'가장 큰 측정 변화 #{biggest[0]} {biggest[1]:+.1f}%')
+            if blocked:
+                parts.append(f'비교 불가 {blocked}개 (사유는 표 참고)')
             self.result.set(' · '.join(parts) if parts else '')
             moved = f'B를 x {self.offset[0]:+.1f}, y {self.offset[1]:+.1f} px 옮김' + (
                 f' · 배율 {self.ratio:.3g}배' if abs(self.ratio - 1) > 1e-9 else '')

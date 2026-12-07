@@ -338,8 +338,8 @@ def build_pptx(project, titles=None, purpose=None):
             if picture.is_file():
                 _picture(s, str(picture), MARGIN + i * (half + int(Inches(0.2))), BODY_TOP, half, pic_h)
         if rows:
-            _table(s, MARGIN, SLIDE_H - Inches(0.45) - table_h, BODY_W, ["번호", "방향", "정상 A", "불량 B", "차이", "변화율"],
-                   rows[:5], widths=[0.8, 1.0, 2.4, 2.4, 1.6, 1.4], size=10)
+            _table(s, MARGIN, SLIDE_H - Inches(0.45) - table_h, BODY_W, cr.OVERLAY_HEAD,
+                   rows[:5], widths=[0.6, 1.3, 1.6, 1.6, 1.0, 0.9, 3.0], size=10)
 
     # 5b. normal vs defect over many images
     groups = cr.group_comparison_records(project)

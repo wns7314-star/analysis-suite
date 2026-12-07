@@ -148,7 +148,8 @@ class OverlayComparison(unittest.TestCase):
             self.assertIsNone(record['measurements'][1]['b_value'])
             with (folder/'측정값_비교.csv').open(encoding='utf-8-sig') as f:
                 rows=list(csv.reader(f))
-            self.assertEqual(rows[1][6],'10.0')
+            self.assertEqual(rows[0][9],'차이(B−A)')
+            self.assertEqual(rows[1][9],'10.0')
             status=cr.case_status(project)['comparison']
             self.assertTrue(status['done'])
             self.assertIn('가장 큰 변화 #1 +12.5%',status['summary'])
@@ -190,8 +191,8 @@ class OverlayComparison(unittest.TestCase):
                 click('a',(180,70));click('a',(180,150))
                 self.assertIn('이제 B에서',p.status.get())
                 click('b',(192,62));click('b',(192,150))
-                self.assertEqual(p.table.item('1','values')[:2],('40 nm','44 nm'))
-                self.assertEqual(p.table.item('1','values')[3],'+10.0%')
+                self.assertEqual(p.table.item('1','values')[:3],('세로','40 nm','44 nm'))
+                self.assertEqual(p.table.item('1','values')[4],'+10.0%')
                 for mode in ('겹쳐 보기','밀어 보기','차이 강조','나란히'):
                     p.mode.set(mode);p.mode_changed();root.update()
                     self.assertIsNotNone(p.views['o' if mode!='나란히' else 'a'].photo)
@@ -200,7 +201,7 @@ class OverlayComparison(unittest.TestCase):
                 p.auto_align()
                 p.import_records()
                 self.assertEqual(len(p.table.get_children()),2)
-                self.assertEqual(p.table.item('2','values')[:2],('80 nm','80 nm'))
+                self.assertEqual(p.table.item('2','values')[:3],('가로','80 nm','80 nm'))
                 p.note.set('측벽 기울기 차이')
                 folder=p.save()
                 record=json.loads((folder/'겹쳐비교기록.json').read_text('utf-8'))
@@ -210,6 +211,142 @@ class OverlayComparison(unittest.TestCase):
                 self.assertEqual(list(project.output_dir('comparison').glob('*/겹쳐비교기록.json')),[])
             finally:
                 with patch('tkinter.messagebox.askyesno',return_value=True):hub.request_close()
+
+
+class OverlayPairRules(unittest.TestCase):
+    """두 장 겹쳐 비교: A·B 각자의 방향·축척으로 값을 구하고, 같은 양일 때만 차이를 냄.
+    화면 표·CSV·JSON·보고서 표가 같은 판단을 보임."""
+
+    def setUp(self):
+        import pair_compare as pc
+        self.pc=pc
+        self.tmp=tempfile.TemporaryDirectory()
+        self.dir=Path(self.tmp.name)
+        self.paths=[]
+        for name,colour in (('A.png','gray'),('B.png','#7a7a7a')):
+            path=self.dir/name
+            Image.new('RGB',(400,300),colour).save(path)
+            self.paths.append(path)
+
+    def tearDown(self):
+        self.tmp.cleanup()
+
+    def pics(self,scale_a=None,scale_b=None):
+        a,b=(self.pc.open_picture(p) for p in self.paths)
+        a.scale,b.scale=scale_a,scale_b
+        return a,b
+
+    def check_outputs(self,a,b,rows):
+        """Saved CSV/JSON and the report table carry the same numbers and reasons as compare_row."""
+        from suite import case_results as cr
+        project=Project.create(self.dir/'p','규칙')
+        folder,_,table=self.pc.save_pair(project,a,b,1.0,(0,0),rows,76.5,'')
+        record=json.loads((folder/'겹쳐비교기록.json').read_text('utf-8'))
+        with (folder/'측정값_비교.csv').open(encoding='utf-8-sig') as f:
+            lines=list(csv.reader(f))[1:]
+        shown=cr.overlay_rows(record)
+        for row,t,line,report in zip(rows,record['measurements'],lines,shown):
+            r=self.pc.compare_row(row,a,b)
+            self.assertEqual((t['difference'],t['percent'],t['reason'],t['comparable']),
+                             (r['difference'],r['percent'],r['reason'],r['comparable']))
+            self.assertEqual(line[9],'' if r['difference'] is None else str(r['difference']))
+            self.assertEqual(line[11],r['reason'])
+            self.assertEqual(report[4]=='-',r['difference'] is None)
+            self.assertEqual(report[6],r['reason'])
+        return record
+
+    def test_1_same_axis_same_unit(self):
+        a,b=self.pics()
+        row=self.pc.PairRow('가로',[[10,10],[40,10]],[[10,10],[50,10]])
+        r=self.pc.compare_row(row,a,b)
+        self.assertEqual((r['a_value'],r['b_value'],r['difference'],r['reason']),(30,40,10,''))
+        self.assertAlmostEqual(r['percent'],33.333,places=2)
+        self.check_outputs(a,b,[row])
+
+    def test_2_horizontal_vs_vertical_no_difference(self):
+        """회귀: A 가로 30px vs B 세로 20px — 예전에는 B도 가로로 읽어 30 vs 30, 차이 0."""
+        a,b=self.pics()
+        row=self.pc.PairRow('가로',[[10,10],[40,10]],[[10,10],[10,30]],axis_b='세로')
+        r=self.pc.compare_row(row,a,b)
+        self.assertEqual((r['a_value'],r['b_value']),(30,20))
+        self.assertIsNone(r['difference']);self.assertIsNone(r['percent'])
+        self.assertEqual(r['reason'],'측정 방향이 달라 비교할 수 없음 (A 가로 · B 세로)')
+        record=self.check_outputs(a,b,[row])
+        self.assertEqual(record['measurements'][0]['axis'],'A 가로 · B 세로')
+
+    def test_3_different_scales_same_unit(self):
+        a,b=self.pics(Scale.make('bar',[(0,0),(100,0)],100,'nm'),Scale.make('bar',[(0,0),(50,0)],100,'nm'))
+        row=self.pc.PairRow('가로',[[10,10],[110,10]],[[10,10],[60,10]])       # A 100 px·1 nm/px, B 50 px·2 nm/px
+        r=self.pc.compare_row(row,a,b)
+        self.assertAlmostEqual(r['a_value'],100);self.assertAlmostEqual(r['b_value'],100)
+        self.assertAlmostEqual(r['difference'],0);self.assertEqual(r['reason'],'')
+        self.check_outputs(a,b,[row])
+
+    def test_4_only_one_side_has_scale(self):
+        a,b=self.pics(Scale.make('bar',[(0,0),(100,0)],100,'nm'),None)
+        row=self.pc.PairRow('가로',[[10,10],[40,10]],[[10,10],[40,10]])
+        r=self.pc.compare_row(row,a,b)
+        self.assertEqual((r['unit_a'],r['unit_b']),('nm','px'))
+        self.assertIsNone(r['difference'])
+        self.assertIn('단위가 달라 비교할 수 없음',r['reason'])
+        self.check_outputs(a,b,[row])
+
+    def test_5_missing_record_and_kind_mismatch_need_the_user(self):
+        from types import SimpleNamespace
+        a,b=self.pics(Scale.make('bar',[(0,0),(100,0)],100,'nm'),Scale.make('bar',[(0,0),(100,0)],100,'nm'))
+        key=lambda pic:(pic.digest,1,pic.image.size)
+        records={key(a):[SimpleNamespace(rows=[dict(mode=CD,axis='가로',points=[[0,0],[30,0]]),
+                                               dict(mode='Depth · 깊이',axis='세로',points=[[5,5],[5,45]]),
+                                               dict(mode=CD,axis='가로',points=[[0,9],[20,9]])])],
+                 key(b):[SimpleNamespace(rows=[dict(mode=CD,axis='가로',points=[[0,0],[33,0]]),
+                                               dict(mode=CD,axis='세로',points=[[5,5],[5,45]])])]}
+        rows=self.pc.rows_from_records(records,a,b)
+        results=[self.pc.compare_row(r,a,b) for r in rows]
+        self.assertEqual(results[0]['difference'],3)                         # same kind, direction, unit
+        self.assertIsNone(results[1]['difference'])                          # Depth vs CD: not paired by number alone
+        self.assertIn('측정 종류가 달라(A Depth · B CD)',results[1]['reason'])
+        self.assertIsNone(results[2]['difference'])
+        self.assertEqual(results[2]['reason'],'불량 B 측정이 없어 비교할 수 없음')
+        self.check_outputs(a,b,rows)
+        rows[1].confirmed=True                                               # the user confirms the pair
+        self.assertEqual(self.pc.compare_row(rows[1],a,b)['difference'],0)
+
+    def test_screen_shows_the_same_verdict(self):
+        root=tk.Tk();root.geometry('1400x900')
+        try:
+            project=Project.create(self.dir/'s','화면')
+            project.add_inputs(self.paths)
+            hub=Hub(root,self.dir/'s')
+            try:
+                hub.tool_tree.selection_set('comparison');root.update()
+                app=hub.active.app;app.show_pair();root.update()
+                p=app.pair
+                p.a.scale=p.b.scale=None
+                def click(side,point):
+                    q=point if side=='a' else p.b_to_a(point)
+                    x,y=p.to_screen(q);p.click(side,x,y);root.update()
+                p.axis.set('가로');click('a',(10,10));click('a',(40,10))
+                p.axis.set('세로');click('b',(10,10));click('b',(10,30))
+                values=p.table.item('1','values')
+                self.assertEqual(values[:6],('A 가로 · B 세로','30 px','20 px','-','-','측정 방향이 달라 비교할 수 없음 (A 가로 · B 세로)'))
+                self.assertIn('비교 불가 1개',p.result.get())
+                self.assertNotIn('가장 큰 측정 변화',p.result.get())
+                folder=p.save()
+                t=json.loads((folder/'겹쳐비교기록.json').read_text('utf-8'))['measurements'][0]
+                self.assertAlmostEqual(t['a_value'],30);self.assertAlmostEqual(t['b_value'],20)
+                self.assertEqual((t['difference'],t['reason']),(None,values[5]))
+                from suite import case_results as cr
+                self.assertIn('비교 불가 1개',cr.case_status(project)['comparison']['summary'])
+                # Pair confirmation from the screen.
+                p.rows[0].kind_b='Depth · 깊이';p.rows[0].axis_b='가로';p.rows[0].b=[[10,10],[40,10]];p.refresh()
+                self.assertIn('같은 부분인지 확인 필요',p.table.item('1','values')[5])
+                p.table.selection_set('1');p.confirm_pair()
+                self.assertEqual(p.table.item('1','values')[3:6],('+0','+0.0%',''))
+            finally:
+                with patch('tkinter.messagebox.askyesno',return_value=True):hub.request_close()
+        finally:
+            try:root.destroy()
+            except tk.TclError:pass
 
 
 def detections(*values):

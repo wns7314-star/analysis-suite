@@ -193,28 +193,59 @@ def overlay_records(project):
     return out
 
 
+def _overlay_comparable(t):
+    """Old records have no flag: there a difference was only stored for comparable rows."""
+    if "comparable" in t:
+        return bool(t["comparable"])
+    return isinstance(t.get("difference"), (int, float))
+
+
+def _overlay_reason(t):
+    if t.get("reason"):
+        return t["reason"]
+    if not isinstance(t.get("a_value"), (int, float)) or not isinstance(t.get("b_value"), (int, float)):
+        return "한쪽 측정이 없어 비교할 수 없음"
+    return "" if _overlay_comparable(t) else "단위가 달라 비교할 수 없음"
+
+
 def overlay_summary(record):
+    """Same words as the screen: biggest change among comparable rows only, plus how many could not be compared."""
     parts = []
     pct = (record.get("difference") or {}).get("changed_percent")
     if isinstance(pct, (int, float)):
         parts.append(f"차이 면적 {pct:.1f}%")
-    rows = [t for t in record.get("measurements") or [] if isinstance(t.get("percent"), (int, float))]
+    table = record.get("measurements") or []
+    rows = [t for t in table if _overlay_comparable(t) and isinstance(t.get("percent"), (int, float))]
+    blocked = sum(1 for t in table if not _overlay_comparable(t)
+                  and isinstance(t.get("a_value"), (int, float)) and isinstance(t.get("b_value"), (int, float)))
     if rows:
         top = max(rows, key=lambda t: abs(t["percent"]))
-        parts.append(f"측정 {len(record['measurements'])}개 · 가장 큰 변화 #{top['number']} {top['percent']:+.1f}%")
-    elif record.get("measurements"):
-        parts.append(f"측정 {len(record['measurements'])}개")
+        parts.append(f"측정 {len(table)}개 · 가장 큰 변화 #{top['number']} {top['percent']:+.1f}%")
+    elif table:
+        parts.append(f"측정 {len(table)}개")
+    if blocked:
+        parts.append(f"비교 불가 {blocked}개")
     return "두 장 겹쳐 비교 · " + (" · ".join(parts) if parts else "관찰 기록")
+
+
+OVERLAY_HEAD = ["번호", "방향", "정상 A", "불량 B", "차이", "변화율", "비교 불가 사유"]
 
 
 def overlay_rows(record):
     def value(v, unit):
         return "-" if not isinstance(v, (int, float)) else f"{_fmt(v)} {unit}"
-    return [[str(t.get("number", "")), t.get("axis", ""), value(t.get("a_value"), t.get("unit_a", "")),
-             value(t.get("b_value"), t.get("unit_b", "")),
-             f"{t['difference']:+.4g}" if isinstance(t.get("difference"), (int, float)) else "-",
-             f"{t['percent']:+.1f}%" if isinstance(t.get("percent"), (int, float)) else "-"]
-            for t in record.get("measurements") or []]
+    out = []
+    for t in record.get("measurements") or []:
+        ok = _overlay_comparable(t)
+        axis = t.get("axis", "")
+        if t.get("axis_a") and t.get("axis_b"):
+            axis = t["axis_a"] if t["axis_a"] == t["axis_b"] else f"A {t['axis_a']} · B {t['axis_b']}"
+        out.append([str(t.get("number", "")), axis, value(t.get("a_value"), t.get("unit_a", "")),
+                    value(t.get("b_value"), t.get("unit_b", "")),
+                    f"{t['difference']:+.4g}" if ok and isinstance(t.get("difference"), (int, float)) else "-",
+                    f"{t['percent']:+.1f}%" if ok and isinstance(t.get("percent"), (int, float)) else "-",
+                    _overlay_reason(t)])
+    return out
 
 
 LEVEL_LABEL = {"diff": "차이 있음", "minor": "유의하나 변화 작음", "trend": "차이 경향", "same": "차이 없음",
@@ -664,7 +695,8 @@ def build_report(project, titles=None, purpose=None):
                 g.write(0, 0, "같은 위치 두 장 비교 (차이 = 불량 B − 정상 A)", h2)
                 g.write(1, 0, "결론 · " + overlay_summary(rec), book.add_format({"bold": True, "font_color": "#A50034"}))
                 g.write(2, 0, f"정상 A {rec['a']['file']} · 불량 B {rec['b']['file']} · {rec.get('note') or ''}", note)
-                for col, name in enumerate(["번호", "방향", "정상 A", "불량 B", "차이", "변화율"]):
+                g.set_column(6, 6, 40)
+                for col, name in enumerate(OVERLAY_HEAD):
                     g.write(4, col, name, head)
                 rows = overlay_rows(rec)
                 for r_i, values in enumerate(rows, 5):
