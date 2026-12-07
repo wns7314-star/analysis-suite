@@ -237,15 +237,25 @@ class OverlayPairRules(unittest.TestCase):
         return a,b
 
     def check_outputs(self,a,b,rows):
-        """Saved CSV/JSON and the report table carry the same numbers and reasons as compare_row."""
+        """Screen rule (compare_row) = saved CSV/JSON = case Excel = PPT: numbers and reasons."""
         from suite import case_results as cr
-        project=Project.create(self.dir/'p','규칙')
+        from suite.case_pptx import build_pptx
+        from openpyxl import load_workbook
+        from pptx import Presentation
+        import uuid
+        project=Project.create(self.dir/uuid.uuid4().hex[:8],'규칙')
         folder,_,table=self.pc.save_pair(project,a,b,1.0,(0,0),rows,76.5,'')
         record=json.loads((folder/'겹쳐비교기록.json').read_text('utf-8'))
         with (folder/'측정값_비교.csv').open(encoding='utf-8-sig') as f:
             lines=list(csv.reader(f))[1:]
         shown=cr.overlay_rows(record)
-        for row,t,line,report in zip(rows,record['measurements'],lines,shown):
+        sheet=load_workbook(cr.build_report(project))['두 장 겹쳐 비교']
+        excel=[['' if c.value is None else c.value for c in sheet[n]][:7] for n in range(6,6+len(rows))]
+        slide=next(sl for sl in Presentation(build_pptx(project)).slides
+                   if any(sh.has_text_frame and '같은 위치 정상·불량 두 장 비교' in sh.text_frame.text for sh in sl.shapes))
+        cells=[[c.text for c in row.cells] for sh in slide.shapes if sh.has_table for row in sh.table.rows][1:]
+        self.assertEqual(len(record['measurements']),len(rows))
+        for n,(row,t,line,report) in enumerate(zip(rows,record['measurements'],lines,shown)):
             r=self.pc.compare_row(row,a,b)
             self.assertEqual((t['difference'],t['percent'],t['reason'],t['comparable']),
                              (r['difference'],r['percent'],r['reason'],r['comparable']))
@@ -253,7 +263,20 @@ class OverlayPairRules(unittest.TestCase):
             self.assertEqual(line[11],r['reason'])
             self.assertEqual(report[4]=='-',r['difference'] is None)
             self.assertEqual(report[6],r['reason'])
+            self.assertEqual(excel[n],report)                       # case Excel shows the same row
+            if n<5:self.assertEqual(cells[n],report)                # the slide table (first 5 rows) too
         return record
+
+    def lines(self,*rows):
+        """Saved direct-measurement lines: (mode, axis, points)."""
+        from types import SimpleNamespace
+        return [SimpleNamespace(rows=[dict(mode=m,axis=ax,points=pts) for m,ax,pts in rows])]
+
+    def imported(self,a_lines,b_lines,a=None,b=None,**align):
+        if a is None:a,b=self.pics()
+        key=lambda pic:(pic.digest,1,pic.image.size)
+        rows=self.pc.rows_from_records({key(a):self.lines(*a_lines),key(b):self.lines(*b_lines)},a,b,**align)
+        return a,b,rows,[self.pc.compare_row(r,a,b) for r in rows]
 
     def test_1_same_axis_same_unit(self):
         a,b=self.pics()
@@ -291,25 +314,75 @@ class OverlayPairRules(unittest.TestCase):
         self.assertIn('단위가 달라 비교할 수 없음',r['reason'])
         self.check_outputs(a,b,[row])
 
-    def test_5_missing_record_and_kind_mismatch_need_the_user(self):
-        from types import SimpleNamespace
-        a,b=self.pics(Scale.make('bar',[(0,0),(100,0)],100,'nm'),Scale.make('bar',[(0,0),(100,0)],100,'nm'))
-        key=lambda pic:(pic.digest,1,pic.image.size)
-        records={key(a):[SimpleNamespace(rows=[dict(mode=CD,axis='가로',points=[[0,0],[30,0]]),
-                                               dict(mode='Depth · 깊이',axis='세로',points=[[5,5],[5,45]]),
-                                               dict(mode=CD,axis='가로',points=[[0,9],[20,9]])])],
-                 key(b):[SimpleNamespace(rows=[dict(mode=CD,axis='가로',points=[[0,0],[33,0]]),
-                                               dict(mode=CD,axis='세로',points=[[5,5],[5,45]])])]}
-        rows=self.pc.rows_from_records(records,a,b)
-        results=[self.pc.compare_row(r,a,b) for r in rows]
-        self.assertEqual(results[0]['difference'],3)                         # same kind, direction, unit
-        self.assertIsNone(results[1]['difference'])                          # Depth vs CD: not paired by number alone
-        self.assertIn('측정 종류가 달라(A Depth · B CD)',results[1]['reason'])
-        self.assertIsNone(results[2]['difference'])
-        self.assertEqual(results[2]['reason'],'불량 B 측정이 없어 비교할 수 없음')
+    def test_5_records_pair_by_place_not_by_number(self):
+        """검토 재현: A 가로 CD 위 30 px·아래 50 px, B 아래 51 px 하나 — 예전엔 #1끼리 묶어 +21 px(+70%)."""
+        top,low=[[10,20],[40,20]],[[10,200],[60,200]]
+        a,b,rows,res=self.imported([(CD,'가로',top),(CD,'가로',low)],[(CD,'가로',[[10,200],[61,200]])])
+        self.assertEqual([(r['a_value'],r['b_value'],r['difference']) for r in res],[(30,None,None),(50,51,1)])
+        self.assertAlmostEqual(res[1]['percent'],2.0)
+        self.assertTrue(res[0]['reason'].startswith('짝 없음'),res[0]['reason'])
+        self.assertEqual(res[1]['match'],'position')
         self.check_outputs(a,b,rows)
-        rows[1].confirmed=True                                               # the user confirms the pair
-        self.assertEqual(self.pc.compare_row(rows[1],a,b)['difference'],0)
+
+    def test_5b_missing_first_or_middle_reordered_and_shifted(self):
+        L=[[[10,20],[40,20]],[[10,100],[50,100]],[[10,200],[70,200]]]        # 30, 40, 60 px
+        B=[[[10,20],[42,20]],[[10,100],[51,100]],[[10,200],[73,200]]]        # 32, 41, 63 px
+        cd=lambda pts:(CD,'가로',pts)
+        for name,b_lines,expected in (
+                ('첫 항목 누락',[cd(B[1]),cd(B[2])],[(30,None),(40,41),(60,63)]),
+                ('중간 항목 누락',[cd(B[0]),cd(B[2])],[(30,32),(40,None),(60,63)]),
+                ('입력 순서 바뀜',[cd(B[2]),cd(B[0]),cd(B[1])],[(30,32),(40,41),(60,63)])):
+            a,b,rows,res=self.imported([cd(p) for p in L],b_lines)
+            self.assertEqual([(r['a_value'],r['b_value']) for r in res],expected,name)
+            self.assertEqual([r['difference'] for r in res],[None if y is None else y-x for x,y in expected],name)
+            self.check_outputs(a,b,rows)
+        # B taken a little off: pairing follows the alignment (A = B + offset).
+        moved=[[[x-25,y+15] for x,y in pts] for pts in B]
+        a,b,rows,res=self.imported([cd(p) for p in L],[cd(moved[2]),cd(moved[0])],offset=(25,-15))
+        self.assertEqual([(r['a_value'],r['b_value']) for r in res],[(30,32),(40,None),(60,63)])
+
+    def test_5c_duplicates_and_other_kinds_wait_for_the_user(self):
+        a,b,rows,res=self.imported([(CD,'가로',[[10,200],[60,200]]),(CD,'가로',[[12,203],[62,203]])],
+                                   [(CD,'가로',[[10,200],[61,200]])])
+        self.assertEqual([r['difference'] for r in res],[None,None,None])   # same kind twice at one place: no guess
+        self.assertTrue(all('짝 확인 필요' in r['reason'] for r in res),[r['reason'] for r in res])
+        self.check_outputs(a,b,rows)
+        a,b,rows,res=self.imported([('Depth · 깊이','세로',[[30,20],[30,90]])],[(CD,'세로',[[30,20],[30,91]])])
+        self.assertEqual([r['difference'] for r in res],[None,None])
+        self.assertIn('종류가 다른 측정 (A Depth · B CD)',res[0]['reason'])
+        # The user pairs them: compared (same direction and unit).
+        rows=self.pc.join(rows,0,1)
+        r=self.pc.compare_row(rows[0],a,b)
+        self.assertEqual((len(rows),r['difference'],r['match']),(1,1,'user'))
+        self.check_outputs(a,b,rows)
+
+    def test_5d_user_pairs_any_two_but_direction_and_unit_still_count(self):
+        top,low=[[10,20],[40,20]],[[10,200],[60,200]]
+        a,b,rows,res=self.imported([(CD,'가로',top),(CD,'가로',low)],[(CD,'가로',[[10,200],[61,200]])])
+        # Re-pair: the user says B belongs to the upper line instead.
+        rows=self.pc.join(rows,0,1)
+        res=[self.pc.compare_row(r,a,b) for r in rows]
+        self.assertEqual([(r['a_value'],r['b_value'],r['difference']) for r in res],[(30,51,21),(50,None,None)])
+        self.check_outputs(a,b,rows)
+        rows=self.pc.split(rows,0)                                           # and undoes it
+        self.assertEqual([(r.a is not None,r.b is not None) for r in rows],[(True,False),(False,True),(True,False)])
+        # Paired by hand across directions: values shown, no difference.
+        a,b,rows,res=self.imported([(CD,'가로',top)],[(CD,'세로',[[25,10],[25,30]])])   # same place, other direction
+        self.assertEqual((len(rows),res[0]['difference']),(1,None))
+        self.assertIn('측정 방향이 달라',res[0]['reason'])
+        a,b,rows,_=self.imported([(CD,'가로',top)],[(CD,'세로',[[100,120],[100,140]])])
+        rows=self.pc.join(rows,0,1)
+        r=self.pc.compare_row(rows[0],a,b)
+        self.assertEqual((r['a_value'],r['b_value'],r['difference']),(30,20,None))
+        self.assertIn('측정 방향이 달라',r['reason'])
+        self.check_outputs(a,b,rows)
+        # Paired by hand with only one scale: values in nm and px, no difference.
+        a,b=self.pics(Scale.make('bar',[(0,0),(100,0)],100,'nm'),None)
+        a,b,rows,_=self.imported([(CD,'가로',top)],[(CD,'가로',[[100,120],[130,120]])],a,b)
+        rows=self.pc.join(rows,0,1)
+        r=self.pc.compare_row(rows[0],a,b)
+        self.assertIsNone(r['difference']);self.assertIn('단위가 달라',r['reason'])
+        self.check_outputs(a,b,rows)
 
     def test_screen_shows_the_same_verdict(self):
         root=tk.Tk();root.geometry('1400x900')
@@ -337,11 +410,16 @@ class OverlayPairRules(unittest.TestCase):
                 self.assertEqual((t['difference'],t['reason']),(None,values[5]))
                 from suite import case_results as cr
                 self.assertIn('비교 불가 1개',cr.case_status(project)['comparison']['summary'])
-                # Pair confirmation from the screen.
-                p.rows[0].kind_b='Depth · 깊이';p.rows[0].axis_b='가로';p.rows[0].b=[[10,10],[40,10]];p.refresh()
-                self.assertIn('같은 부분인지 확인 필요',p.table.item('1','values')[5])
-                p.table.selection_set('1');p.confirm_pair()
-                self.assertEqual(p.table.item('1','values')[3:6],('+0','+0.0%',''))
+                # Pairing from the screen: split, then pick an A row and a B row.
+                p.rows[0].axis_b='가로';p.rows[0].b=[[10,10],[40,10]];p.refresh()
+                self.assertEqual(p.table.item('1','values')[3:6],('+0','+0.0%','직접 지정'))
+                p.table.selection_set('1');p.unpair_rows()
+                self.assertEqual(len(p.table.get_children()),2)
+                self.assertEqual(p.table.item('1','values')[3],'-')
+                self.assertIn('짝 없음 2개',p.result.get())
+                p.table.selection_set(('1','2'));p.pair_rows()
+                self.assertEqual(len(p.table.get_children()),1)
+                self.assertEqual(p.table.item('1','values')[3:6],('+0','+0.0%','직접 지정'))
             finally:
                 with patch('tkinter.messagebox.askyesno',return_value=True):hub.request_close()
         finally:
@@ -512,6 +590,42 @@ class GroupComparison(unittest.TestCase):
             cells=' '.join(cell.text for slide in Presentation(build_pptx(project)).slides for sh in slide.shapes
                            if sh.has_table for row in sh.table.rows for cell in row.cells)
             self.assertIn('차이 확인 못함',cells);self.assertIn('(n=3)',cells)
+            # The excluded value itself — file, 300 nm, reason — can be traced in the case Excel and the slides.
+            sheet=load_workbook(cr.build_report(project))['여러장 비교 제외값']
+            self.assertEqual([c.value for c in sheet[3]],cr.EXCLUDED_HEAD)
+            self.assertEqual([c.value for c in sheet[4]],['1','CD','불량부','불량_3.png','300','nm','판독 확인 전'])
+            appendix=[sl for sl in Presentation(build_pptx(project)).slides
+                      if any(sh.has_text_frame and '부록 · 여러 장 비교에서 뺀 값' in sh.text_frame.text for sh in sl.shapes)]
+            self.assertEqual(len(appendix),1)
+            rows=[[c.text for c in row.cells] for sh in appendix[0].shapes if sh.has_table for row in sh.table.rows]
+            self.assertEqual(rows,[cr.EXCLUDED_HEAD,['1','CD','불량부','불량_3.png','300','nm','판독 확인 전']])
+            self.assertNotIn(300.0,results[0]['defect_values'])          # still out of the calculation
+
+    def test_many_excluded_values_are_all_listed(self):
+        from suite import case_results as cr
+        from suite.case_pptx import build_pptx
+        from openpyxl import load_workbook
+        from pptx import Presentation
+        with tempfile.TemporaryDirectory() as t:
+            project=Project.create(t,'제외 많음')
+            entries=[entry('normal',f'정상_{i}.png',[(v,'nm',400,120)],t) for i,v in enumerate((90.0,100.0,110.0))]
+            entries+=[entry('defect',f'불량_{i}.png',[(v,'nm',400,120)],t) for i,v in enumerate((100.0,110.0,120.0))]
+            unsure=[entry('defect',f'확인전_{i:02d}.png',[(300.0+i,'nm',400,120)],t) for i in range(12)]
+            for e in unsure:e['detections'][0]['review']=True
+            entries+=unsure
+            items,values,ref=gc.align(entries)
+            folder,results,c=gc.save_report(project,entries,items,values,{items[0]['key']:'CD'},{},ref)
+            self.assertEqual((results[0]['defect']['n'],len(results[0]['excluded'])),(3,12))
+            sheet=load_workbook(cr.build_report(project))['여러장 비교 제외값']
+            listed=[[c.value for c in row] for row in sheet.iter_rows(min_row=4)]
+            self.assertEqual([(r[3],r[4],r[6]) for r in listed],[(f'확인전_{i:02d}.png',str(300+i),'판독 확인 전') for i in range(12)])
+            slides=[sl for sl in Presentation(build_pptx(project)).slides
+                    if any(sh.has_text_frame and '부록 · 여러 장 비교에서 뺀 값' in sh.text_frame.text for sh in sl.shapes)]
+            self.assertEqual(len(slides),2)                                 # 10 + 2, nothing cut off
+            files=[row.cells[3].text for sl in slides for sh in sl.shapes if sh.has_table for row in list(sh.table.rows)[1:]]
+            self.assertEqual(files,[f'확인전_{i:02d}.png' for i in range(12)])
+            book=load_workbook(folder/'정상불량_측정값_비교.xlsx')['항목별 비교']
+            self.assertEqual(book.cell(2,15).value.count('판독 확인 전'),12)
 
     def test_saved_record_reaches_case_report_and_slides(self):
         from suite import case_results as cr

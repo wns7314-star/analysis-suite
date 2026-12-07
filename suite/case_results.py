@@ -225,6 +225,9 @@ def overlay_summary(record):
         parts.append(f"측정 {len(table)}개")
     if blocked:
         parts.append(f"비교 불가 {blocked}개")
+    alone = sum(1 for t in table if isinstance(t.get("a_value"), (int, float)) != isinstance(t.get("b_value"), (int, float)))
+    if alone:
+        parts.append(f"짝 없음 {alone}개")
     return "두 장 겹쳐 비교 · " + (" · ".join(parts) if parts else "관찰 기록")
 
 
@@ -256,6 +259,22 @@ GROUP_HEAD = ["순번", "항목", "단위", "정상 평균±편차 (n)", "불량
 
 def group_excluded(record):
     return sum(len(r.get("excluded") or []) for r in record.get("results") or [])
+
+
+EXCLUDED_HEAD = ["순번", "항목", "구분", "파일명", "값", "단위", "제외 사유"]
+
+
+def group_excluded_rows(record):
+    """Every value left out of the group comparison (from results[].excluded), nothing cut off."""
+    side = {"normal": "정상부", "defect": "불량부"}
+    rows = []
+    for r in sorted(record.get("results") or [], key=lambda r: r.get("order", 0)):
+        for x in r.get("excluded") or []:
+            v = x.get("value")
+            rows.append([str(r.get("order", "")), r.get("name", ""), side.get(x.get("side"), x.get("side", "")),
+                         x.get("file", ""), _fmt(v) if isinstance(v, (int, float)) else "-", r.get("unit", ""),
+                         x.get("reason", "")])
+    return rows
 
 
 def group_rows(record):
@@ -742,9 +761,27 @@ def build_report(project, titles=None, purpose=None):
                     for col, v in enumerate(values):
                         g.write(r_i, col, v, cell)
                 r_i = 6 + len(rows)
+                excluded = group_excluded_rows(rec)
+                if excluded:
+                    g.write(r_i, 0, f"비교에서 뺀 값 {len(excluded)}개: 파일·값·사유는 ‘여러장 비교 제외값’ 시트", note)
+                    r_i += 1
                 for line in rec["conclusion"].get("notes") or []:
                     g.write(r_i, 0, line, note)
                     r_i += 1
+                if excluded:
+                    x = book.add_worksheet("여러장 비교 제외값")
+                    x.set_column(0, 0, 6)
+                    x.set_column(1, 2, 12)
+                    x.set_column(3, 3, 36)
+                    x.set_column(4, 5, 10)
+                    x.set_column(6, 6, 30)
+                    x.write(0, 0, "정상·불량 여러장 비교에서 뺀 값 (계산에 쓰지 않음, 확인·수정하면 포함)", h2)
+                    for col, name in enumerate(EXCLUDED_HEAD):
+                        x.write(2, col, name, head)
+                    for x_i, values in enumerate(excluded, 3):
+                        for col, v in enumerate(values):
+                            x.write(x_i, col, v, cell)
+                    _print_setup(x, 2)
                 chart = rec["_folder"] / "항목별_비교.png"
                 if chart.is_file():
                     g.insert_image(r_i + 1, 0, str(chart), {"x_scale": 0.7, "y_scale": 0.7})

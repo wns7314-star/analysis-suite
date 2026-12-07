@@ -139,6 +139,8 @@ class PairRow:
     kind_a: str = DISTANCE         # kind of measurement as saved (CD, Depth, ...)
     kind_b: str | None = None      # None: same as A
     confirmed: bool = False        # user confirmed the pair although the kinds differ
+    match: str = 'user'            # 'user': paired by the user · 'position': same place after alignment · '': not paired
+    pair_note: str = ''            # why a measurement was left without a partner
 
     @property
     def axis_a(self):
@@ -154,7 +156,9 @@ class PairRow:
 
     @property
     def needs_confirmation(self):
-        return self.a is not None and self.b is not None and self.kind_a != self.b_kind and not self.confirmed
+        if self.a is None or self.b is None:
+            return False
+        return not self.match or (self.kind_a != self.b_kind and not self.confirmed)
 
 
 def short_kind(kind):
@@ -180,9 +184,11 @@ def compare_row(row: PairRow, a: Picture, b: Picture):
     if va is None and vb is None:
         reason = '측정 없음'
     elif va is None:
-        reason = '정상 A 측정이 없어 비교할 수 없음'
+        reason = row.pair_note or '정상 A 측정이 없어 비교할 수 없음'
     elif vb is None:
-        reason = '불량 B 측정이 없어 비교할 수 없음'
+        reason = row.pair_note or '불량 B 측정이 없어 비교할 수 없음'
+    elif not row.match:
+        reason = '짝 확인 필요: 같은 위치인지 확인되지 않음'
     elif row.needs_confirmation:
         reason = f'측정 종류가 달라(A {short_kind(row.kind_a)} · B {short_kind(row.b_kind)}) 같은 부분인지 확인 필요'
     elif row.axis_a != row.b_axis:
@@ -194,7 +200,7 @@ def compare_row(row: PairRow, a: Picture, b: Picture):
         pct = diff / va * 100 if va else None
     return dict(a_value=va, b_value=vb, unit_a=a.unit, unit_b=b.unit, axis_a=row.axis_a, axis_b=row.b_axis,
                 kind_a=row.kind_a, kind_b=row.b_kind, difference=diff, percent=pct,
-                comparable=diff is not None, reason=reason)
+                comparable=diff is not None, reason=reason, match=row.match if row.a and row.b else '')
 
 
 def row_values(row: PairRow, a: Picture, b: Picture):
@@ -214,24 +220,124 @@ def fmt(value, unit):
     return f'{value:.4g} {unit}'
 
 
-def rows_from_records(records, a: Picture, b: Picture):
-    """Lines saved in 직접 측정 for these two images, paired by their number.  Each side keeps
-    its own direction and kind; a pair whose kinds differ waits for the user's confirmation."""
+MATCH_LABEL = {'position': '같은 위치(자동)', 'user': '직접 지정', '': ''}
+NO_B = '짝 없음: 같은 위치의 불량 B 측정을 찾지 못함 (‘두 행 짝짓기’로 직접 지정 가능)'
+NO_A = '짝 없음: 같은 위치의 정상 A 측정을 찾지 못함 (‘두 행 짝짓기’로 직접 지정 가능)'
+
+
+def _middle(points):
+    (x1, y1), (x2, y2) = points
+    return (x1 + x2) / 2, (y1 + y2) / 2
+
+
+def rows_from_records(records, a: Picture, b: Picture, ratio=1.0, offset=(0.0, 0.0)):
+    """Lines saved in 직접 측정 for these two images.  A and B lines are paired only when they lie at
+    the same place once B is put on A (A = ratio·B + offset) and nothing else is near: the order number
+    alone is never enough, because a line can be missing or measured in another order.  Anything
+    unclear is left unpaired for the user to pair (or not)."""
     def lines(picture):
         found = records.get((picture.digest, 1, picture.image.size), [])
         return [r for r in found[0].rows if len(r['points']) == 2] if found else []
     la, lb = lines(a), lines(b)
+    tol = max(12.0, 0.03 * math.hypot(*a.image.size))   # A pixels
+    def to_a(p):
+        return ratio * p[0] + offset[0], ratio * p[1] + offset[1]
+    near = {}
+    for i, ra in enumerate(la):
+        ma = _middle(ra['points'])
+        for j, rb in enumerate(lb):
+            mb = to_a(_middle(rb['points']))
+            if math.hypot(ma[0] - mb[0], ma[1] - mb[1]) <= tol:
+                near.setdefault(('a', i), []).append(j)
+                near.setdefault(('b', j), []).append(i)
+    def kind(r):
+        return r.get('mode') or DISTANCE
+    pair_of, note_a, note_b = {}, {}, {}
+    for i, ra in enumerate(la):
+        js = near.get(('a', i), [])
+        if not js:
+            note_a[i] = NO_B
+        elif len(js) > 1 or len(near[('b', js[0])]) > 1:
+            note_a[i] = '짝 확인 필요: 같은 위치에 후보가 여러 개 (‘두 행 짝짓기’로 지정)'
+        elif kind(ra) != kind(lb[js[0]]):
+            note_a[i] = (f'짝 확인 필요: 같은 위치에 종류가 다른 측정 (A {short_kind(kind(ra))} · '
+                         f'B {short_kind(kind(lb[js[0]]))})')
+        else:
+            pair_of[i] = js[0]
+    paired_b = set(pair_of.values())
+    for j in range(len(lb)):
+        if j not in paired_b:
+            others = near.get(('b', j), [])
+            note_b[j] = NO_A if not others else note_a.get(others[0], '짝 확인 필요').replace('불량 B', '정상 A')
     out = []
-    for i in range(max(len(la), len(lb))):
-        ra = la[i] if i < len(la) else None
-        rb = lb[i] if i < len(lb) else None
-        first = ra or rb
-        out.append(PairRow(axis=(first.get('axis') or AXES[2]), a=ra['points'] if ra else None,
-                           b=rb['points'] if rb else None, source='직접 측정 기록',
-                           axis_b=(rb.get('axis') or AXES[2]) if rb else None,
-                           kind_a=first.get('mode') or DISTANCE,
-                           kind_b=(rb.get('mode') or DISTANCE) if rb else None))
+    for i, ra in enumerate(la):
+        rb = lb[pair_of[i]] if i in pair_of else None
+        out.append(PairRow(axis=ra.get('axis') or AXES[2], a=ra['points'], b=rb['points'] if rb else None,
+                           source='직접 측정 기록', axis_b=(rb.get('axis') or AXES[2]) if rb else None,
+                           kind_a=kind(ra), kind_b=kind(rb) if rb else None,
+                           match='position' if rb else '', pair_note='' if rb else note_a[i]))
+    for j, rb in enumerate(lb):
+        if j not in paired_b:
+            out.append(PairRow(axis=rb.get('axis') or AXES[2], a=None, b=rb['points'], source='직접 측정 기록',
+                               axis_b=rb.get('axis') or AXES[2], kind_a=kind(rb), kind_b=kind(rb),
+                               match='', pair_note=note_b[j]))
     return out
+
+
+def side(row: PairRow, name):
+    """(points, direction, kind) of one side of a row."""
+    if name == 'a':
+        return row.a, row.axis_a, row.kind_a
+    return row.b, row.b_axis, row.b_kind
+
+
+def single(name, points, axis, kind, source, note):
+    if name == 'a':
+        return PairRow(axis=axis, a=points, source=source, kind_a=kind, match='', pair_note=note)
+    return PairRow(axis=axis, b=points, source=source, axis_b=axis, kind_a=kind, kind_b=kind, match='', pair_note=note)
+
+
+def join(rows, first, second):
+    """The user pairs A of one row with B of another (or confirms one row's own pair when first == second).
+    Sides left over keep their own rows.  Direction, unit and kind are still checked by compare_row."""
+    one, two = rows[first], rows[second]
+    if first == second:
+        if one.a is None or one.b is None:
+            raise ValueError('A와 B 측정이 모두 있는 행이거나, A가 있는 행과 B가 있는 행 두 개를 고르세요.')
+        one.match, one.confirmed, one.pair_note = 'user', True, ''
+        return rows
+    if one.a is not None and two.b is not None:
+        ra, rb = one, two
+    elif two.a is not None and one.b is not None:
+        ra, rb = two, one
+    else:
+        raise ValueError('한 행에는 정상 A 측정, 다른 행에는 불량 B 측정이 있어야 짝지을 수 있습니다.')
+    pa, axa, ka = side(ra, 'a')
+    pb, axb, kb = side(rb, 'b')
+    new = PairRow(axis=axa, a=pa, b=pb, source=ra.source, axis_b=axb, kind_a=ka, kind_b=kb,
+                  confirmed=True, match='user')
+    left = []
+    if ra.b is not None:
+        left.append(single('b', *side(ra, 'b'), ra.source, NO_A))
+    if rb.a is not None:
+        left.append(single('a', *side(rb, 'a'), rb.source, NO_B))
+    out = []
+    for n, r in enumerate(rows):
+        if r is ra:
+            out.append(new)
+        elif r is not rb:
+            out.append(r)
+    return out + left
+
+
+def split(rows, index):
+    """Undo a pair: A and B become separate rows without a partner."""
+    row = rows[index]
+    if row.a is None or row.b is None:
+        return rows
+    a_row = single('a', *side(row, 'a'), row.source, '짝 풀림: 비교하려면 B 측정과 짝지으세요')
+    b_row = single('b', *side(row, 'b'), row.source, '짝 풀림: 비교하려면 A 측정과 짝지으세요')
+    return rows[:index] + [a_row, b_row] + rows[index + 1:]
 
 
 # --------------------------------------------------------------------------- pictures to save
@@ -304,12 +410,13 @@ def save_pair(project, a: Picture, b: Picture, ratio, offset, rows, threshold, n
         with (temp / '측정값_비교.csv').open('w', newline='', encoding='utf-8-sig') as f:
             w = csv.writer(f)
             w.writerow(['번호', 'A 방향', 'A 종류', '정상 A', 'A 단위', 'B 방향', 'B 종류', '불량 B', 'B 단위',
-                        '차이(B−A)', '변화율(%)', '비교 불가 사유', '출처'])
+                        '차이(B−A)', '변화율(%)', '비교 불가 사유', '출처', '짝'])
             for t in table:
                 w.writerow([t['number'], t['axis_a'], short_kind(t['kind_a']), '' if t['a_value'] is None else t['a_value'],
                             t['unit_a'], t['axis_b'], short_kind(t['kind_b']), '' if t['b_value'] is None else t['b_value'],
                             t['unit_b'], '' if t['difference'] is None else t['difference'],
-                            '' if t['percent'] is None else t['percent'], t['reason'], t['source']])
+                            '' if t['percent'] is None else t['percent'], t['reason'], t['source'],
+                            MATCH_LABEL.get(t['match'], '')])
         record = dict(schema=1, kind='overlay', case_id=project.id, created=datetime.now().isoformat(timespec='seconds'),
                       a=dict(file=a.path.name, path=str(a.path), sha256=a.digest, size_px=list(a.image.size),
                              scale_nm_px=a.scale.x_nm if a.scale else None, scale_source=a.scale_source),
