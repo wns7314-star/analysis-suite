@@ -162,6 +162,59 @@ class Acceptance(unittest.TestCase):
             with patch('tkinter.messagebox.askyesno',return_value=True):
                 hub.request_close()
 
+    @unittest.skipUnless(os.name=='nt','Edge view is for Windows')
+    def test_eds_is_shown_by_edge_inside_the_pane(self):
+        """Edge (as the standalone EDS used) shows the page as a child window of the pane."""
+        import tkinter as tk
+        import uuid
+        sys.path.insert(0,str(BASE/'modules'/'eds'))
+        import edge_view
+        if not edge_view.find_edge():
+            self.skipTest('Edge is not installed')
+        from suite.ui import Hub
+        prefs=self.root/'edge-prefs'
+        prefs.mkdir()
+        root=tk.Tk()
+        root.geometry('1300x850')
+        with patch.dict(os.environ,{'EDS_VIEW_TEST':'1'}),patch('suite.core.user_dir',return_value=prefs):
+            hub=Hub(root,self.root)
+            try:
+                root.update()
+                started=time.monotonic()
+                hub.tool_tree.selection_set('eds')
+                until(lambda:hub.active and hub.active.tool.id=='eds',10,root.update)
+                eds=hub.active.app
+                until(lambda:eds.loaded or (eds.process is None and eds.retry.winfo_ismapped()),90,root.update)
+                self.assertTrue(eds.loaded,eds.message.cget('text')+' '+eds.detail.cget('text'))
+                print(f'\nEdge EDS shown after {time.monotonic()-started:.1f}s',flush=True)
+                marker=json.loads(eds.context.with_suffix('.view.json').read_text('utf-8'))
+                self.assertEqual(marker['engine'],'edge')
+                def state():
+                    ident=uuid.uuid4().hex
+                    answer=eds.context.with_suffix(f'.test-{ident}.json')
+                    eds.send({'test_state':True,'id':ident})
+                    until(answer.exists,10,root.update)
+                    return json.loads(answer.read_text('utf-8'))['value']
+                until(lambda:state()['page_seen'],30,root.update)      # the page talks to the host
+                s=state()
+                self.assertTrue(s['child'] and s['alive'],s)
+                print('Edge EDS start-up marks',s['marks'],flush=True)
+                self.assertIn('Edge 창 연결',s['marks'])
+                until(lambda:'도구 선택부터 표시까지' in state()['marks'],10,root.update)
+                eds.panel_shown()                                       # refresh goes through the page
+                self.assertTrue(eds.ready_to_reset())                   # the page answers: nothing pending
+                hub.show_overview();root.update()
+                hub.tool_tree.selection_set('eds')
+                until(lambda:hub.active and hub.active.tool.id=='eds',10,root.update)
+                self.assertIs(hub.active.app,eds)
+                self.assertTrue(state()['child'])
+                process=eds.process
+            finally:
+                with patch('tkinter.messagebox.askyesno',return_value=True):
+                    hub.request_close()
+            process.wait(timeout=10)
+            self.assertEqual(process.returncode,0)
+
     def test_eds_is_prepared_in_the_background(self):
         """EDS starts hidden once the PC is idle, so opening it shows a ready screen at once."""
         import tkinter as tk
@@ -278,7 +331,8 @@ class Acceptance(unittest.TestCase):
                     b=io.BytesIO();image.convert('RGB').save(b,'BMP');put(8,b.getvalue()[14:])
             finally:
                 u.CloseClipboard()
-        with patch.dict(os.environ,{'EDS_VIEW_TEST':'1'}),patch('suite.core.user_dir',return_value=prefs):
+        # Keys and clipboard are driven through the bundled engine's test hooks (Edge has none).
+        with patch.dict(os.environ,{'EDS_VIEW_TEST':'1','EDS_VIEW_ENGINE':'qt'}),patch('suite.core.user_dir',return_value=prefs):
             hub=Hub(root,self.root)
             try:
                 root.update()

@@ -153,3 +153,50 @@ class CaptureOCR(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+@unittest.skipUnless(ocr_available(), "RapidOCR not installed")
+class OCRProcess(unittest.TestCase):
+    """The capture is read in a separate process; a reading that never ends is stopped."""
+
+    def test_job_progress_result_and_time_limit(self):
+        import time
+        from unittest import mock
+        import ocr_service
+        url = capture("EDS", ["Element", "Weight%", "Atomic%"], [["O", "53.26", "66.67"], ["Si", "46.74", "33.33"]],
+                      [110, 110, 110])
+        service = ocr_service.OCRService()
+        try:
+            job = service.start(url)["job"]
+            first = service.status(job)
+            self.assertIn(first["state"], ("running", "done"))
+            self.assertEqual(first["limit"], ocr_service.FIRST_LIMIT)
+            deadline = time.monotonic() + 120
+            while service.status(job)["state"] == "running":
+                self.assertLess(time.monotonic(), deadline)
+                time.sleep(.2)
+            done = service.status(job)
+            self.assertEqual(done["state"], "done", done)
+            self.assertIn("Si", done["result"]["text"])
+            self.assertEqual(service.limit(), ocr_service.LIMIT)          # engine loaded: shorter limit now
+            # A worker that hangs: the job ends with a clear message, the next reading works again.
+            with mock.patch.dict(os.environ, {"EDS_OCR_TEST_DELAY": "30"}), mock.patch.object(ocr_service, "LIMIT", 2):
+                service._stop()
+                service.ready = True
+                job = service.start(url)["job"]
+                deadline = time.monotonic() + 30
+                while service.status(job)["state"] == "running":
+                    self.assertLess(time.monotonic(), deadline)
+                    time.sleep(.2)
+                late = service.status(job)
+            self.assertEqual(late["state"], "error")
+            self.assertIn("2초 안에 끝나지 않아", late["error"])
+            self.assertIsNone(service.process)
+            self.assertIn("Si", service.read(url)["text"])
+            # Closing the box cancels: the page stops waiting at once.
+            job = service.start(url)["job"]
+            service.cancel(job)
+            self.assertEqual(service.status(job), {"state": "error", "seconds": service.status(job)["seconds"],
+                                                   "limit": service.status(job)["limit"], "error": "취소했습니다."})
+        finally:
+            service.close()

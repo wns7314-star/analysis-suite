@@ -9,11 +9,26 @@ from pathlib import Path
 from suite.core import write_json
 
 
+import time
+
+START = time.monotonic()
+MARKS = {}
+
+
 def log(message):
     """One line in the tool's diagnostic log (stderr is redirected to it)."""
-    import time
-    sys.stderr.write(f"[EDS 화면 {time.strftime('%H:%M:%S')}] {message}\n")
+    sys.stderr.write(f"[EDS 화면 {time.strftime('%H:%M:%S')} +{time.monotonic() - START:.1f}초] {message}\n")
     sys.stderr.flush()
+
+
+def mark(name):
+    MARKS[name] = round(time.monotonic() - START, 2)
+    log(name)
+    try:
+        from app_server import BRIDGE
+        BRIDGE.info = {'engine': '내장 화면', 'marks': MARKS}
+    except ImportError:
+        pass
 
 
 def chromium_flags():
@@ -60,11 +75,13 @@ def run(parent_id, context, serve):
     from PySide6.QtGui import QWindow
     from PySide6.QtWidgets import QApplication, QWidget, QVBoxLayout, QPushButton
     from PySide6.QtWebEngineWidgets import QWebEngineView
+    mark('내장 브라우저 구성요소 불러옴')
 
     from PySide6.QtCore import QCoreApplication
     QCoreApplication.setAttribute(Qt.ApplicationAttribute.AA_UseSoftwareOpenGL)
     app = QApplication([sys.argv[0]])
     app.setQuitOnLastWindowClosed(False)
+    mark('내장 브라우저 준비')
     foreign = QWindow.fromWinId(parent_id)
     if foreign is None:
         raise RuntimeError('통합 화면의 작업 영역에 연결할 수 없습니다.')
@@ -134,6 +151,9 @@ def run(parent_id, context, serve):
         if 'size' in data:
             dimensions[:] = data['size']
             fit()
+        if 'shown_after' in data:
+            MARKS['도구 선택부터 표시까지'] = data['shown_after']
+            log(f"도구를 누른 뒤 {data['shown_after']}초 만에 표시")
         if data.get('refresh'):
             browser.page().runJavaScript('window.refreshProjectTables?.()')
         if os.environ.get('EDS_VIEW_TEST') == '1':
@@ -236,7 +256,7 @@ def run(parent_id, context, serve):
         if state['shown']:
             return
         state['shown'] = True
-        log('페이지 열림')
+        mark('페이지 열림')
         attach()
         browser.show()
         attach()

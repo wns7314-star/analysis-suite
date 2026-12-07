@@ -117,11 +117,11 @@ function setupCapture(dialogSel,textSel){
  (text.previousElementSibling||dialog.querySelector('h2')).before(box);
  const info=box.querySelector('.capture-info'),preview=box.querySelector('.capture-preview'),file=box.querySelector('input');
  async function read(blob){if(blob.size>15e6)throw Error('이미지가 너무 큽니다. 원소 표 부분만 캡처해 주세요.');info.hidden=false;info.className='capture-info busy';info.textContent='캡처 이미지에서 원소와 함유량을 읽는 중… (처음 한 번은 몇 초 걸립니다)';const url=await shrinkImage(await fileToDataURL(blob));preview.src=url;preview.hidden=false;
-  text.value='';let d;try{d=await api('ocr_image',{image:url})}catch(e){info.className='capture-info bad';info.textContent=e.message;return}
+  text.value='';let d;try{d=await ocrJob(url,info,dialog)}catch(e){info.className='capture-info bad';info.textContent=e.message;return}
   text.value=d.text;info.className='capture-info '+(d.warnings.length?'warn':'good');
   info.innerHTML=`<b>${d.rows.length}개 원소를 읽었습니다.</b> 아래 표를 캡처 원본과 비교해 확인·수정한 뒤 적용하세요.`+(d.warnings.length?'<ul>'+d.warnings.map(w=>`<li>${esc(w)}</li>`).join('')+'</ul>':'');text.focus()}
  function note(kind,message){info.hidden=false;info.className='capture-info '+kind;info.textContent=message}
- dialog.capture=read;
+ dialog.capture=read;watchPasteBox(dialog);
  dialog.putText=t=>{text.value=t.replace(/\r\n/g,'\n').trim();preview.hidden=true;note('good','표를 붙여넣었습니다. 확인한 뒤 적용하세요.');text.focus()};
  dialog.note=note;
  dialog.addEventListener('paste',safe(async ev=>{const f=captureFile(ev);if(f){ev.preventDefault();await read(f);return}
@@ -134,6 +134,19 @@ function setupCapture(dialogSel,textSel){
  box.addEventListener('drop',safe(async ev=>{ev.preventDefault();box.classList.remove('drag');const f=[...(ev.dataTransfer?.files||[])].find(x=>x.type.startsWith('image/'));if(f)await read(f);else note('bad','이미지 파일(PNG·JPG·BMP)을 놓아 주세요.')}));
  dialog.addEventListener('close',()=>{preview.hidden=true;preview.removeAttribute('src');info.hidden=true});
 }
+/* OCR runs in its own process on this PC: start it, show the seconds, allow closing the box meanwhile. */
+async function ocrJob(url,info,dialog){
+ const {job}=await api('ocr_start',{image:url});dialog.ocrJob=job;
+ while(true){
+  await new Promise(r=>setTimeout(r,500));
+  if(dialog.ocrJob!==job)throw Error('취소했습니다.');
+  const s=await api('ocr_status',{job});
+  if(s.state==='done'){dialog.ocrJob=null;return s.result}
+  if(s.state==='error'){dialog.ocrJob=null;throw Error(s.error)}
+  info.textContent=`캡처 이미지에서 원소와 함유량을 읽는 중… ${Math.round(s.seconds)}초 (최대 ${s.limit}초 · 처음 한 번은 더 걸립니다). 기다리지 않으려면 취소하세요.`}}
+function watchPasteBox(dialog){
+ new MutationObserver(()=>{if(dialog.open)api('ocr_warm').catch(()=>{});else if(dialog.ocrJob){api('ocr_cancel',{job:dialog.ocrJob}).catch(()=>{});dialog.ocrJob=null}})
+  .observe(dialog,{attributes:true,attributeFilter:['open']})}
 /* The paste box a capture or table goes to from the page itself (no box open yet). */
 function pasteDialogFor(){
  const page=document.body.dataset.page;
@@ -173,3 +186,19 @@ setupCapture('#paste-dialog','#paste-text');
 window.edsReady=init().then(setupProjectFiles); window.edsReady.catch(error);
 /* In a normal browser tab the local server stops after 3 idle minutes; keep it alive while the tab is open. */
 if(!document.documentElement.classList.contains('suite-embedded'))setInterval(()=>{api('heartbeat').catch(()=>{})},30000);
+/* Inside the suite: the host's commands and start-up times come through the local server
+   (an Edge window has no other channel to the program). */
+if(document.documentElement.classList.contains('suite-embedded')){
+ const win=new URLSearchParams(location.search).get('win');
+ if(win)document.title='EDS 성분 분석 · '+win;  // lets the host find this Edge window
+ let shown='';
+ const bridge=async(reply)=>{try{const d=await api('bridge',{pending:pendingToolActions,reply});
+  for(const c of d.commands||[]){
+   if(c.refresh)window.refreshProjectTables?.();
+   if(c.probe)bridge({id:c.probe,pending:pendingToolActions})}
+  const m=d.info&&d.info.marks;
+  if(m){const total=m['도구 선택부터 표시까지'];const text=`${d.info.engine}${total!=null?` · ${total}초`:''}`;
+   if(text!==shown){shown=text;let v=$('#view-time');if(!v&&$('.studio-status')){v=document.createElement('small');v.id='view-time';$('.studio-status').insertBefore(v,$('#quit'))}if(v){v.title='EDS 화면 시작 단계별 시간(초): '+Object.entries(m).map(([k,x])=>`${k} ${x}`).join(' · ');v.textContent=text}}}
+ }catch(e){}};
+ setInterval(()=>bridge(),500);bridge();
+}
