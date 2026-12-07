@@ -1019,7 +1019,7 @@ class Acceptance(unittest.TestCase):
 
 
 from test_data_analysis import MeasurementAnalysis, MeasurementPanel
-from test_comparison import ComparisonMath, OverlayComparison, GroupComparison, GroupComparisonScreen
+from test_comparison import ComparisonMath, OverlayComparison, OverlayPairRules, GroupComparison, GroupComparisonScreen
 from test_metrology import MetrologyGeometry, MetrologyWorkflow, GreenMarkerCalibration
 from test_user_flow import Verdicts, CaseResults, HubFlow, NoReferenceCycles, Warmup
 
