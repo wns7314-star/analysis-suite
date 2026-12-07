@@ -148,8 +148,11 @@ def edge_arguments(edge, profile, url):
             '--no-first-run', '--no-default-browser-check', '--disable-sync', '--disable-extensions',
             '--disable-background-networking', '--disable-component-update', '--disable-default-apps',
             '--window-position=-32000,-32000', '--window-size=1200,800',
-            '--disable-features=msEdgeSidebarV2,msHubApps,EdgeCollections,msImplicitSignin,msShowSignInPromo,'
-            'msEdgeShoppingAssistant,Translate,msUndersideButton']
+            # Inside another program's window Edge may think it is covered and slow the page down.
+            '--disable-background-timer-throttling', '--disable-renderer-backgrounding',
+            '--disable-backgrounding-occluded-windows',
+            '--disable-features=CalculateNativeWinOcclusion,msEdgeSidebarV2,msHubApps,EdgeCollections,msImplicitSignin,'
+            'msShowSignInPromo,msEdgeShoppingAssistant,Translate,msUndersideButton']
 
 
 def run(parent_id, context, serve):
@@ -236,7 +239,7 @@ def run(parent_id, context, serve):
 
     def probe(ident):
         BRIDGE.push({'probe': ident})
-        end = time.monotonic() + 1.2
+        end = time.monotonic() + 1.3
         reply = None
         while reply is None and time.monotonic() < end:
             reply = BRIDGE.reply(ident)
