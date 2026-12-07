@@ -201,6 +201,15 @@ class Acceptance(unittest.TestCase):
                 self.assertTrue(s['child'] and s['alive'],s)
                 print('Edge EDS start-up marks',s['marks'],flush=True)
                 self.assertIn('Edge 창 연결',s['marks'])
+                # The page is actually drawn inside the pane (not a blank child window).
+                from PIL import ImageGrab
+                root.lift();root.attributes('-topmost',True);root.update();time.sleep(1.5);root.update()
+                x,y=eds.surface.winfo_rootx(),eds.surface.winfo_rooty()
+                shot=ImageGrab.grab((x,y,x+eds.surface.winfo_width(),y+eds.surface.winfo_height()),all_screens=True)
+                colours=len(set(shot.convert('RGB').resize((200,150)).getdata()))
+                print('Edge pane distinct colours',colours,shot.size,flush=True)
+                self.assertGreater(colours,40)
+                root.attributes('-topmost',False)
                 until(lambda:'도구 선택부터 표시까지' in state()['marks'],10,root.update)
                 eds.panel_shown()                                       # refresh goes through the page
                 until(eds.ready_to_reset,10,root.update)                # the page answers once the refresh is done
