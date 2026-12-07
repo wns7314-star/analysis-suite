@@ -6,6 +6,8 @@ Slides are made only for steps that have saved results, like the Excel report.
 """
 from __future__ import annotations
 
+import math
+
 import copy
 import re
 from datetime import datetime
@@ -361,6 +363,14 @@ def build_pptx(project, titles=None, purpose=None):
             _table(s, MARGIN, SLIDE_H - Inches(0.45) - table_h, BODY_W,
                    cr.GROUP_HEAD, chunk,
                    widths=[0.55, 1.4, 0.55, 2.1, 2.1, 1.0, 0.85, 0.75, 1.3, 0.6], size=10)
+        excluded = cr.group_excluded_rows(rec)
+        pages = math.ceil(len(excluded) / 10)
+        for page, chunk in _chunks(excluded, 10) if excluded else ():
+            s = deck.slide("부록 · 여러 장 비교에서 뺀 값" + (f" ({page + 1}/{pages})" if pages > 1 else ""),
+                           "판독 확인 전 등으로 계산에 쓰지 않은 값 전체 (확인·수정하면 다시 계산에 포함)",
+                           f"비교에서 뺀 값 {len(excluded)}개 · 결론과 n은 이 값을 빼고 계산")
+            _table(s, MARGIN, BODY_TOP, BODY_W, cr.EXCLUDED_HEAD, chunk,
+                   widths=[0.6, 1.5, 0.9, 3.6, 1.0, 0.8, 2.6], size=10)
 
     # 6. EDS
     eds = cr.eds_records(project)

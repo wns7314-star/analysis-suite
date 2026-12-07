@@ -302,7 +302,8 @@ def analyze(entries, items, values, names=None, edits=None):
     notes = []
     if left_out:
         notes.append(f'확인되지 않은 판독값 {len(left_out)}개는 비교에서 뺐습니다 (값을 두 번 눌러 확인하거나 고치면 포함): '
-                     + '; '.join(left_out[:6]) + (' …' if len(left_out) > 6 else ''))
+                     + '; '.join(left_out[:6]) + (f' 외 {len(left_out) - 6}개 (전체 목록은 ‘항목별 비교’ 표·보고서 제외값 시트)'
+                                                  if len(left_out) > 6 else ''))
     failed = [Path(e['path']).name for e in entries if e.get('status') == 'failed']
     if failed:
         notes.append(f'읽지 못한 이미지 {len(failed)}장: ' + ', '.join(failed[:3]))
