@@ -1770,6 +1770,56 @@ def _write_workbook(
 ) -> tuple[int, int, int]:
     """image_cell = (column width, row height) puts each measured image in the first column,
     with its values beside it (same cell sizes as the image→Excel tool)."""
+    counts = _write_workbook_cells(path, results, template, compact, image_cell)
+    if image_cell:
+        _fit_images_to_cells(path, image_cell[1])
+    return counts
+
+
+def _fit_images_to_cells(path: Path, row_height: float) -> None:
+    """Make every first-column image span exactly its cell, and the rows exactly the height asked.
+
+    xlsxwriter places an image by pixel size computed with a 7-pixel character width; Excel
+    lays columns out with the PC's own font and screen scale, so a fixed pixel size ends short
+    of the cell (e.g. 30.5 in a 35.1 wide column).  Anchoring the picture's far corner to the
+    next cell's corner makes Excel stretch it to the cell on every PC."""
+    import re
+    import zipfile
+
+    def snap(match):
+        row = int(match.group(1))
+        return (f"<xdr:from><xdr:col>0</xdr:col><xdr:colOff>0</xdr:colOff><xdr:row>{row}</xdr:row>"
+                f"<xdr:rowOff>0</xdr:rowOff></xdr:from><xdr:to><xdr:col>1</xdr:col><xdr:colOff>0</xdr:colOff>"
+                f"<xdr:row>{row + 1}</xdr:row><xdr:rowOff>0</xdr:rowOff></xdr:to>")
+
+    anchor = re.compile(r"<xdr:from><xdr:col>0</xdr:col><xdr:colOff>0</xdr:colOff><xdr:row>(\d+)</xdr:row>"
+                        r"<xdr:rowOff>0</xdr:rowOff></xdr:from><xdr:to>.*?</xdr:to>")
+    height = f"{row_height:g}"
+    temporary = path.with_name(path.name + ".fit")
+    with zipfile.ZipFile(path) as source, zipfile.ZipFile(temporary, "w", zipfile.ZIP_DEFLATED) as target:
+        for item in source.infolist():
+            data = source.read(item.filename)
+            if item.filename == "xl/drawings/drawing1.xml":
+                data = anchor.sub(snap, data.decode("utf-8")).encode("utf-8")
+            elif item.filename == "xl/worksheets/sheet1.xml":
+                text = data.decode("utf-8")
+                pictured = {int(m) + 1 for m in anchor.findall(source.read("xl/drawings/drawing1.xml").decode("utf-8"))} \
+                    if "xl/drawings/drawing1.xml" in source.namelist() else set()
+                text = re.sub(r'<row r="(\d+)"([^>]*?) ht="[^"]*"',
+                              lambda m: f'<row r="{m.group(1)}"{m.group(2)} ht="{height}"' if int(m.group(1)) in pictured
+                              else m.group(0), text)
+                data = text.encode("utf-8")
+            target.writestr(item, data)
+    os.replace(temporary, path)
+
+
+def _write_workbook_cells(
+    path: Path,
+    results: Sequence[ImageScanResult],
+    template: MeasurementTemplate | None,
+    compact: bool = True,
+    image_cell: tuple[float, float] | None = None,
+) -> tuple[int, int, int]:
     try:
         import xlsxwriter
         from xlsxwriter.utility import xl_col_to_name
@@ -1825,6 +1875,8 @@ def _write_workbook(
                 "border": 1,
                 "bg_color": "#FFF2CC",
                 "font_color": "#9C6500",
+                "valign": "vcenter",
+                **({"align": "center"} if image_cell else {}),
             }
         )
         average = workbook.add_format(
@@ -1834,6 +1886,8 @@ def _write_workbook(
                 "border": 1,
                 "bg_color": "#D9EAF7",
                 "num_format": "0.00#######",
+                "valign": "vcenter",
+                **({"align": "center"} if image_cell else {}),
             }
         )
         numeric_formats: dict[tuple[int, bool], object] = {}
@@ -1845,7 +1899,8 @@ def _write_workbook(
                 properties: dict[str, object] = {
                     "font_name": "맑은 고딕",
                     "border": 1,
-                    "align": "right",
+                    "align": "center" if image_cell else "right",
+                    "valign": "vcenter",
                     "num_format": "0" + ("." + "0" * places if places else ""),
                 }
                 if needs_review:

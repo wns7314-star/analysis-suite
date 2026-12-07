@@ -11,7 +11,7 @@
  const sample=id=>samples().find(s=>s.id===id);
  const label=s=>s.context.sample.trim()|| (s===C.project.normal?'정상부':'이름 미입력');
  const mark=()=>{C.revision++;C.dirty=true;C.result=null;$('#comparison-content').innerHTML='<div class="empty">입력값이 변경되었습니다. ‘정상·불량 비교 분석’을 다시 실행해 주세요.</div>';$('#cmp-save-status').textContent='저장 전 변경사항 있음';};
- const confirmReplace=()=>!C.dirty||confirm('현재 비교 입력 전체를 바꿀까요? 필요한 입력은 먼저 저장하세요.');
+ const confirmReplace=async()=>!C.dirty||await ask('현재 비교 입력 전체를 바꿀까요? 필요한 입력은 먼저 저장하세요.','바꾸기');
  const roleLabel=s=>s===C.project.normal?'정상부':`불량부 ${C.project.defects.indexOf(s)+1}`;
  const inputFields=['sample','stage','process','kv','substrate','coating','note','exclude'];
  const filled=s=>s.rows.some(r=>r.element||fields.some(f=>r[f]!==''&&r[f]!==null&&r[f]!==undefined));
@@ -111,7 +111,7 @@
   if(action==='select'){C.active=b.dataset.id;renderTabs();renderEditor('defect');}
   if(action==='add'){if(C.project.defects.length>=30)throw Error('불량부는 최대 30건입니다.');const n=makeSample('불량부 '+(C.project.defects.length+1));C.project.defects.push(n);C.active=n.id;mark();renderInputs();}
   if(action==='duplicate'){if(C.project.defects.length>=30)throw Error('불량부는 최대 30건입니다.');const n=clone(s);n.id=uid();n.context.sample=(label(s)+' 복사').slice(0,160);C.project.defects.push(n);C.active=n.id;mark();renderInputs();}
-  if(action==='delete'){if(C.project.defects.length<=1)return;if(!confirm(label(s)+' 시료를 삭제할까요?'))return;C.project.defects=C.project.defects.filter(x=>x.id!==s.id);C.active=C.project.defects[0].id;mark();renderInputs();}
+  if(action==='delete'){if(C.project.defects.length<=1)return;if(!(await ask(label(s)+' 시료를 삭제할까요?','삭제')))return;C.project.defects=C.project.defects.filter(x=>x.id!==s.id);C.active=C.project.defects[0].id;mark();renderInputs();}
   if(action==='add-row'){if(s.rows.length>=150)throw Error('시료당 최대 150행입니다.');s.rows.push(blankRow());mark();renderEditor(s===C.project.normal?'normal':'defect');host.querySelector('tbody tr:last-child input').focus();}
   if(action==='remove-row'){s.rows.splice(Number(b.dataset.rowIndex),1);if(!s.rows.length)s.rows.push(blankRow());mark();renderEditor(s===C.project.normal?'normal':'defect');}
   if(action==='copy-conditions'){for(const k of ['stage','kv','substrate','coating','process'])s.context[k]=C.project.normal.context[k];mark();renderEditor('defect');toast('정상부의 입력 조건을 복사했습니다. 실제 측정 조건도 같은지 확인하세요.');}
@@ -119,12 +119,12 @@
   if(action==='csv'){fileAction='csv';fileTarget=s.id;$('#cmp-file').accept='.csv,.tsv,.txt';$('#cmp-file').value='';$('#cmp-file').click();}
   if(action==='save-project'){download(JSON.stringify(snapshot(),null,2),'EDS_comparison_input.json');C.dirty=false;$('#cmp-save-status').textContent='비교 입력 파일 저장 요청 완료';}
   if(action==='open-project'){fileAction='project';$('#cmp-file').accept='.json';$('#cmp-file').value='';$('#cmp-file').click();}
-  if(action==='demo'){if(confirmReplace())setProject(demoProject($('#cmp-demo-kind').value));}
-  if(action==='clear'){if(confirmReplace())setProject(makeProject());}
+  if(action==='demo'){if(await confirmReplace())setProject(demoProject($('#cmp-demo-kind').value));}
+  if(action==='clear'){if(await confirmReplace())setProject(makeProject());}
   if(action==='run')await runCompare();
   if(action==='history-refresh')await loadCmpHistory();
-  if(action==='history-load'){if(!confirmReplace())return;const p=await api('comparison_load',{id:b.dataset.id});setProject(p);toast('입력을 복원했습니다. 현재 DB로 다시 비교 분석해 주세요.');}
-  if(action==='history-delete'){if(confirm('저장된 비교 이력을 삭제할까요?')){await api('comparison_delete',{id:b.dataset.id});await loadCmpHistory();}}
+  if(action==='history-load'){if(!(await confirmReplace()))return;const p=await api('comparison_load',{id:b.dataset.id});setProject(p);toast('입력을 복원했습니다. 현재 DB로 다시 비교 분석해 주세요.');}
+  if(action==='history-delete'){if(await ask('저장된 비교 이력을 삭제할까요?','삭제')){await api('comparison_delete',{id:b.dataset.id});await loadCmpHistory();}}
  }
  async function resultClick(ev){
   const b=ev.target.closest('[data-cmp-action]');if(!b||!C.result)return;
@@ -154,16 +154,16 @@
   renderInputs();await loadCmpHistory();
   $('#comparison-workspace').addEventListener('click',safe(workspaceClick));
   $('#comparison-workspace').addEventListener('input',safe(ev=>{const el=ev.target,host=el.closest('[data-sample-id]');if(!host)return;const s=sample(host.dataset.sampleId);if(el.dataset.field){s.rows[Number(el.closest('[data-row]').dataset.row)][el.dataset.field]=el.value;mark();updateSums(host,s);}if(el.dataset.context){s.context[el.dataset.context]=el.value;mark();if(el.dataset.context==='sample')renderTabs();}}));
-  $('#comparison-workspace').addEventListener('change',safe(ev=>{const el=ev.target,host=el.closest('[data-sample-id]');if(!host)return;const s=sample(host.dataset.sampleId),role=s===C.project.normal?'normal':'defect';if(el.dataset.field==='element'){const e=getElement(el.value);if(e){el.value=e.label;s.rows[Number(el.closest('[data-row]').dataset.row)].element=e.symbol;}updateSums(host,s);}
-   if(el.hasAttribute('data-mode')){if(el.value==='simple'&&s.rows.some(r=>r.norm_mass||r.norm_atomic)&&!confirm('간편 입력으로 바꾸면 직접 입력한 정규화 값은 지워지고 Mass로 다시 계산합니다. 전환할까요?')){el.value=s.mode;return;}s.mode=el.value;s.rows.forEach(r=>{r.norm_mass='';r.norm_atomic='';});s.basis='auto';mark();renderEditor(role);}
+  $('#comparison-workspace').addEventListener('change',safe(async ev=>{const el=ev.target,host=el.closest('[data-sample-id]');if(!host)return;const s=sample(host.dataset.sampleId),role=s===C.project.normal?'normal':'defect';if(el.dataset.field==='element'){const e=getElement(el.value);if(e){el.value=e.label;s.rows[Number(el.closest('[data-row]').dataset.row)].element=e.symbol;}updateSums(host,s);}
+   if(el.hasAttribute('data-mode')){if(el.value==='simple'&&s.rows.some(r=>r.norm_mass||r.norm_atomic)&&!(await ask('간편 입력으로 바꾸면 직접 입력한 정규화 값은 지워지고 Mass로 다시 계산합니다. 전환할까요?','전환'))){el.value=s.mode;return;}s.mode=el.value;s.rows.forEach(r=>{r.norm_mass='';r.norm_atomic='';});s.basis='auto';mark();renderEditor(role);}
    if(el.hasAttribute('data-cmp-basis')){s.basis=el.value;mark();}
   }));
   $('#comparison-workspace').addEventListener('keydown',ev=>{if(ev.key==='Enter'&&ev.target.dataset.field==='element'){ev.preventDefault();ev.target.dispatchEvent(new Event('change',{bubbles:true}));ev.target.closest('tr').querySelector('[data-field="mass"]').focus();}});
   on('#cmp-paste-cancel','click',()=>$('#cmp-paste-dialog').close());
-  on('#cmp-paste-apply','click',async()=>{const d=await api('parse',{text:$('#cmp-paste-text').value}),s=sample(pasteTarget);if(!s)throw Error('대상 시료가 삭제되었습니다.');if(filled(s)&&!confirm(label(s)+'의 원소 표를 바꿀까요?'))return;s.rows=d.rows;s.mode=d.mode;s.basis='auto';s.context.demo=false;mark();renderInputs();$('#cmp-paste-dialog').close();});
+  on('#cmp-paste-apply','click',async()=>{const d=await api('parse',{text:$('#cmp-paste-text').value}),s=sample(pasteTarget);if(!s)throw Error('대상 시료가 삭제되었습니다.');if(filled(s)&&!(await ask(label(s)+'의 원소 표를 바꿀까요?','바꾸기')))return;s.rows=d.rows;s.mode=d.mode;s.basis='auto';s.context.demo=false;mark();renderInputs();$('#cmp-paste-dialog').close();});
   on('#cmp-file','change',async()=>{const f=$('#cmp-file').files[0],target=fileTarget,action=fileAction;if(!f)return;if(f.size>3e6)throw Error('3 MB 이하 파일을 사용하세요.');const text=await f.text();
-   if(action==='csv'){const d=await api('parse',{text}),s=sample(target);if(!s)throw Error('대상 시료가 없습니다.');if(filled(s)&&!confirm(label(s)+'의 원소 표를 바꿀까요?'))return;s.rows=d.rows;s.mode=d.mode;s.basis='auto';s.context.demo=false;mark();renderInputs();}
-   else{let p=JSON.parse(text);if(p.schema==='eds-input-v1'){if(!confirm('이전 단일 시료 파일입니다. 정상부 입력으로 불러올까요? 불량부 입력은 유지됩니다.'))return;p={...snapshot(),normal:{id:C.project.normal.id,rows:p.rows,mode:p.mode,basis:p.basis||'auto',context:p.context}};}else if(!confirmReplace())return;const validated=await api('comparison_validate',{project:p});setProject(validated);toast('정상부와 불량부 입력을 불러왔습니다.');}
+   if(action==='csv'){const d=await api('parse',{text}),s=sample(target);if(!s)throw Error('대상 시료가 없습니다.');if(filled(s)&&!(await ask(label(s)+'의 원소 표를 바꿀까요?','바꾸기')))return;s.rows=d.rows;s.mode=d.mode;s.basis='auto';s.context.demo=false;mark();renderInputs();}
+   else{let p=JSON.parse(text);if(p.schema==='eds-input-v1'){if(!(await ask('이전 단일 시료 파일입니다. 정상부 입력으로 불러올까요? 불량부 입력은 유지됩니다.')))return;p={...snapshot(),normal:{id:C.project.normal.id,rows:p.rows,mode:p.mode,basis:p.basis||'auto',context:p.context}};}else if(!(await confirmReplace()))return;const validated=await api('comparison_validate',{project:p});setProject(validated);toast('정상부와 불량부 입력을 불러왔습니다.');}
   });
   $('#comparison-content').addEventListener('click',safe(resultClick));
   $('#comparison-content').addEventListener('input',ev=>{if(ev.target.id==='cmp-filter'){C.query=ev.target.value;renderMatrix();renderPair();}});

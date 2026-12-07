@@ -87,6 +87,47 @@ class Win32:
                                    ctypes.c_int, wintypes.UINT]
         u.IsWindow.argtypes = [wintypes.HWND]
         u.IsChild.argtypes = [wintypes.HWND, wintypes.HWND]
+        u.IsWindowVisible.argtypes = [wintypes.HWND]
+        u.EnumChildWindows.argtypes = [wintypes.HWND, self.EnumProc, wintypes.LPARAM]
+        u.GetWindowRect.argtypes = [wintypes.HWND, ctypes.POINTER(wintypes.RECT)]
+        u.GetClientRect.argtypes = [wintypes.HWND, ctypes.POINTER(wintypes.RECT)]
+        u.ClientToScreen.argtypes = [wintypes.HWND, ctypes.POINTER(wintypes.POINT)]
+        self.RECT, self.POINT = wintypes.RECT, wintypes.POINT
+        # Physical pixels everywhere: Edge works in them, so the pane must be measured in them too
+        # (otherwise a scaled display leaves gaps beside the page).
+        try:
+            u.SetProcessDpiAwarenessContext.argtypes = [ctypes.c_void_p]
+            u.SetProcessDpiAwarenessContext(ctypes.c_void_p(-4))   # per-monitor aware v2
+        except (AttributeError, OSError):
+            try:
+                ctypes.WinDLL('shcore').SetProcessDpiAwareness(2)
+            except (AttributeError, OSError):
+                pass
+
+    def window_rect(self, hwnd):
+        r = self.RECT()
+        self.user.GetWindowRect(hwnd, self.ctypes.byref(r))
+        return r.left, r.top, r.right, r.bottom
+
+    def client_rect(self, hwnd):
+        """Client area of `hwnd` in screen pixels."""
+        r, origin = self.RECT(), self.POINT(0, 0)
+        self.user.GetClientRect(hwnd, self.ctypes.byref(r))
+        self.user.ClientToScreen(hwnd, self.ctypes.byref(origin))
+        return origin.x, origin.y, origin.x + r.right, origin.y + r.bottom
+
+    def content(self, hwnd):
+        """Edge's page area inside its window (the window also draws its own title bar)."""
+        found = []
+        buffer = self.ctypes.create_unicode_buffer(256)
+
+        def visit(child, _):
+            self.user.GetClassNameW(child, buffer, 256)
+            if buffer.value == 'Chrome_RenderWidgetHostHWND' and self.user.IsWindowVisible(child):
+                found.append(self.window_rect(child))
+            return True
+        self.user.EnumChildWindows(hwnd, self.EnumProc(visit), 0)
+        return max(found, key=lambda r: (r[2] - r[0]) * (r[3] - r[1])) if found else None
         u.PostMessageW.argtypes = [wintypes.HWND, wintypes.UINT, wintypes.WPARAM, wintypes.LPARAM]
         u.ShowWindow.argtypes = [wintypes.HWND, ctypes.c_int]
 
@@ -129,9 +170,31 @@ class Win32:
         self.user.SetParent(hwnd, parent)
         self.place(hwnd, width, height, self.SWP_FRAMECHANGED | self.SWP_SHOWWINDOW)
 
-    def place(self, hwnd, width, height, extra=0):
-        self.user.SetWindowPos(hwnd, None, 0, 0, max(1, width), max(1, height),
+    def place(self, hwnd, width, height, extra=0, x=0, y=0):
+        self.user.SetWindowPos(hwnd, None, x, y, max(1, width), max(1, height),
                                self.SWP_NOZORDER | self.SWP_NOACTIVATE | extra)
+
+    def fit(self, hwnd, parent):
+        """Place Edge's window so that its page area covers the pane exactly; its title bar and
+        frame lie outside the pane and are cut off (so they can be neither seen nor dragged).
+        Returns True when page area == pane (±1 px)."""
+        target = self.client_rect(parent)
+        if target[2] - target[0] < 60 or target[3] - target[1] < 60:
+            return True  # pane not laid out yet (tool prepared in the background): fitted when it is shown
+        for _ in range(6):
+            page = self.content(hwnd)
+            frame = self.window_rect(hwnd)
+            if page is None:
+                return False
+            if all(abs(a - b) <= 1 for a, b in zip(page, target)):
+                return True
+            left, top = page[0] - frame[0], page[1] - frame[1]
+            right, bottom = frame[2] - page[2], frame[3] - page[3]
+            width, height = target[2] - target[0], target[3] - target[1]
+            self.place(hwnd, width + left + right, height + top + bottom, x=-left, y=-top)
+            time.sleep(0.05)
+        page = self.content(hwnd)
+        return page is not None and all(abs(a - b) <= 1 for a, b in zip(page, target))
 
     def alive(self, hwnd):
         return bool(self.user.IsWindow(hwnd))
@@ -194,7 +257,7 @@ def run(parent_id, context, serve):
         fail('server', '로컬 주소가 아님')
     mark('계산 서버 준비')
     token = uuid.uuid4().hex[:12]
-    page = f'{url}?panel=1&edge=1&win={token}'
+    page = f'{url}?panel=1&edge=1&win={token}' + ('&test=1' if os.environ.get('EDS_VIEW_TEST') == '1' else '')
     profile = core.user_dir() / 'eds_edge'
     profile.mkdir(parents=True, exist_ok=True)
     flags = getattr(subprocess, 'CREATE_NO_WINDOW', 0)
@@ -220,6 +283,14 @@ def run(parent_id, context, serve):
         if hwnd is None:
             time.sleep(0.05)
     win.adopt(hwnd, parent_id, *size)
+    # Edge relays its page after a size change: keep fitting until the page area is exactly the pane.
+    deadline = time.monotonic() + 8
+    while not win.fit(hwnd, parent_id):
+        if time.monotonic() > deadline:
+            log(f'맞춤 실패 · 창 {win.window_rect(hwnd)} · 페이지 {win.content(hwnd)} · 작업 영역 {win.client_rect(parent_id)}')
+            win.close(hwnd)
+            fail('fit', 'Edge 화면을 작업 영역에 정확히 맞추지 못함')
+        time.sleep(0.1)
     mark('Edge 창 연결')
     BRIDGE.info = {'engine': 'Edge', 'marks': marks}
     write_json(ready.with_suffix('').with_suffix('.view.json'), {'loaded': True, 'child': int(hwnd), 'engine': 'edge',
@@ -248,6 +319,7 @@ def run(parent_id, context, serve):
                    {'id': ident, 'ready': bool(reply) and int(reply.get('pending', 1)) == 0})
 
     test = os.environ.get('EDS_VIEW_TEST') == '1'
+    next_check = 0.0
     while True:
         with lock:
             batch, commands[:] = list(commands), []
@@ -263,7 +335,7 @@ def run(parent_id, context, serve):
                 os._exit(0)
             if 'size' in data:
                 size[:] = data['size']
-                win.place(hwnd, *size)
+                win.fit(hwnd, parent_id)
             if data.get('refresh'):
                 BRIDGE.push({'refresh': True})
             if 'shown_after' in data:
@@ -271,12 +343,32 @@ def run(parent_id, context, serve):
                 log(f"도구를 누른 뒤 {data['shown_after']}초 만에 표시")
             if 'reset_probe' in data:
                 threading.Thread(target=probe, args=(data['reset_probe'],), daemon=True).start()
+            if test and 'test_page' in data:  # checks: run one of the page's test actions through the bridge
+                def page_test(data=data):
+                    ident = data.get('id', 'x')
+                    BRIDGE.push({'test': data['test_page'], 'id': ident, 'args': data.get('args') or {}})
+                    end = time.monotonic() + float(data.get('timeout', 60))
+                    reply = None
+                    while reply is None and time.monotonic() < end:
+                        reply = BRIDGE.reply(ident)
+                        time.sleep(0.05)
+                    write_json(ready.with_suffix('').with_suffix(f'.test-{ident}.json'),
+                               {'id': ident, 'value': reply.get('value') if reply else {'timeout': True}})
+                threading.Thread(target=page_test, daemon=True).start()
             if test and 'test_state' in data:
                 out = ready.with_suffix('').with_suffix(f".test-{data.get('id', 'x')}.json")
                 write_json(out, {'id': data.get('id'), 'value': {
+                    'page_rect': win.content(hwnd), 'pane_rect': win.client_rect(parent_id),
+                    'window_rect': win.window_rect(hwnd), 'parent_ok': win.user.GetParent(hwnd) == parent_id,
                     'child': win.is_child(parent_id, hwnd), 'alive': win.alive(hwnd), 'page_seen': BRIDGE.seen > 0,
                     'seen_ago': round(time.monotonic() - BRIDGE.seen, 2) if BRIDGE.seen else None, 'marks': marks,
                     'pending': BRIDGE.pending, 'queued': list(BRIDGE.commands), 'replies': list(BRIDGE.replies)}})
         if not win.alive(hwnd):
             fail('closed', 'Edge 창이 닫혔습니다', code=4)
+        now = time.monotonic()
+        if now >= next_check:  # the pane may change size (window resized, DPI change) or Edge may move itself
+            next_check = now + 0.25
+            if win.user.GetParent(hwnd) != parent_id:
+                win.adopt(hwnd, parent_id, *size)
+            win.fit(hwnd, parent_id)
         time.sleep(0.03)

@@ -201,6 +201,17 @@ class Acceptance(unittest.TestCase):
                 self.assertTrue(s['child'] and s['alive'],s)
                 print('Edge EDS start-up marks',s['marks'],flush=True)
                 self.assertIn('Edge 창 연결',s['marks'])
+                # The page area is exactly the pane: no title bar, no buttons, no gaps, nothing to drag.
+                def fitted():
+                    st=state()
+                    return st['parent_ok'] and st['page_rect'] and all(abs(a-b)<=1 for a,b in zip(st['page_rect'],st['pane_rect']))
+                until(fitted,10,root.update)
+                st=state();print('Edge fit',st['page_rect'],st['pane_rect'],st['window_rect'],flush=True)
+                self.assertLess(st['window_rect'][1],st['pane_rect'][1])          # its title bar is above the pane, cut off
+                root.geometry('1100x760');root.update()
+                until(fitted,10,root.update)                                      # follows the pane when it changes size
+                root.geometry('1300x850');root.update()
+                until(fitted,10,root.update)
                 # The page is actually drawn inside the pane (not a blank child window).
                 from PIL import ImageGrab
                 root.lift();root.attributes('-topmost',True);root.update();time.sleep(1.5);root.update()
@@ -211,6 +222,30 @@ class Acceptance(unittest.TestCase):
                 self.assertGreater(colours,40)
                 root.attributes('-topmost',False)
                 until(lambda:'도구 선택부터 표시까지' in state()['marks'],10,root.update)
+                def page(name,timeout=60,**args):
+                    ident=uuid.uuid4().hex
+                    answer=eds.context.with_suffix(f'.test-{ident}.json')
+                    eds.send({'test_page':name,'id':ident,'args':args,'timeout':timeout})
+                    until(answer.exists,timeout+10,root.update)
+                    return json.loads(answer.read_text('utf-8'))['value']
+                # 이 시료에 적용: the pasted table reaches the sample; a second paste asks inside the page first.
+                r=page('compare_apply',text='O\t53.26\nSi\t46.74')
+                self.assertEqual([e.split(' ')[0] for e in r['elements']],['O','Si'],r)
+                r=page('compare_apply',text='Si\t40\nO\t60')
+                self.assertEqual(r['question'],'정상부의 원소 표를 바꿀까요?',r)
+                self.assertEqual([e.split(' ')[0] for e in r['elements']],['Si','O'],r)
+                import base64
+                from PIL import Image,ImageDraw,ImageFont
+                fonts=[r'C:\Windows\Fonts\arial.ttf','/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf']
+                font=ImageFont.truetype(next(f for f in fonts if os.path.exists(f)),18)
+                table=Image.new('RGB',(420,170),'white');draw=ImageDraw.Draw(table)
+                for y,row in zip((15,55,95,130),(('Element','Wt%','Atomic %'),('O','53.26','66.62'),('Si','46.74','33.38'),('Total','100.00','100.00'))):
+                    for x,v in zip((20,170,290),row):draw.text((x,y),v,font=font,fill='black')
+                import io
+                buffer=io.BytesIO();table.save(buffer,'PNG')
+                r=page('capture_apply',timeout=200,image='data:image/png;base64,'+base64.b64encode(buffer.getvalue()).decode())
+                self.assertIn('Si\t46.74',r['text'],r)
+                self.assertEqual([e.split(' ')[0] for e in r['elements']],['O','Si'],r)
                 eds.panel_shown()                                       # refresh goes through the page
                 until(eds.ready_to_reset,10,root.update)                # the page answers once the refresh is done
                 self.assertTrue(eds.ready_to_reset())
@@ -219,6 +254,9 @@ class Acceptance(unittest.TestCase):
                 until(lambda:hub.active and hub.active.tool.id=='eds',10,root.update)
                 self.assertIs(hub.active.app,eds)
                 self.assertTrue(state()['child'])
+                until(fitted,10,root.update)
+                # Diagnosis only: what the browser's own confirm() box does inside the pane.
+                print('Edge native confirm',page('native_confirm',timeout=8),flush=True)
                 process=eds.process
             finally:
                 with patch('tkinter.messagebox.askyesno',return_value=True):
@@ -372,7 +410,9 @@ class Acceptance(unittest.TestCase):
                         js("api('clipboard').then(d=>window.__clip=d.kind+' '+(d.formats||[]).join(',')+' '+(d.message||'')).catch(e=>window.__clip='error '+e.message);true")
                         time.sleep(3)
                         self.fail(js("JSON.stringify({paste:window.__pasteLog,info:document.querySelector('dialog[open] .capture-info')?.textContent,"
-                                     "text:document.querySelector('dialog[open] textarea')?.value,clip:window.__clip,err:$('#error')?.textContent})"))
+                                     "text:document.querySelector('dialog[open] textarea')?.value,clip:window.__clip,err:$('#error')?.textContent,"
+                                     "r:window.__r,cmp:$('#cmp-paste-dialog')?.open,ask:$('#ask-dialog')?.open,page:document.body.dataset.page,"
+                                     "cmptext:$('#cmp-paste-text')?.value,dialogs:[...document.querySelectorAll('dialog[open]')].map(d=>d.id)})"))
                 js("go('input');window.__pasteLog=[];document.addEventListener('paste',e=>window.__pasteLog.push({types:[...(e.clipboardData?.types||[])],"
                    "items:[...(e.clipboardData?.items||[])].map(i=>i.kind+':'+i.type),target:e.target?.tagName}),true);"
                    "document.addEventListener('keydown',e=>window.__pasteLog.push({key:e.key,code:e.code,ctrl:e.ctrlKey}),true);true")
@@ -409,6 +449,14 @@ class Acceptance(unittest.TestCase):
                 js("document.activeElement.blur();true")
                 command(test_key=True)
                 wait_js("$('#paste-dialog').open && $('#paste-text').value.includes('Si\t41')")
+                js("$('#paste-dialog').close();true")
+                # 이 시료에 적용 (비교 화면): the table reaches the sample; replacing asks inside the page.
+                for text,expected,question in (('O\\t53.26\\nSi\\t46.74',['O','Si'],None),('Si\\t40\\nO\\t60',['Si','O'],'정상부의 원소 표를 바꿀까요?')):
+                    js("window.__r=null;pageTest({test:'compare_apply',args:{text:'"+text+"'}}).then(v=>window.__r=v,e=>window.__r={error:String(e)});true")
+                    wait_js("!!window.__r")
+                    r=json.loads(js("JSON.stringify(window.__r)"))
+                    self.assertEqual([e.split(' ')[0] for e in r['elements']],expected,r)
+                    self.assertEqual(r['question'],question,r)
             finally:
                 with patch('tkinter.messagebox.askyesno',return_value=True):
                     hub.request_close()
