@@ -116,6 +116,17 @@ class Win32:
         self.user.ClientToScreen(hwnd, self.ctypes.byref(origin))
         return origin.x, origin.y, origin.x + r.right, origin.y + r.bottom
 
+    def children(self, hwnd):
+        out = []
+        buffer = self.ctypes.create_unicode_buffer(256)
+
+        def visit(child, _):
+            self.user.GetClassNameW(child, buffer, 256)
+            out.append((buffer.value, bool(self.user.IsWindowVisible(child)), self.window_rect(child)))
+            return True
+        self.user.EnumChildWindows(hwnd, self.EnumProc(visit), 0)
+        return out[:8]
+
     def content(self, hwnd):
         """Edge's page area inside its window (the window also draws its own title bar)."""
         found = []
@@ -282,12 +293,14 @@ def run(parent_id, context, serve):
         hwnd = win.find(token)
         if hwnd is None:
             time.sleep(0.05)
-    win.adopt(hwnd, parent_id, *size)
+    pane = win.client_rect(parent_id)
+    win.adopt(hwnd, parent_id, max(200, pane[2] - pane[0]), max(200, pane[3] - pane[1]))
     # Edge relays its page after a size change: keep fitting until the page area is exactly the pane.
     deadline = time.monotonic() + 8
     while not win.fit(hwnd, parent_id):
         if time.monotonic() > deadline:
-            log(f'맞춤 실패 · 창 {win.window_rect(hwnd)} · 페이지 {win.content(hwnd)} · 작업 영역 {win.client_rect(parent_id)}')
+            log(f'맞춤 실패 · 창 {win.window_rect(hwnd)} · 페이지 {win.content(hwnd)} · 작업 영역 {win.client_rect(parent_id)} · '
+                f'자식 창 {win.children(hwnd)}')
             win.close(hwnd)
             fail('fit', 'Edge 화면을 작업 영역에 정확히 맞추지 못함')
         time.sleep(0.1)
