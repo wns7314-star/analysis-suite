@@ -219,6 +219,10 @@ class Acceptance(unittest.TestCase):
                 shot=ImageGrab.grab((x,y,x+eds.surface.winfo_width(),y+eds.surface.winfo_height()),all_screens=True)
                 colours=len(set(shot.convert('RGB').resize((200,150)).getdata()))
                 print('Edge pane distinct colours',colours,shot.size,flush=True)
+                if os.environ.get('GITHUB_WORKSPACE'):  # CI: keep a picture of the whole window to look at
+                    whole=ImageGrab.grab((root.winfo_rootx(),root.winfo_rooty(),root.winfo_rootx()+root.winfo_width(),
+                                          root.winfo_rooty()+root.winfo_height()),all_screens=True)
+                    whole.save(Path(os.environ['GITHUB_WORKSPACE'])/'edge_check.png')
                 self.assertGreater(colours,40)
                 root.attributes('-topmost',False)
                 until(lambda:'도구 선택부터 표시까지' in state()['marks'],10,root.update)
