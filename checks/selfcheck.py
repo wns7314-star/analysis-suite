@@ -188,7 +188,8 @@ class Acceptance(unittest.TestCase):
                 self.assertTrue(eds.loaded,eds.message.cget('text')+' '+eds.detail.cget('text'))
                 print(f'\nEdge EDS shown after {time.monotonic()-started:.1f}s',flush=True)
                 marker=json.loads(eds.context.with_suffix('.view.json').read_text('utf-8'))
-                self.assertEqual(marker['engine'],'edge')
+                log=''.join(f.read_text('utf-8','replace') for f in eds.project.folder.glob('.analysis/sessions/*.log'))
+                self.assertEqual(marker.get('engine'),'edge',log[-3000:])
                 def state():
                     ident=uuid.uuid4().hex
                     answer=eds.context.with_suffix(f'.test-{ident}.json')

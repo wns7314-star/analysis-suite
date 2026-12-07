@@ -90,6 +90,22 @@ class Win32:
         u.PostMessageW.argtypes = [wintypes.HWND, wintypes.UINT, wintypes.WPARAM, wintypes.LPARAM]
         u.ShowWindow.argtypes = [wintypes.HWND, ctypes.c_int]
 
+    def titles(self):
+        """Titles of the visible-or-not Chromium windows (for the diagnostic log)."""
+        out = []
+        buffer = self.ctypes.create_unicode_buffer(512)
+
+        def visit(hwnd, _):
+            self.user.GetClassNameW(hwnd, buffer, 512)
+            if buffer.value.startswith('Chrome_WidgetWin'):
+                cls = buffer.value
+                self.user.GetWindowTextW(hwnd, buffer, 512)
+                if buffer.value:
+                    out.append(f'{cls}:{buffer.value[:60]}')
+            return True
+        self.user.EnumWindows(self.EnumProc(visit), 0)
+        return out
+
     def find(self, token):
         found = []
         buffer = self.ctypes.create_unicode_buffer(512)
@@ -185,6 +201,7 @@ def run(parent_id, context, serve):
     except OSError as exc:
         fail('edge', f'Edge를 시작하지 못함 · {exc}')
     mark('Edge 시작 요청')
+    log('Edge: ' + edge)
     size = [1, 1]
     hwnd = None
     deadline = time.monotonic() + 45
@@ -194,6 +211,7 @@ def run(parent_id, context, serve):
                 launcher.kill()
             except OSError:
                 pass
+            log('Edge 실행 상태: ' + str(launcher.poll()) + ' · 창 목록: ' + '; '.join(win.titles()[:12]))
             fail('edge', 'Edge 창이 45초 안에 나타나지 않음')
         hwnd = win.find(token)
         if hwnd is None:
