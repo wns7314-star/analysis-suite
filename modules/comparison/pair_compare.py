@@ -329,7 +329,7 @@ def join(rows, first, second):
     if first == second:
         if one.a is None or one.b is None:
             raise ValueError('A와 B 측정이 모두 있는 행이거나, A가 있는 행과 B가 있는 행 두 개를 고르세요.')
-        one.match, one.confirmed, one.pair_note = 'user', True, ''
+        one.match, one.confirmed, one.pair_note, one.auto = 'user', True, '', False
         return rows
     if one.a is not None and two.b is not None:
         ra, rb = one, two

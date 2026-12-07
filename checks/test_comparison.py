@@ -452,6 +452,22 @@ class OverlayPairRules(unittest.TestCase):
                 move_to(0,-25)
                 self.assertEqual([v[3] for v in table()],['-','-','-'])
                 self.assertTrue(all(v[5].startswith('짝 없음') for v in table()))
+                # Confirming one imported row (one row + ‘두 행 짝짓기’) makes it the user's: kept after saving and moving B.
+                move_to(0,-50)
+                self.assertEqual(table()[0][1:6],('30 nm','51 nm','+21','+70.0%','같은 위치(자동)'))
+                p.table.selection_set(('1',));p.pair_rows();root.update()
+                self.assertEqual(table()[0][1:6],('30 nm','51 nm','+21','+70.0%','직접 지정'))
+                saved=p.save();root.update()
+                self.assertEqual(table()[0][1:6],('30 nm','51 nm','+21','+70.0%','직접 지정'))   # right after saving
+                t=json.loads((saved/'겹쳐비교기록.json').read_text('utf-8'))['measurements'][0]
+                self.assertEqual((t['a_value'],t['b_value'],t['difference'],t['match']),(30,51,21,'user'))
+                move_to(0,0)
+                self.assertEqual(table()[0][1:6],('30 nm','51 nm','+21','+70.0%','직접 지정'))   # after moving B
+                saved=p.save();root.update()
+                t=json.loads((saved/'겹쳐비교기록.json').read_text('utf-8'))['measurements'][0]
+                self.assertEqual((t['a_value'],t['b_value'],t['difference'],t['match']),(30,51,21,'user'))
+                p.table.selection_set(('1',));p.unpair_rows();root.update()
+                self.assertEqual([v[1:3] for v in table()][:2],[('30 nm','-'),('-','51 nm')])
                 # A pair the user makes survives further moves.
                 move_to(0,0)
                 p.table.selection_set(('1','2'));p.pair_rows();root.update()   # A 30 with B 51 by hand
@@ -464,6 +480,21 @@ class OverlayPairRules(unittest.TestCase):
         finally:
             try:root.destroy()
             except tk.TclError:pass
+
+    def test_5f_confirmed_auto_pair_stays_after_save_and_moving_b(self):
+        """한 행을 ‘두 행 짝짓기’로 확정하면 직접 지정 짝: 저장 직후·B 위치를 바꾼 후에도 짝과 비교값 유지."""
+        cd=lambda y,w:(CD,'가로',[[10,y],[10+w,y]])
+        a,b,rows,res=self.imported([cd(100,30),cd(150,50)],[cd(150,51)],offset=(0,-50))   # auto: 30→51
+        rows=self.pc.join(rows,0,0)                                                      # the user confirms this row
+        self.assertEqual((rows[0].match,rows[0].auto),('user',False))
+        project=Project.create(self.dir/'confirmed','확정')
+        _,_,table=self.pc.save_pair(project,a,b,1.0,(0,0),rows,76.5,'')                # saved at another alignment
+        self.assertEqual([(t['a_value'],t['b_value'],t['difference'],t['match']) for t in table[:1]],[(30,51,21,'user')])
+        for offset in ((0,0),(0,-25),(7,3)):
+            rows=self.pc.repair(rows,a,b,1.0,offset)
+            r=self.pc.compare_row(rows[0],a,b)
+            self.assertEqual((r['a_value'],r['b_value'],r['difference'],r['match']),(30,51,21,'user'),offset)
+            self.assertEqual(rows[1].a is not None and rows[1].b is None,True)               # 50 px still alone
 
     def test_screen_shows_the_same_verdict(self):
         root=tk.Tk();root.geometry('1400x900')
