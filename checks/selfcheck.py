@@ -426,13 +426,39 @@ class Acceptance(unittest.TestCase):
                         self.assertFalse(after['result'])                                     # old result no longer shown
                         self.assertFalse(js("!!$('#ask-dialog').open"))
                 # A wrong file is refused before any question; the input stays.
-                for name,text in (('bad.json','{"schema":"other"}'),('bad.json','not json'),('bad.csv','hello')):
+                bad=[{'schema':'eds-input-v1','mode':'simple','rows':[{}],'context':[]},           # 검토에서 재현한 파일
+                     {'schema':'eds-input-v1','mode':'simple','rows':[{'element':'Si'}],'context':[]},
+                     {'schema':'eds-input-v1','mode':'simple','rows':[{'element':'Si','mass':{'v':1}}],'context':{}},
+                     {'schema':'eds-input-v1','mode':'advanced','rows':[{'element':'Si','norm_mass':[1,2]}],'context':{}},
+                     {'schema':'eds-input-v1','mode':'simple','rows':[{'element':3,'mass':'1'}],'context':{}},
+                     {'schema':'eds-input-v1','mode':'simple','rows':[['Si','1']],'context':{}},
+                     {'schema':'eds-input-v1','mode':'simple','rows':[],'context':{'sample':{'x':1}}}]
+                for name,text in [('bad.json','{"schema":"other"}'),('bad.json','not json'),('bad.csv','hello')]+[('bad.json',json.dumps(d)) for d in bad]:
                     before=setup()
                     js(("$('#project-open').click();" if name.endswith('json') else "$('#csv-open').click();")+"__give('"+name+"',"+json.dumps(text)+");true")
                     wait("!$('#error').hidden",10)
                     self.assertFalse(js("!!$('#ask-dialog')?.open"))
                     self.assertEqual(json.loads(js("__state()")),json.loads(before))
                     self.assertEqual(json.loads(js("JSON.stringify(__toasts)")),[])
+                    js("$('#error').hidden=true;true")
+                # Files the app itself saves open again: empty rows, values not filled in, an unfinished project.
+                js("window.__saved=null;download=(text)=>{window.__saved=text};true")
+                for setup_js,expect in (
+                        ("populate([{element:'Si',mass:'46.74'},{element:'O',mass:''},{}],'simple',{sample:'작성 중'});",('simple','작성 중')),
+                        ("populate([{element:'Fe',mass:'',norm_mass:'70',norm_atomic:''},{}],'advanced',{sample:'고급',note:''});$('#basis').value='norm_mass';",('advanced','고급')),
+                        ("populate([],'simple',{});",('simple',''))):
+                    js(setup_js+"$('#project-save').click();true")
+                    saved=js("window.__saved")
+                    self.assertTrue(saved)
+                    before=json.loads(js("__state()"))
+                    js("populate([{element:'Al',mass:'1'}],'simple',{sample:'다른 값'});window.__toasts=[];true")
+                    js("$('#project-open').click();__give('saved.json',"+json.dumps(saved)+");true")
+                    answer('yes')
+                    after=json.loads(js("__state()"))
+                    self.assertTrue(js("$('#error').hidden"),js("$('#error').textContent"))
+                    self.assertEqual((after['rows'],after['mode'],after['basis'],after['ctx']['sample']),
+                                     (before['rows'],before['mode'],before['basis'],expect[1]))
+                    self.assertEqual(json.loads(js("JSON.stringify(__toasts)")),['입력 파일을 불러왔습니다.'])
             finally:
                 with patch('tkinter.messagebox.askyesno',return_value=True):
                     hub.request_close()
