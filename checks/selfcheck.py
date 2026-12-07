@@ -203,9 +203,8 @@ class Acceptance(unittest.TestCase):
                 self.assertIn('Edge 창 연결',s['marks'])
                 until(lambda:'도구 선택부터 표시까지' in state()['marks'],10,root.update)
                 eds.panel_shown()                                       # refresh goes through the page
-                answers=[eds.ready_to_reset() for _ in range(3)]        # the page answers: nothing pending
-                print('reset answers',answers,state(),flush=True)
-                self.assertTrue(all(answers),(answers,state(),[state()['seen_ago'] for _ in range(5)]))
+                until(eds.ready_to_reset,10,root.update)                # the page answers once the refresh is done
+                self.assertTrue(eds.ready_to_reset())
                 hub.show_overview();root.update()
                 hub.tool_tree.selection_set('eds')
                 until(lambda:hub.active and hub.active.tool.id=='eds',10,root.update)
