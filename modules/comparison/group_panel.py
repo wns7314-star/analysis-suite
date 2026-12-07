@@ -13,7 +13,7 @@ import group_compare as gc
 from suite import theme
 
 IMAGE_TYPES = ('*.png', '*.jpg', '*.jpeg', '*.tif', '*.tiff', '*.bmp', '*.gif', '*.webp')
-LEVEL_TAG = {'diff': 'diff', 'trend': 'trend', 'minor': 'same', 'same': 'same', 'na': 'na'}
+LEVEL_TAG = {'diff': 'diff', 'unclear': 'unclear', 'hold': 'hold', 'na': 'na'}
 STATUS = {'pending': '읽기 대기', 'reading': '읽는 중…', 'failed': '읽기 실패'}
 
 
@@ -95,20 +95,20 @@ class GroupPanel:
 
         items = ttk.LabelFrame(right, text='측정 항목 (순번별 정상부 vs 불량부) · 두 번 눌러 이름 바꾸기 (예: CD, Depth)', padding=3)
         items.pack(fill='both', expand=True, pady=4)
-        cols = ('name', 'unit', 'normal', 'defect', 'diff', 'pct', 'p', 'verdict')
+        cols = ('name', 'unit', 'normal', 'defect', 'diff', 'pct', 'p', 'verdict', 'left')
         self.item_tree = ttk.Treeview(items, columns=cols, height=5, selectmode='browse')
         for c, text, w in (('#0', '순번', 40), ('name', '항목', 80), ('unit', '단위', 38), ('normal', '정상 평균±편차 (n)', 124),
-                           ('defect', '불량 평균±편차 (n)', 124), ('diff', '차이', 62), ('pct', '변화율', 58),
-                           ('p', 'p값', 52), ('verdict', '판정', 92)):
+                           ('defect', '불량 평균±편차 (n)', 124), ('diff', '관찰 차이', 62), ('pct', '변화율', 58),
+                           ('p', 'p값', 52), ('verdict', '판정', 100), ('left', '뺀 값', 46)):
             self.item_tree.heading(c, text=text)
             self.item_tree.column(c, width=w, anchor='w' if c in ('name', 'verdict') else 'center', stretch=c == 'name')
         self.item_tree.pack(fill='both', expand=True)
         self.item_tree.bind('<Double-1>', self.rename)
         self.item_tree.tag_configure('diff', foreground=theme.RED, background=theme.RED_SOFT, font=(family, 9, 'bold'))
-        self.item_tree.tag_configure('trend', foreground=theme.YELLOW_INK, background=theme.YELLOW_SOFT)
+        self.item_tree.tag_configure('hold', foreground=theme.YELLOW_INK, background=theme.YELLOW_SOFT)
         self.item_tree.tag_configure('na', foreground=theme.MUTED)
 
-        values = ttk.LabelFrame(right, text='이미지별 측정값 · 값을 두 번 눌러 고치기 (비우면 제외) · 노란 줄: 판독 확인 필요', padding=3)
+        values = ttk.LabelFrame(right, text='이미지별 측정값 · 두 번 눌러 확인·고치기 (비우면 제외) · ‘?’ 값: 판독 확인 전이라 비교에서 뺌', padding=3)
         values.pack(fill='both', expand=True)
         self.value_tree = ttk.Treeview(values, height=7, selectmode='browse')
         scroll = ttk.Scrollbar(values, orient='horizontal', command=self.value_tree.xview)
@@ -325,7 +325,7 @@ class GroupPanel:
                                 '-' if r['difference'] is None else f"{r['difference']:+.2f}",
                                 '-' if r['percent'] is None else f"{r['percent']:+.1f}%",
                                 '-' if r['p'] is None else ('<0.001' if r['p'] < 0.001 else gc.num(r['p'], 3)),
-                                gc.LEVEL_LABEL[r['level']]),
+                                gc.LEVEL_LABEL[r['level']], len(r.get('excluded') or []) or ''),
                         tags=(LEVEL_TAG[r['level']],))
 
     def fill_values(self):
@@ -348,8 +348,9 @@ class GroupPanel:
                 for it in self.items:
                     v = gc.cell_value(self.values, self.state['edits'], i, it['key'], e)
                     edited = gc.edit_key(e, it['key']) in self.state['edits']
-                    review |= bool((self.values[i].get(it['key']) or {}).get('review')) and not edited
-                    cells.append('' if v is None else gc.num(v) + (' ✎' if edited else ''))
+                    waiting = gc.needs_review(self.values, self.state['edits'], i, it['key'], e)
+                    review |= waiting
+                    cells.append('' if v is None else gc.num(v) + (' ?' if waiting else ' ✎' if edited else ''))
                 tags = (('review',) if review else ()) + (('defect',) if side == 'defect' else ())
                 tree.insert('', 'end', iid=str(i), text=Path(e['path']).name,
                             values=[gc.SIDE_LABEL[side]] + cells, tags=tags)
@@ -403,8 +404,10 @@ class GroupPanel:
         entry = self.entries()[i]
         current = gc.cell_value(self.values, self.state['edits'], i, item['key'], entry)
         text = simpledialog.askstring(
-            '측정값 고치기', f"{Path(entry['path']).name}\n{item['order']}. {self.name(item)} ({item['unit']})\n"
-            '비우면 이 값을 비교에서 뺍니다. ‘원래’를 입력하면 읽은 값으로 돌아갑니다.',
+            '측정값 확인·고치기', f"{Path(entry['path']).name}\n{item['order']}. {self.name(item)} ({item['unit']})\n"
+            + ('판독 확인 전 값이라 비교에서 빠져 있습니다. 이미지와 같으면 그대로 확인을 누르세요.\n'
+               if gc.needs_review(self.values, self.state['edits'], i, item['key'], entry) else '')
+            + '비우면 이 값을 비교에서 뺍니다. ‘원래’를 입력하면 읽은 값으로 돌아갑니다.',
             initialvalue='' if current is None else gc.num(current, 6), parent=self.frame)
         if text is None:
             return

@@ -58,7 +58,7 @@ def annotated(raster,scale,rows):
     return im
 
 
-def export(project,path,page,digest,raster,state):
+def measured_rows(state):
     scale=state.scale
     if not scale or state.dirty or not state.rows:
         raise ValueError('축척을 확정하고 한 개 이상 측정하세요.')
@@ -66,6 +66,34 @@ def export(project,path,page,digest,raster,state):
     for mode,axis,points in state.rows:
         value,unit=measure(mode,axis,points,scale)
         rows.append(dict(mode=mode,axis=axis if MODES[mode]==2 else '',points=points,value=value,unit=unit))
+    return rows
+
+
+IMAGE_TYPES=[('JPG 이미지','*.jpg'),('PNG 이미지','*.png'),('TIF 이미지','*.tif'),('BMP 이미지','*.bmp')]
+
+
+def save_image(raster,state,target):
+    """The image with the measured lines and values drawn on it, in the format of the file name."""
+    rows=measured_rows(state)
+    target=Path(target)
+    kind={'.jpg':'JPEG','.jpeg':'JPEG','.png':'PNG','.tif':'TIFF','.tiff':'TIFF','.bmp':'BMP'}.get(target.suffix.lower())
+    if not kind:
+        raise ValueError('JPG, PNG, TIF, BMP 중 하나로 저장하세요.')
+    image=annotated(raster,state.scale,rows)
+    options={'JPEG':dict(quality=95,subsampling=0),'TIFF':dict(compression='tiff_lzw')}.get(kind,{})
+    temp=target.with_name('.'+uuid.uuid4().hex[:8]+target.suffix)
+    try:
+        image.save(temp,kind,**options)
+        os.replace(temp,target)
+    finally:
+        if temp.exists():
+            temp.unlink()
+    return target
+
+
+def export(project,path,page,digest,raster,state):
+    scale=state.scale
+    rows=measured_rows(state)
     root=project.output_dir('metrology')
     stamp=datetime.now().strftime('%Y%m%d_%H%M%S')
     unique=uuid.uuid4().hex

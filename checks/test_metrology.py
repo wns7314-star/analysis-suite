@@ -204,7 +204,24 @@ class MetrologyWorkflow(unittest.TestCase):
                         rows=list(csv.reader(f));self.assertEqual(float(rows[1][3]),97.5)
                     with Image.open(next(f for f in results if f.suffix=='.png')) as annotated:
                         self.assertEqual(annotated.size,(600,360))
+                    # The measured image, saved where and as what the user chooses.
+                    out=Path(t)/'내 폴더';out.mkdir()
+                    with patch('suite.core.user_dir',return_value=Path(t)/'prefs'):
+                        for name in ('단면 측정.jpg','단면 측정.tif','단면 측정.png'):
+                            with patch('tkinter.filedialog.asksaveasfilename',return_value=str(out/name)) as dialog:
+                                app.image_button.invoke();root.update()
+                            with Image.open(out/name) as picture:
+                                self.assertEqual(picture.size,(600,360))
+                                self.assertEqual(picture.format,{'.jpg':'JPEG','.tif':'TIFF','.png':'PNG'}[Path(name).suffix])
+                                self.assertNotEqual(picture.convert('RGB').getpixel((217,84)),phantom().convert('RGB').getpixel((217,84)))
+                        self.assertEqual(dialog.call_args.kwargs['initialdir'],str(out))   # remembers the last folder
+                        self.assertEqual(dialog.call_args.kwargs['initialfile'],'기준 단면_측정.tif')  # and the last format
+                    self.assertIn('이미지 저장 완료',app.note.get())
                     app.open(src2,0);self.assertIsNone(app.draft.scale);self.assertFalse(app.draft.rows)
+                    with patch('tkinter.filedialog.asksaveasfilename') as dialog:
+                        app.image_button.invoke()
+                    dialog.assert_not_called()
+                    self.assertIn('축척을 확정하고',app.note.get())
                     app.open(src,0);self.assertEqual(len(app.draft.rows),3)
                     app.value.set('200');self.assertTrue(app.save_button.instate(['disabled']))
                     with patch('tkinter.messagebox.askyesno',return_value=False):app.apply()

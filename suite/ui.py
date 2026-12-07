@@ -660,8 +660,8 @@ class Hub:
 
     def prepare_tools(self):
         self.prepare_timer=None
-        from . import warmup
-        if os.environ.get('ANALYSIS_PRELAUNCH','1')=='0' or not self.project or not warmup.finish():
+        # EDS is the slowest tool to open, so it is started first, without waiting for the library warm-up.
+        if os.environ.get('ANALYSIS_PRELAUNCH','1')=='0' or not self.project:
             return
         for tool in self.tools:
             key=(self.project.folder,tool.id)

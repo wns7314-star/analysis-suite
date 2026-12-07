@@ -1,0 +1,460 @@
+"""Two images of the same place (normal A, defect B): line them up, look for differences,
+measure the same features on both and compare the values.
+
+Coordinates: every point is kept in its own image's original pixels.  Alignment maps B
+onto A:  A = ratio · B + offset   (ratio = B nm/px ÷ A nm/px when both scales are known).
+"""
+from __future__ import annotations
+
+import csv
+import hashlib
+import json
+import math
+import shutil
+import uuid
+from dataclasses import dataclass, field
+from datetime import datetime
+from pathlib import Path
+
+import numpy as np
+from PIL import Image, ImageDraw, ImageFont
+
+from measure_math import AXES, Scale, measure, segments
+
+DISTANCE = 'CD · 거리'
+RECORD = '겹쳐비교기록.json'
+FOOTER = 0.2    # bottom part of SEM images (scale bar, text) left out of alignment and difference
+
+
+@dataclass
+class Picture:
+    path: Path
+    digest: str
+    image: Image.Image
+    scale: Scale | None = None
+    scale_source: str = '축척 없음 · 값은 px'
+
+    @property
+    def unit(self):
+        return 'nm' if self.scale else 'px'
+
+
+def open_picture(path, records=None):
+    """The image (first frame) and its scale: the latest direct-measurement record, if any."""
+    from measure_io import load_raster
+    path = Path(path)
+    image, digest, _ = load_raster(path, 0)
+    picture = Picture(path, digest, image)
+    for record in (records or {}).get((digest, 1, image.size), [])[:1]:
+        picture.scale = record.scale
+        picture.scale_source = f'직접 측정 기록의 축척 ({record.scale.x_nm:.4g} nm/px)'
+    return picture
+
+
+def footer_scale(image):
+    """Scale from the SEM footer when exactly one scale bar is read (None otherwise)."""
+    from scale_footer import analyze_footer
+    found = analyze_footer(image)
+    candidates = found.get('candidates') or []
+    if len(candidates) != 1:
+        return None
+    c = candidates[0]
+    try:
+        return Scale.make('스케일바 양 끝', c['points'], c['value'], c['unit'])
+    except ValueError:
+        return None
+
+
+# --------------------------------------------------------------------------- alignment
+def _gray(image, size=None):
+    gray = image.convert('L')
+    if size:
+        gray = gray.resize(size, Image.Resampling.BILINEAR)
+    array = np.asarray(gray, dtype=np.float32)
+    return array[: max(8, int(array.shape[0] * (1 - FOOTER)))]
+
+
+def ratio_of(a: Picture, b: Picture):
+    if a.scale and b.scale:
+        return b.scale.x_nm / a.scale.x_nm
+    return 1.0
+
+
+def auto_align(a: Picture, b: Picture, ratio=None):
+    """Offset (dx, dy) in A pixels so that A = ratio·B + offset, and a 0..1 match score."""
+    import cv2
+    ratio = ratio_of(a, b) if ratio is None else ratio
+    work = min(1.0, 1600 / max(a.image.size))     # phase correlation on at most 1600 px
+    asize = (max(8, round(a.image.width * work)), max(8, round(a.image.height * work)))
+    bsize = (max(8, round(b.image.width * ratio * work)), max(8, round(b.image.height * ratio * work)))
+    ga, gb = _gray(a.image, asize), _gray(b.image, bsize)
+    h, w = max(ga.shape[0], gb.shape[0]), max(ga.shape[1], gb.shape[1])
+    pa = np.zeros((h, w), np.float32)
+    pb = np.zeros((h, w), np.float32)
+    pa[:ga.shape[0], :ga.shape[1]] = ga - ga.mean()
+    pb[:gb.shape[0], :gb.shape[1]] = gb - gb.mean()
+    window = cv2.createHanningWindow((w, h), cv2.CV_32F)
+    (sx, sy), score = cv2.phaseCorrelate(pa, pb, window)
+    # pb is pa moved by (sx, sy): a feature at A x sits at B·ratio x + sx, so A = ratio·B − shift.
+    return (-sx / work, -sy / work), float(score)
+
+
+def warp_b(a: Picture, b: Picture, ratio, offset):
+    """B drawn on A's pixel grid, and where B covers A (mask 255)."""
+    k = 1.0 / ratio
+    data = (k, 0, -offset[0] * k, 0, k, -offset[1] * k)   # B = (A − offset) / ratio
+    aligned = b.image.transform(a.image.size, Image.Transform.AFFINE, data, Image.Resampling.BILINEAR,
+                                fillcolor=(0, 0, 0))
+    mask = Image.new('L', b.image.size, 255).transform(a.image.size, Image.Transform.AFFINE, data,
+                                                       Image.Resampling.NEAREST, fillcolor=0)
+    return aligned, mask
+
+
+def difference(a_image, aligned, mask, threshold):
+    """Pixels whose brightness differs by more than `threshold` (0–255) where both images exist,
+    left out the footer; and their share of the compared area in %."""
+    ga = np.asarray(a_image.convert('L'), dtype=np.int16)
+    gb = np.asarray(aligned.convert('L'), dtype=np.int16)
+    m = np.asarray(mask) > 0
+    m[int(m.shape[0] * (1 - FOOTER)):] = False
+    # A light blur keeps noise and one-pixel misalignment from counting as a difference.
+    import cv2
+    diff = cv2.GaussianBlur(np.abs(ga - gb).astype(np.uint8), (5, 5), 0)
+    changed = (diff > threshold) & m
+    area = int(m.sum())
+    return changed, (changed.sum() / area * 100 if area else None)
+
+
+# --------------------------------------------------------------------------- measurements
+@dataclass
+class PairRow:
+    """One measured feature on A and on B.  Each side keeps its own direction and kind of
+    measurement; values are compared only when direction, unit and kind agree (or the user
+    confirmed that two differently named measurements are the same feature)."""
+    axis: str = AXES[2]            # direction on A
+    a: list | None = None          # two points in A pixels
+    b: list | None = None          # two points in B pixels
+    source: str = '이 화면'
+    axis_b: str | None = None      # direction on B (None: same as A)
+    kind_a: str = DISTANCE         # kind of measurement as saved (CD, Depth, ...)
+    kind_b: str | None = None      # None: same as A
+    confirmed: bool = False        # user confirmed the pair although the kinds differ
+    match: str = 'user'            # 'user': paired by the user · 'position': same place after alignment · '': not paired
+    pair_note: str = ''            # why a measurement was left without a partner
+    auto: bool = False             # paired (or left alone) by place from 직접 측정 기록: redone when the alignment changes
+
+    @property
+    def axis_a(self):
+        return self.axis
+
+    @property
+    def b_axis(self):
+        return self.axis_b or self.axis
+
+    @property
+    def b_kind(self):
+        return self.kind_b or self.kind_a
+
+    @property
+    def needs_confirmation(self):
+        if self.a is None or self.b is None:
+            return False
+        return not self.match or (self.kind_a != self.b_kind and not self.confirmed)
+
+
+def short_kind(kind):
+    return (kind or '').split(' ·')[0]
+
+
+def line_value(points, axis, scale):
+    if not points:
+        return None
+    if scale:
+        return measure(DISTANCE, axis, points, scale)[0]
+    (p, q), = segments(DISTANCE, axis, points)
+    return math.hypot(q[0] - p[0], q[1] - p[1])
+
+
+def compare_row(row: PairRow, a: Picture, b: Picture):
+    """Both values (each with its own direction and scale) and, only when the two are
+    really the same kind of quantity, the difference B − A; otherwise the reason."""
+    va = line_value(row.a, row.axis_a, a.scale)
+    vb = line_value(row.b, row.b_axis, b.scale)
+    diff = pct = None
+    reason = ''
+    if va is None and vb is None:
+        reason = '측정 없음'
+    elif va is None:
+        reason = row.pair_note or '정상 A 측정이 없어 비교할 수 없음'
+    elif vb is None:
+        reason = row.pair_note or '불량 B 측정이 없어 비교할 수 없음'
+    elif not row.match:
+        reason = '짝 확인 필요: 같은 위치인지 확인되지 않음'
+    elif row.needs_confirmation:
+        reason = f'측정 종류가 달라(A {short_kind(row.kind_a)} · B {short_kind(row.b_kind)}) 같은 부분인지 확인 필요'
+    elif row.axis_a != row.b_axis:
+        reason = f'측정 방향이 달라 비교할 수 없음 (A {row.axis_a} · B {row.b_axis})'
+    elif a.unit != b.unit:
+        reason = f'단위가 달라 비교할 수 없음 (A {a.unit} · B {b.unit}: 축척이 없는 쪽을 확인하세요)'
+    else:
+        diff = vb - va
+        pct = diff / va * 100 if va else None
+    return dict(a_value=va, b_value=vb, unit_a=a.unit, unit_b=b.unit, axis_a=row.axis_a, axis_b=row.b_axis,
+                kind_a=row.kind_a, kind_b=row.b_kind, difference=diff, percent=pct,
+                comparable=diff is not None, reason=reason, match=row.match if row.a and row.b else '')
+
+
+def row_values(row: PairRow, a: Picture, b: Picture):
+    r = compare_row(row, a, b)
+    return r['a_value'], r['b_value'], r['difference'], r['percent']
+
+
+def axis_text(axis_a, axis_b):
+    return axis_a if axis_a == axis_b else f'A {axis_a} · B {axis_b}'
+
+
+def fmt(value, unit):
+    if value is None:
+        return '-'
+    if unit == 'nm' and abs(value) >= 1000:
+        return f'{value / 1000:.4g} µm'
+    return f'{value:.4g} {unit}'
+
+
+MATCH_LABEL = {'position': '같은 위치(자동)', 'user': '직접 지정', '': ''}
+NO_B = '짝 없음: 같은 위치의 불량 B 측정을 찾지 못함 (‘두 행 짝짓기’로 직접 지정 가능)'
+NO_A = '짝 없음: 같은 위치의 정상 A 측정을 찾지 못함 (‘두 행 짝짓기’로 직접 지정 가능)'
+
+
+def _middle(points):
+    (x1, y1), (x2, y2) = points
+    return (x1 + x2) / 2, (y1 + y2) / 2
+
+
+def rows_from_records(records, a: Picture, b: Picture, ratio=1.0, offset=(0.0, 0.0)):
+    """Lines saved in 직접 측정 for these two images.  A and B lines are paired only when they lie at
+    the same place once B is put on A (A = ratio·B + offset) and nothing else is near: the order number
+    alone is never enough, because a line can be missing or measured in another order.  Anything
+    unclear is left unpaired for the user to pair (or not)."""
+    def lines(picture):
+        found = records.get((picture.digest, 1, picture.image.size), [])
+        return [r for r in found[0].rows if len(r['points']) == 2] if found else []
+    return pair_lines(lines(a), lines(b), a, ratio, offset)
+
+
+def pair_lines(la, lb, a: Picture, ratio=1.0, offset=(0.0, 0.0), source='직접 측정 기록'):
+    """A lines and B lines (dicts with points, axis, mode) paired by place for this alignment."""
+    tol = max(12.0, 0.03 * math.hypot(*a.image.size))   # A pixels
+    def to_a(p):
+        return ratio * p[0] + offset[0], ratio * p[1] + offset[1]
+    near = {}
+    for i, ra in enumerate(la):
+        ma = _middle(ra['points'])
+        for j, rb in enumerate(lb):
+            mb = to_a(_middle(rb['points']))
+            if math.hypot(ma[0] - mb[0], ma[1] - mb[1]) <= tol:
+                near.setdefault(('a', i), []).append(j)
+                near.setdefault(('b', j), []).append(i)
+    def kind(r):
+        return r.get('mode') or DISTANCE
+    pair_of, note_a, note_b = {}, {}, {}
+    for i, ra in enumerate(la):
+        js = near.get(('a', i), [])
+        if not js:
+            note_a[i] = NO_B
+        elif len(js) > 1 or len(near[('b', js[0])]) > 1:
+            note_a[i] = '짝 확인 필요: 같은 위치에 후보가 여러 개 (‘두 행 짝짓기’로 지정)'
+        elif kind(ra) != kind(lb[js[0]]):
+            note_a[i] = (f'짝 확인 필요: 같은 위치에 종류가 다른 측정 (A {short_kind(kind(ra))} · '
+                         f'B {short_kind(kind(lb[js[0]]))})')
+        else:
+            pair_of[i] = js[0]
+    paired_b = set(pair_of.values())
+    for j in range(len(lb)):
+        if j not in paired_b:
+            others = near.get(('b', j), [])
+            note_b[j] = NO_A if not others else note_a.get(others[0], '짝 확인 필요').replace('불량 B', '정상 A')
+    out = []
+    for i, ra in enumerate(la):
+        rb = lb[pair_of[i]] if i in pair_of else None
+        out.append(PairRow(axis=ra.get('axis') or AXES[2], a=ra['points'], b=rb['points'] if rb else None,
+                           source=source, axis_b=(rb.get('axis') or AXES[2]) if rb else None,
+                           kind_a=kind(ra), kind_b=kind(rb) if rb else None,
+                           match='position' if rb else '', pair_note='' if rb else note_a[i], auto=True))
+    for j, rb in enumerate(lb):
+        if j not in paired_b:
+            out.append(PairRow(axis=rb.get('axis') or AXES[2], a=None, b=rb['points'], source=source,
+                               axis_b=rb.get('axis') or AXES[2], kind_a=kind(rb), kind_b=kind(rb),
+                               match='', pair_note=note_b[j], auto=True))
+    return out
+
+
+def repair(rows, a: Picture, b: Picture, ratio, offset):
+    """After the alignment (offset, ratio) changed: pair the place-paired rows again for the current
+    alignment.  Rows the user paired or unpaired are left exactly as they are; the new automatic rows
+    take the place of the first old one."""
+    auto = [r for r in rows if r.auto]
+    if not auto:
+        return rows
+    la = [dict(points=r.a, axis=r.axis_a, mode=r.kind_a) for r in auto if r.a is not None]
+    lb = [dict(points=r.b, axis=r.b_axis, mode=r.b_kind) for r in auto if r.b is not None]
+    fresh = pair_lines(la, lb, a, ratio, offset, auto[0].source)
+    out, placed = [], False
+    for r in rows:
+        if not r.auto:
+            out.append(r)
+        elif not placed:
+            out.extend(fresh)
+            placed = True
+    return out
+
+
+def side(row: PairRow, name):
+    """(points, direction, kind) of one side of a row."""
+    if name == 'a':
+        return row.a, row.axis_a, row.kind_a
+    return row.b, row.b_axis, row.b_kind
+
+
+def single(name, points, axis, kind, source, note):
+    if name == 'a':
+        return PairRow(axis=axis, a=points, source=source, kind_a=kind, match='', pair_note=note)
+    return PairRow(axis=axis, b=points, source=source, axis_b=axis, kind_a=kind, kind_b=kind, match='', pair_note=note)
+
+
+def join(rows, first, second):
+    """The user pairs A of one row with B of another (or confirms one row's own pair when first == second).
+    Sides left over keep their own rows.  Direction, unit and kind are still checked by compare_row."""
+    one, two = rows[first], rows[second]
+    if first == second:
+        if one.a is None or one.b is None:
+            raise ValueError('A와 B 측정이 모두 있는 행이거나, A가 있는 행과 B가 있는 행 두 개를 고르세요.')
+        one.match, one.confirmed, one.pair_note, one.auto = 'user', True, '', False
+        return rows
+    if one.a is not None and two.b is not None:
+        ra, rb = one, two
+    elif two.a is not None and one.b is not None:
+        ra, rb = two, one
+    else:
+        raise ValueError('한 행에는 정상 A 측정, 다른 행에는 불량 B 측정이 있어야 짝지을 수 있습니다.')
+    pa, axa, ka = side(ra, 'a')
+    pb, axb, kb = side(rb, 'b')
+    new = PairRow(axis=axa, a=pa, b=pb, source=ra.source, axis_b=axb, kind_a=ka, kind_b=kb,
+                  confirmed=True, match='user')
+    left = []
+    if ra.b is not None:
+        left.append(single('b', *side(ra, 'b'), ra.source, NO_A))
+    if rb.a is not None:
+        left.append(single('a', *side(rb, 'a'), rb.source, NO_B))
+    out = []
+    for n, r in enumerate(rows):
+        if r is ra:
+            out.append(new)
+        elif r is not rb:
+            out.append(r)
+    return out + left
+
+
+def split(rows, index):
+    """Undo a pair: A and B become separate rows without a partner."""
+    row = rows[index]
+    if row.a is None or row.b is None:
+        return rows
+    a_row = single('a', *side(row, 'a'), row.source, '짝 풀림: 비교하려면 B 측정과 짝지으세요')
+    b_row = single('b', *side(row, 'b'), row.source, '짝 풀림: 비교하려면 A 측정과 짝지으세요')
+    return rows[:index] + [a_row, b_row] + rows[index + 1:]
+
+
+# --------------------------------------------------------------------------- pictures to save
+def draw_lines(image, lines, color, to_image=lambda p: p):
+    out = image.convert('RGB').copy()
+    draw = ImageDraw.Draw(out)
+    pen = max(1, round(min(out.size) / 400))
+    font = ImageFont.load_default(size=max(12, pen * 9))
+    for number, axis, points, label in lines:
+        if not points:
+            continue
+        (p, q), = segments(DISTANCE, axis, [to_image(points[0]), to_image(points[1])])
+        draw.line([p, q], fill=color, width=pen)
+        for x, y in (p, q):
+            draw.ellipse((x - 2 * pen, y - 2 * pen, x + 2 * pen, y + 2 * pen), outline=color, width=pen)
+        text = f'{number}  {label}'.replace('µm', 'um')
+        box = draw.textbbox((0, 0), text, font=font)
+        tx = max(0, min(q[0] + 4, out.width - box[2] - 6))
+        ty = max(0, min(q[1] + 4, out.height - box[3] - 5))
+        draw.rectangle((tx, ty, tx + box[2] + 4, ty + box[3] + 3), fill='#15150c')
+        draw.text((tx + 2, ty + 1), text, fill='white', font=font)
+    return out
+
+
+def side_by_side(left, right, titles):
+    height = max(left.height, right.height)
+    gap = max(8, left.width // 100)
+    band = max(28, height // 25)
+    out = Image.new('RGB', (left.width + right.width + gap, height + band), 'white')
+    out.paste(left, (0, band))
+    out.paste(right, (left.width + gap, band))
+    draw = ImageDraw.Draw(out)
+    font = ImageFont.load_default(size=max(14, band * 2 // 3))
+    draw.text((4, 2), titles[0], fill='#19796b', font=font)
+    draw.text((left.width + gap + 4, 2), titles[1], fill='#c0532f', font=font)
+    return out
+
+
+def highlight(a_image, changed):
+    base = np.asarray(a_image.convert('L').convert('RGB'), dtype=np.float32) * 0.75
+    base[changed] = base[changed] * 0.3 + np.array([230, 40, 40]) * 0.7
+    return Image.fromarray(base.astype(np.uint8))
+
+
+def save_pair(project, a: Picture, b: Picture, ratio, offset, rows, threshold, note):
+    rows = repair(rows, a, b, ratio, offset)      # never save a place-pairing made for an older alignment
+    for picture in (a, b):
+        with picture.path.open('rb') as f:
+            if hashlib.file_digest(f, 'sha256').hexdigest() != picture.digest:
+                raise ValueError(f'{picture.path.name} 원본이 바뀌었습니다. 다시 선택하세요.')
+    aligned, mask = warp_b(a, b, ratio, offset)
+    changed, percent = difference(a.image, aligned, mask, threshold)
+    table = []
+    for n, row in enumerate(rows, 1):
+        r = compare_row(row, a, b)
+        table.append(dict(number=n, axis=axis_text(r['axis_a'], r['axis_b']), source=row.source,
+                          a_points=row.a, b_points=row.b, confirmed=row.confirmed, **r))
+    root = project.output_dir('comparison')
+    ident = uuid.uuid4().hex
+    target = root / (datetime.now().strftime('%Y%m%d_%H%M%S') + '_겹쳐_' + ident[:6])
+    temp = root / ('.' + ident)
+    temp.mkdir(parents=True)
+    try:
+        a_lines = [(t['number'], t['axis_a'], t['a_points'], fmt(t['a_value'], a.unit)) for t in table]
+        b_lines = [(t['number'], t['axis_b'], t['b_points'], fmt(t['b_value'], b.unit)) for t in table]
+        left = draw_lines(a.image, a_lines, '#25e4cf')
+        right = draw_lines(b.image, b_lines, '#ff9f5a')
+        side_by_side(left, right, (f'정상부 A · {a.path.name}', f'불량부 B · {b.path.name}')).save(temp / '나란히.png')
+        Image.blend(a.image.convert('RGB'), Image.composite(aligned, a.image.convert('RGB'), mask), 0.5).save(temp / '겹쳐보기.png')
+        highlight(a.image, changed).save(temp / '차이_강조.png')
+        with (temp / '측정값_비교.csv').open('w', newline='', encoding='utf-8-sig') as f:
+            w = csv.writer(f)
+            w.writerow(['번호', 'A 방향', 'A 종류', '정상 A', 'A 단위', 'B 방향', 'B 종류', '불량 B', 'B 단위',
+                        '차이(B−A)', '변화율(%)', '비교 불가 사유', '출처', '짝'])
+            for t in table:
+                w.writerow([t['number'], t['axis_a'], short_kind(t['kind_a']), '' if t['a_value'] is None else t['a_value'],
+                            t['unit_a'], t['axis_b'], short_kind(t['kind_b']), '' if t['b_value'] is None else t['b_value'],
+                            t['unit_b'], '' if t['difference'] is None else t['difference'],
+                            '' if t['percent'] is None else t['percent'], t['reason'], t['source'],
+                            MATCH_LABEL.get(t['match'], '')])
+        record = dict(schema=1, kind='overlay', case_id=project.id, created=datetime.now().isoformat(timespec='seconds'),
+                      a=dict(file=a.path.name, path=str(a.path), sha256=a.digest, size_px=list(a.image.size),
+                             scale_nm_px=a.scale.x_nm if a.scale else None, scale_source=a.scale_source),
+                      b=dict(file=b.path.name, path=str(b.path), sha256=b.digest, size_px=list(b.image.size),
+                             scale_nm_px=b.scale.x_nm if b.scale else None, scale_source=b.scale_source),
+                      alignment=dict(ratio=ratio, offset_px=list(offset), definition='A = ratio·B + offset'),
+                      difference=dict(threshold=threshold, changed_percent=percent,
+                                      definition='밝기 차이가 기준보다 큰 면적(하단 정보 영역 제외)'),
+                      measurements=table, note=note, difference_definition='불량 B − 정상 A')
+        (temp / RECORD).write_text(json.dumps(record, ensure_ascii=False, indent=2, allow_nan=False), 'utf-8')
+        temp.rename(target)
+    finally:
+        if temp.exists():
+            shutil.rmtree(temp)
+    return target, percent, table

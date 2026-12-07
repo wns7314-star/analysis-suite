@@ -21,6 +21,22 @@ def theme_css():
   return '\n'+css_variables()+'\n'
  except Exception:
   return ''
+class Bridge:
+ """Commands from the host (an Edge window has no script channel): the page asks for them twice a second."""
+ def __init__(self):
+  import threading
+  self.lock=threading.Lock();self.commands=[];self.replies={};self.seen=0.0;self.pending=0;self.info={}
+ def push(self,command):
+  with self.lock: self.commands.append(command)
+ def poll(self,p):
+  with self.lock:
+   self.seen=time.monotonic();self.pending=int(p.get('pending') or 0)
+   if p.get('reply'): self.replies[str(p['reply'].get('id'))]=p['reply']
+   out,self.commands=self.commands,[]
+  return {'commands':out,'info':self.info}
+ def reply(self,ident):
+  with self.lock: return self.replies.pop(ident,None)
+BRIDGE=Bridge()
 def data_directory():
  return Path(os.environ.get('EDS_DATA_DIR') or (Path(os.environ.get('LOCALAPPDATA',Path.home()/'.local/share'))/'EDS_Material_Assistant'))
 class Application:
@@ -35,9 +51,15 @@ class Application:
   if action=='clipboard':
    from clipboard_read import read_clipboard  # this PC's clipboard, read when the page got no usable paste
    return read_clipboard()
-  if action=='ocr_image':
-   from eds_ocr import read_image  # local OCR on this PC; loaded only when a capture is pasted
-   return read_image(p.get('image'))
+  if action in ('ocr_image','ocr_start','ocr_status','ocr_cancel','ocr_warm'):
+   # Local OCR on this PC, in its own process (ocr_service): the page polls, nothing waits forever.
+   from ocr_service import SERVICE
+   if action=='ocr_image': return SERVICE.read(p.get('image'))
+   if action=='ocr_start': return SERVICE.start(p.get('image'))
+   if action=='ocr_status': return SERVICE.status(str(p.get('job','')))
+   if action=='ocr_cancel': return SERVICE.cancel(str(p.get('job','')))
+   return SERVICE.warm()
+  if action=='bridge': return BRIDGE.poll(p)
   if action=='comparison_validate': return validate_project(p.get('project'))
   if action=='compare':
    r=compare(p.get('project'),self.store.refs());self.comparisons[r['result_id']]=r
@@ -100,7 +122,7 @@ def main(argv=None, application_class=Application):
    if not action.startswith('api/'): return self.send(404,{'error':'지원하지 않는 경로입니다.'})
    try:
     size=int(self.headers.get('Content-Length','0'))
-    limit=16_000_000 if action=='api/ocr_image' else 3_000_000
+    limit=16_000_000 if action in ('api/ocr_image','api/ocr_start') else 3_000_000
     if not 0<size<=limit: raise InputError(f'요청 크기를 확인하세요. 최대 {limit//1_000_000} MB입니다.')
     p=json.loads(self.rfile.read(size),parse_constant=lambda s: (_ for _ in ()).throw(ValueError('유한하지 않은 JSON 숫자')))
     if not isinstance(p,dict): raise InputError('요청 형식을 확인하세요.')
@@ -118,5 +140,7 @@ def main(argv=None, application_class=Application):
  try:
   while app.running and (args.hosted or time.monotonic()-app.last_seen<180): server.handle_request()
  except KeyboardInterrupt: pass
- finally: server.server_close();app.store.close()
+ finally:
+  server.server_close();app.store.close()
+  if 'ocr_service' in sys.modules: sys.modules['ocr_service'].SERVICE.close()
 if __name__=='__main__': main()

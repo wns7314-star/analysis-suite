@@ -182,8 +182,99 @@ def group_comparison_records(project):
     return out
 
 
-LEVEL_LABEL = {"diff": "차이 있음", "minor": "유의하나 변화 작음", "trend": "차이 경향", "same": "차이 없음",
-               "na": "비교 불가"}
+def overlay_records(project):
+    """Two images of the same place compared by overlay and paired measurements, oldest first."""
+    out = []
+    for path in _files(project, "comparison", "*/겹쳐비교기록.json"):
+        data = _json(path)
+        if isinstance(data, dict) and data.get("kind") == "overlay":
+            data["_folder"] = path.parent
+            out.append(data)
+    return out
+
+
+def _overlay_comparable(t):
+    """Old records have no flag: there a difference was only stored for comparable rows."""
+    if "comparable" in t:
+        return bool(t["comparable"])
+    return isinstance(t.get("difference"), (int, float))
+
+
+def _overlay_reason(t):
+    if t.get("reason"):
+        return t["reason"]
+    if not isinstance(t.get("a_value"), (int, float)) or not isinstance(t.get("b_value"), (int, float)):
+        return "한쪽 측정이 없어 비교할 수 없음"
+    return "" if _overlay_comparable(t) else "단위가 달라 비교할 수 없음"
+
+
+def overlay_summary(record):
+    """Same words as the screen: biggest change among comparable rows only, plus how many could not be compared."""
+    parts = []
+    pct = (record.get("difference") or {}).get("changed_percent")
+    if isinstance(pct, (int, float)):
+        parts.append(f"차이 면적 {pct:.1f}%")
+    table = record.get("measurements") or []
+    rows = [t for t in table if _overlay_comparable(t) and isinstance(t.get("percent"), (int, float))]
+    blocked = sum(1 for t in table if not _overlay_comparable(t)
+                  and isinstance(t.get("a_value"), (int, float)) and isinstance(t.get("b_value"), (int, float)))
+    if rows:
+        top = max(rows, key=lambda t: abs(t["percent"]))
+        parts.append(f"측정 {len(table)}개 · 가장 큰 변화 #{top['number']} {top['percent']:+.1f}%")
+    elif table:
+        parts.append(f"측정 {len(table)}개")
+    if blocked:
+        parts.append(f"비교 불가 {blocked}개")
+    alone = sum(1 for t in table if isinstance(t.get("a_value"), (int, float)) != isinstance(t.get("b_value"), (int, float)))
+    if alone:
+        parts.append(f"짝 없음 {alone}개")
+    return "두 장 겹쳐 비교 · " + (" · ".join(parts) if parts else "관찰 기록")
+
+
+OVERLAY_HEAD = ["번호", "방향", "정상 A", "불량 B", "차이", "변화율", "비교 불가 사유"]
+
+
+def overlay_rows(record):
+    def value(v, unit):
+        return "-" if not isinstance(v, (int, float)) else f"{_fmt(v)} {unit}"
+    out = []
+    for t in record.get("measurements") or []:
+        ok = _overlay_comparable(t)
+        axis = t.get("axis", "")
+        if t.get("axis_a") and t.get("axis_b"):
+            axis = t["axis_a"] if t["axis_a"] == t["axis_b"] else f"A {t['axis_a']} · B {t['axis_b']}"
+        out.append([str(t.get("number", "")), axis, value(t.get("a_value"), t.get("unit_a", "")),
+                    value(t.get("b_value"), t.get("unit_b", "")),
+                    f"{t['difference']:+.4g}" if ok and isinstance(t.get("difference"), (int, float)) else "-",
+                    f"{t['percent']:+.1f}%" if ok and isinstance(t.get("percent"), (int, float)) else "-",
+                    _overlay_reason(t)])
+    return out
+
+
+LEVEL_LABEL = {"diff": "차이 있음", "unclear": "차이 확인 못함", "hold": "판단 보류", "na": "비교 불가",
+               # records saved before 2026-12-07
+               "minor": "유의하나 변화 작음", "trend": "차이 경향", "same": "차이 없음"}
+GROUP_HEAD = ["순번", "항목", "단위", "정상 평균±편차 (n)", "불량 평균±편차 (n)", "관찰 차이", "변화율", "p값", "판정", "뺀 값"]
+
+
+def group_excluded(record):
+    return sum(len(r.get("excluded") or []) for r in record.get("results") or [])
+
+
+EXCLUDED_HEAD = ["순번", "항목", "구분", "파일명", "값", "단위", "제외 사유"]
+
+
+def group_excluded_rows(record):
+    """Every value left out of the group comparison (from results[].excluded), nothing cut off."""
+    side = {"normal": "정상부", "defect": "불량부"}
+    rows = []
+    for r in sorted(record.get("results") or [], key=lambda r: r.get("order", 0)):
+        for x in r.get("excluded") or []:
+            v = x.get("value")
+            rows.append([str(r.get("order", "")), r.get("name", ""), side.get(x.get("side"), x.get("side", "")),
+                         x.get("file", ""), _fmt(v) if isinstance(v, (int, float)) else "-", r.get("unit", ""),
+                         x.get("reason", "")])
+    return rows
 
 
 def group_rows(record):
@@ -202,7 +293,7 @@ def group_rows(record):
                      f"{r['difference']:+.2f}" if isinstance(r.get("difference"), (int, float)) else "-",
                      f"{pct:+.1f}%" if isinstance(pct, (int, float)) else "-",
                      ("<0.001" if p < 0.001 else _fmt(p, 3)) if isinstance(p, (int, float)) else "-",
-                     LEVEL_LABEL.get(r.get("level"), "")])
+                     LEVEL_LABEL.get(r.get("level"), ""), str(len(r.get("excluded") or [])) if r.get("excluded") else ""])
     return rows
 
 
@@ -299,9 +390,15 @@ def case_status(project):
     put("eds", eds_any, eds_summary(eds[-1]) if eds else f"보고서 {eds_any}개")
     cmp_records = comparison_records(project)
     groups = group_comparison_records(project)
+    overlays = overlay_records(project)
     summary = ""
-    if groups and (not cmp_records or groups[-1]["_folder"].stat().st_mtime >= cmp_records[-1]["_folder"].stat().st_mtime):
+    newest = max([(r["_folder"].stat().st_mtime, kind, r) for kind, records in
+                  (("group", groups[-1:]), ("overlay", overlays[-1:]), ("pair", cmp_records[-1:])) for r in records],
+                 key=lambda x: x[0], default=None)
+    if newest and newest[1] == "group":
         summary = groups[-1]["conclusion"].get("headline", "")
+    elif newest and newest[1] == "overlay":
+        summary = overlay_summary(overlays[-1])
     elif cmp_records:
         c = cmp_records[-1].get("comparison") or {}
         if c:
@@ -309,7 +406,7 @@ def case_status(project):
                        + (f" ({_fmt(c.get('percent'), 1)}%)" if c.get("percent") is not None else ""))
         else:
             summary = "영상 관찰 기록"
-    put("comparison", len(cmp_records) + len(groups), summary)
+    put("comparison", len(cmp_records) + len(groups) + len(overlays), summary)
     didov = didov_records(project)
     if didov:
         try:
@@ -612,6 +709,36 @@ def build_report(project, titles=None, purpose=None):
                     c.write(r_i + 1, 0, "최근 비교 이미지", h2)
                     c.insert_image(r_i + 2, 0, str(picture), {"x_scale": 0.55, "y_scale": 0.55})
 
+            # 5c. two images of the same place
+            overlays = overlay_records(project)
+            if overlays:
+                g = book.add_worksheet("두 장 겹쳐 비교")
+                rec = overlays[-1]
+                g.set_column(0, 1, 8)
+                g.set_column(2, 3, 18)
+                g.set_column(4, 5, 12)
+                g.write(0, 0, "같은 위치 두 장 비교 (차이 = 불량 B − 정상 A)", h2)
+                g.write(1, 0, "결론 · " + overlay_summary(rec), book.add_format({"bold": True, "font_color": "#A50034"}))
+                g.write(2, 0, f"정상 A {rec['a']['file']} · 불량 B {rec['b']['file']} · {rec.get('note') or ''}", note)
+                g.set_column(6, 6, 40)
+                for col, name in enumerate(OVERLAY_HEAD):
+                    g.write(4, col, name, head)
+                rows = overlay_rows(rec)
+                for r_i, values in enumerate(rows, 5):
+                    for col, v in enumerate(values):
+                        g.write(r_i, col, v, cell)
+                r_i = 6 + len(rows)
+                for name in ("나란히.png", "차이_강조.png"):
+                    picture = rec["_folder"] / name
+                    if picture.is_file():
+                        from PIL import Image as _Image
+                        with _Image.open(picture) as im:
+                            k = min(1.0, 900 / im.width)
+                            rows_used = int(im.height * k / 20) + 2
+                        g.insert_image(r_i, 0, str(picture), {"x_scale": k, "y_scale": k})
+                        r_i += rows_used
+                _print_setup(g, 4)
+
             # 5b. normal vs defect over many images
             if groups:
                 g = book.add_worksheet("정상·불량 여러장 비교")
@@ -627,17 +754,34 @@ def build_report(project, titles=None, purpose=None):
                         book.add_format({"bold": True, "font_color": "#A50034"}))
                 n = {side: sum(1 for i in rec.get("images") or [] if i.get("side") == side) for side in ("normal", "defect")}
                 g.write(2, 0, f"정상부 {n['normal']}장 · 불량부 {n['defect']}장 · {rec.get('test', '')}", note)
-                for col, name in enumerate(["순번", "항목", "단위", "정상 평균 ± 표준편차", "불량 평균 ± 표준편차",
-                                            "차이", "변화율", "p값", "판정"]):
+                for col, name in enumerate(GROUP_HEAD):
                     g.write(4, col, name, head)
                 rows = group_rows(rec)
                 for r_i, values in enumerate(rows, 5):
                     for col, v in enumerate(values):
                         g.write(r_i, col, v, cell)
                 r_i = 6 + len(rows)
+                excluded = group_excluded_rows(rec)
+                if excluded:
+                    g.write(r_i, 0, f"비교에서 뺀 값 {len(excluded)}개: 파일·값·사유는 ‘여러장 비교 제외값’ 시트", note)
+                    r_i += 1
                 for line in rec["conclusion"].get("notes") or []:
                     g.write(r_i, 0, line, note)
                     r_i += 1
+                if excluded:
+                    x = book.add_worksheet("여러장 비교 제외값")
+                    x.set_column(0, 0, 6)
+                    x.set_column(1, 2, 12)
+                    x.set_column(3, 3, 36)
+                    x.set_column(4, 5, 10)
+                    x.set_column(6, 6, 30)
+                    x.write(0, 0, "정상·불량 여러장 비교에서 뺀 값 (계산에 쓰지 않음, 확인·수정하면 포함)", h2)
+                    for col, name in enumerate(EXCLUDED_HEAD):
+                        x.write(2, col, name, head)
+                    for x_i, values in enumerate(excluded, 3):
+                        for col, v in enumerate(values):
+                            x.write(x_i, col, v, cell)
+                    _print_setup(x, 2)
                 chart = rec["_folder"] / "항목별_비교.png"
                 if chart.is_file():
                     g.insert_image(r_i + 1, 0, str(chart), {"x_scale": 0.7, "y_scale": 0.7})

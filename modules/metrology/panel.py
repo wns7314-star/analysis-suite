@@ -1,4 +1,5 @@
 """Integrated manual FIB/SEM image metrology."""
+import json
 import math
 import os
 import tkinter as tk
@@ -9,8 +10,9 @@ from tkinter import ttk,filedialog,messagebox
 from PIL import Image
 
 from suite import theme
+from suite import core
 from measure_math import AXES,MODES,TAPER,ANGLE,TRACED,AREA,UNITS,Scale,measure,display,segments
-from measure_io import FORMATS,load_raster,export
+from measure_io import FORMATS,IMAGE_TYPES,load_raster,export,measured_rows,save_image
 from measure_view import ImageView
 
 BAR='스케일바 양 끝'
@@ -138,6 +140,8 @@ class Metrology:
         ttk.Button(row,text='선택 삭제',command=self.remove).pack(side='left')
         self.save_button=ttk.Button(row,text='결과 저장',style='Primary.TButton',command=self.save)
         self.save_button.pack(side='right')
+        self.image_button=ttk.Button(marks,text='측정 이미지 저장 (JPG·PNG·TIF)',command=self.save_picture)
+        self.image_button.pack(side='bottom',fill='x',pady=(5,0))
         self.table.pack(side='left',fill='both',expand=True)
         sc.pack(side='right',fill='y')
         self.view=ImageView(main,self.clicked,self.hover,self.overlay)
@@ -570,6 +574,38 @@ class Metrology:
         except (OSError,ValueError,OverflowError) as exc:
             self.note.set(f'결과 저장 실패 · {exc}');return
         self.note.set('측정값 CSV · 측정선 PNG · 원본 좌표 JSON 저장 완료 · '+folder.name)
+
+    def save_picture(self,target=None):
+        """Save the image with the measured lines and values to a folder and format the user picks."""
+        if self.draft is None:return None
+        try:
+            measured_rows(self.draft)
+        except (ValueError,OverflowError) as exc:
+            self.note.set(f'이미지 저장 실패 · {exc}');return None
+        prefs=core.user_dir()/'metrology_image.json'
+        try:
+            last=json.loads(prefs.read_text('utf-8'))
+        except (OSError,ValueError):
+            last={}
+        if target is None:
+            folder=last.get('folder') if last.get('folder') and Path(last['folder']).is_dir() else str(self.project.output_dir('metrology'))
+            kind=last.get('suffix','.jpg')
+            types=sorted(IMAGE_TYPES,key=lambda t:t[1]!='*'+kind)
+            target=filedialog.asksaveasfilename(parent=self.parent.winfo_toplevel(),title='측정값 표시 이미지 저장',
+                                                initialdir=folder,initialfile=f'{self.path.stem}_측정{kind}',
+                                                defaultextension=kind,filetypes=types)
+            if not target:return None
+        try:
+            saved=save_image(self.raster,self.draft,target)
+        except (OSError,ValueError,OverflowError) as exc:
+            self.note.set(f'이미지 저장 실패 · {exc}');return None
+        try:
+            prefs.parent.mkdir(parents=True,exist_ok=True)
+            prefs.write_text(json.dumps({'folder':str(saved.parent),'suffix':saved.suffix.lower()},ensure_ascii=False),'utf-8')
+        except OSError:
+            pass
+        self.note.set(f'측정값 표시 이미지 저장 완료 · {saved}')
+        return saved
 
     def close_panel(self):
         self.cancel_probe()

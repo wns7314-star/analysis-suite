@@ -162,6 +162,123 @@ class Acceptance(unittest.TestCase):
             with patch('tkinter.messagebox.askyesno',return_value=True):
                 hub.request_close()
 
+    @unittest.skipUnless(os.name=='nt','Edge view is for Windows')
+    def test_eds_is_shown_by_edge_inside_the_pane(self):
+        """Edge (as the standalone EDS used) shows the page as a child window of the pane."""
+        import tkinter as tk
+        import uuid
+        sys.path.insert(0,str(BASE/'modules'/'eds'))
+        import edge_view
+        if not edge_view.find_edge():
+            self.skipTest('Edge is not installed')
+        from suite.ui import Hub
+        prefs=self.root/'edge-prefs'
+        prefs.mkdir()
+        root=tk.Tk()
+        root.geometry('1300x850')
+        with patch.dict(os.environ,{'EDS_VIEW_TEST':'1'}),patch('suite.core.user_dir',return_value=prefs):
+            hub=Hub(root,self.root)
+            try:
+                root.update()
+                started=time.monotonic()
+                hub.tool_tree.selection_set('eds')
+                until(lambda:hub.active and hub.active.tool.id=='eds',10,root.update)
+                eds=hub.active.app
+                until(lambda:eds.loaded or (eds.process is None and eds.retry.winfo_ismapped()),90,root.update)
+                self.assertTrue(eds.loaded,eds.message.cget('text')+' '+eds.detail.cget('text'))
+                print(f'\nEdge EDS shown after {time.monotonic()-started:.1f}s',flush=True)
+                marker=json.loads(eds.context.with_suffix('.view.json').read_text('utf-8'))
+                log=''.join(f.read_text('utf-8','replace') for f in eds.project.folder.glob('.analysis/sessions/*.log'))
+                self.assertEqual(marker.get('engine'),'edge',log[-3000:])
+                def state():
+                    ident=uuid.uuid4().hex
+                    answer=eds.context.with_suffix(f'.test-{ident}.json')
+                    eds.send({'test_state':True,'id':ident})
+                    until(answer.exists,10,root.update)
+                    return json.loads(answer.read_text('utf-8'))['value']
+                until(lambda:state()['page_seen'],30,root.update)      # the page talks to the host
+                s=state()
+                self.assertTrue(s['child'] and s['alive'],s)
+                print('Edge EDS start-up marks',s['marks'],flush=True)
+                self.assertIn('Edge 창 연결',s['marks'])
+                # The page area is exactly the pane: no title bar, no buttons, no gaps, nothing to drag.
+                def fitted():
+                    st=state()
+                    return st['parent_ok'] and st['page_rect'] and all(abs(a-b)<=1 for a,b in zip(st['page_rect'],st['pane_rect']))
+                until(fitted,10,root.update)
+                st=state();print('Edge fit',st['page_rect'],st['pane_rect'],st['window_rect'],flush=True)
+                self.assertLess(st['window_rect'][1],st['pane_rect'][1])          # its title bar is above the pane, cut off
+                root.geometry('1100x760');root.update()
+                until(fitted,10,root.update)                                      # follows the pane when it changes size
+                root.geometry('1300x850');root.update()
+                until(fitted,10,root.update)
+                # The page is actually drawn inside the pane (not a blank child window).
+                from PIL import ImageGrab
+                root.lift();root.attributes('-topmost',True);root.update();time.sleep(1.5);root.update()
+                x,y=eds.surface.winfo_rootx(),eds.surface.winfo_rooty()
+                shot=ImageGrab.grab((x,y,x+eds.surface.winfo_width(),y+eds.surface.winfo_height()),all_screens=True)
+                colours=len(set(shot.convert('RGB').resize((200,150)).tobytes()[i:i+3] for i in range(0,200*150*3,3)))
+                print('Edge pane distinct colours',colours,shot.size,flush=True)
+                if os.environ.get('GITHUB_WORKSPACE'):  # CI: keep a picture of the whole window to look at
+                    whole=ImageGrab.grab((root.winfo_rootx(),root.winfo_rooty(),root.winfo_rootx()+root.winfo_width(),
+                                          root.winfo_rooty()+root.winfo_height()),all_screens=True)
+                    whole.save(Path(os.environ['GITHUB_WORKSPACE'])/'edge_check.png')
+                    import base64,io
+                    small=io.BytesIO();whole.convert('RGB').save(small,'JPEG',quality=75)
+                    data=base64.b64encode(small.getvalue()).decode()
+                    for i in range(0,len(data),6000):print(f'EDGE_SHOT {i//6000:03d} '+data[i:i+6000],flush=True)
+                self.assertGreater(colours,40)
+                root.attributes('-topmost',False)
+                until(lambda:'도구 선택부터 표시까지' in state()['marks'],10,root.update)
+                def page(name,timeout=60,**args):
+                    ident=uuid.uuid4().hex
+                    answer=eds.context.with_suffix(f'.test-{ident}.json')
+                    eds.send({'test_page':name,'id':ident,'args':args,'timeout':timeout})
+                    until(answer.exists,timeout+10,root.update)
+                    return json.loads(answer.read_text('utf-8'))['value']
+                # 이 시료에 적용: the pasted table reaches the sample; a second paste asks inside the page first.
+                def unchanged_others(r,target):
+                    for i,(old,new) in enumerate(zip(r['before'],r['after'])):
+                        if i!=target:self.assertEqual(old,new,r)
+                for target,text,expected,question in ((0,'O\t53.26\nSi\t46.74',[['O','53.26'],['Si','46.74']],None),
+                                                      (1,'Al\t12.5\nO\t47.5\nSi\t40',[['Al','12.5'],['O','47.5'],['Si','40']],None),
+                                                      (0,'Si\t40\nO\t60',[['Si','40'],['O','60']],'정상부의 원소 표를 바꿀까요?')):
+                    r=page('compare_apply',text=text,target=target)
+                    self.assertEqual(r['after'][target]['rows'],expected,r)
+                    self.assertEqual(r['question'],question,r)
+                    unchanged_others(r,target)
+                import base64
+                from PIL import Image,ImageDraw,ImageFont
+                fonts=[r'C:\Windows\Fonts\arial.ttf','/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf']
+                font=ImageFont.truetype(next(f for f in fonts if os.path.exists(f)),18)
+                table=Image.new('RGB',(420,170),'white');draw=ImageDraw.Draw(table)
+                for y,row in zip((15,55,95,130),(('Element','Wt%','Atomic %'),('O','53.26','66.62'),('Si','46.74','33.38'),('Total','100.00','100.00'))):
+                    for x,v in zip((20,170,290),row):draw.text((x,y),v,font=font,fill='black')
+                import io
+                buffer=io.BytesIO();table.save(buffer,'PNG')
+                r=page('capture_apply',timeout=200,target=1,image='data:image/png;base64,'+base64.b64encode(buffer.getvalue()).decode())
+                self.assertIn('Si\t46.74',r['text'],r)
+                self.assertEqual(r['question'],'불량부 1의 원소 표를 바꿀까요?',r)
+                self.assertEqual(r['after'][1]['rows'],[['O','53.26'],['Si','46.74']],r)
+                unchanged_others(r,1)
+                eds.panel_shown()                                       # refresh goes through the page
+                until(eds.ready_to_reset,10,root.update)                # the page answers once the refresh is done
+                self.assertTrue(eds.ready_to_reset())
+                hub.show_overview();root.update()
+                hub.tool_tree.selection_set('eds')
+                until(lambda:hub.active and hub.active.tool.id=='eds',10,root.update)
+                self.assertIs(hub.active.app,eds)
+                self.assertTrue(state()['child'])
+                until(fitted,10,root.update)
+                # Diagnosis only: what the browser's own confirm() box does inside the pane.
+                print('Edge native confirm',page('native_confirm',timeout=8),flush=True)
+                process=eds.process
+            finally:
+                with patch('tkinter.messagebox.askyesno',return_value=True):
+                    hub.request_close()
+            process.wait(timeout=10)
+            self.assertEqual(process.returncode,0)
+
     def test_eds_is_prepared_in_the_background(self):
         """EDS starts hidden once the PC is idle, so opening it shows a ready screen at once."""
         import tkinter as tk
@@ -236,6 +353,116 @@ class Acceptance(unittest.TestCase):
                 with patch('tkinter.messagebox.askyesno',return_value=True):
                     hub.request_close()
 
+    def test_eds_single_sample_changes_only_after_yes(self):
+        """초기화·CSV·JSON 불러오기: 확인하면 한 번만 바뀌고, 취소·Esc면 아무것도 바뀌지 않음 (잘못된 파일은 묻지 않고 오류만)."""
+        import tkinter as tk
+        import uuid
+        from suite.ui import Hub
+        prefs=self.root/'single-prefs'
+        prefs.mkdir()
+        root=tk.Tk()
+        with patch.dict(os.environ,{'EDS_VIEW_TEST':'1','EDS_VIEW_ENGINE':'qt'}),patch('suite.core.user_dir',return_value=prefs):
+            hub=Hub(root,self.root)
+            try:
+                root.update()
+                hub.tool_tree.selection_set('eds')
+                until(lambda:hub.active and hub.active.tool.id=='eds',10,root.update)
+                eds=hub.active.app
+                until(lambda:eds.loaded,120,root.update)
+                def js(expr):
+                    ident=uuid.uuid4().hex
+                    answer=eds.context.with_suffix(f'.test-{ident}.json')
+                    eds.send({'test_js':expr,'id':ident})
+                    until(answer.exists,20,root.update)
+                    return json.loads(answer.read_text('utf-8'))['value']
+                def wait(expr,timeout=60):
+                    until(lambda:js(expr),timeout,root.update)
+                # The file dialog is not opened in a check: the chosen file is handed to the page directly.
+                js("HTMLInputElement.prototype.click=function(){};window.__toasts=[];const t0=toast;toast=m=>{__toasts.push(m);t0(m)};"
+                   "window.__give=(name,text)=>{const dt=new DataTransfer();dt.items.add(new File([text],name));$('#file').files=dt.files;"
+                   "$('#file').dispatchEvent(new Event('change'))};"
+                   "window.__state=()=>JSON.stringify({rows:readRows().filter(r=>r.element).map(r=>[r.element,r.mass,r.norm_mass,r.norm_atomic]),mode,"
+                   "basis:$('#basis').value,ctx:context(),result:!$('#result-content').hidden,dirty});go('input');true")
+                def setup():
+                    js("populate([{element:'Si',mass:'46.74'},{element:'O',mass:'53.26'}],'simple',{sample:'시료 X',process:'PR-1',note:'메모'});"
+                       "window.__toasts=[];$('#analyze').click();true")
+                    wait("!$('#result-content').hidden")
+                    js("window.__toasts=[];true")
+                    return js("__state()")
+                def answer(how):
+                    wait("$('#ask-dialog')?.open",10)
+                    if how=='yes':js("$('#ask-dialog .ask-yes').click();true")
+                    elif how=='no':js("$('#ask-dialog .ask-no').click();true")
+                    else:js("$('#ask-dialog').dispatchEvent(new Event('cancel',{cancelable:true}));true")   # Esc
+                    wait("!$('#ask-dialog').open",10)
+                    time.sleep(.3)
+                csv='Element,Mass\nAl,40\nO,60\n'
+                saved=json.dumps({'schema':'eds-input-v1','rows':[{'element':'Fe','mass':'','norm_mass':'70','norm_atomic':'40'},
+                                                                   {'element':'O','mass':'','norm_mass':'30','norm_atomic':'60'}],
+                                  'mode':'advanced','basis':'norm_mass','context':{'sample':'불러온 시료','process':'PR-9','note':'파일'}})
+                actions={'clear':"$('#clear').click();true",
+                         'csv':"$('#csv-open').click();__give('a.csv',"+json.dumps(csv)+");true",
+                         'json':"$('#project-open').click();__give('a.json',"+json.dumps(saved)+");true"}
+                for name,action in actions.items():
+                    for how in ('no','esc','yes'):
+                        before=setup()
+                        js(action)
+                        answer(how)
+                        after=json.loads(js("__state()"));toasts=json.loads(js("JSON.stringify(__toasts)"))
+                        if how!='yes':
+                            self.assertEqual(after,json.loads(before),(name,how))
+                            self.assertEqual(toasts,[],(name,how))
+                            continue
+                        if name=='clear':
+                            self.assertEqual(after['rows'],[]);self.assertEqual(after['ctx']['sample'],'')
+                        elif name=='csv':
+                            self.assertEqual([r[:2] for r in after['rows']],[['Al','40'],['O','60']])
+                            self.assertEqual(toasts,['CSV 표를 불러왔습니다.'])
+                        else:
+                            self.assertEqual(after['rows'],[['Fe','','70','40'],['O','','30','60']])
+                            self.assertEqual((after['mode'],after['basis'],after['ctx']['sample'],after['ctx']['note']),
+                                             ('advanced','norm_mass','불러온 시료','파일'))
+                            self.assertEqual(toasts,['입력 파일을 불러왔습니다.'])
+                        self.assertFalse(after['result'])                                     # old result no longer shown
+                        self.assertFalse(js("!!$('#ask-dialog').open"))
+                # A wrong file is refused before any question; the input stays.
+                bad=[{'schema':'eds-input-v1','mode':'simple','rows':[{}],'context':[]},           # 검토에서 재현한 파일
+                     {'schema':'eds-input-v1','mode':'simple','rows':[{'element':'Si'}],'context':[]},
+                     {'schema':'eds-input-v1','mode':'simple','rows':[{'element':'Si','mass':{'v':1}}],'context':{}},
+                     {'schema':'eds-input-v1','mode':'advanced','rows':[{'element':'Si','norm_mass':[1,2]}],'context':{}},
+                     {'schema':'eds-input-v1','mode':'simple','rows':[{'element':3,'mass':'1'}],'context':{}},
+                     {'schema':'eds-input-v1','mode':'simple','rows':[['Si','1']],'context':{}},
+                     {'schema':'eds-input-v1','mode':'simple','rows':[],'context':{'sample':{'x':1}}}]
+                for name,text in [('bad.json','{"schema":"other"}'),('bad.json','not json'),('bad.csv','hello')]+[('bad.json',json.dumps(d)) for d in bad]:
+                    before=setup()
+                    js(("$('#project-open').click();" if name.endswith('json') else "$('#csv-open').click();")+"__give('"+name+"',"+json.dumps(text)+");true")
+                    wait("!$('#error').hidden",10)
+                    self.assertFalse(js("!!$('#ask-dialog')?.open"))
+                    self.assertEqual(json.loads(js("__state()")),json.loads(before))
+                    self.assertEqual(json.loads(js("JSON.stringify(__toasts)")),[])
+                    js("$('#error').hidden=true;true")
+                # Files the app itself saves open again: empty rows, values not filled in, an unfinished project.
+                js("window.__saved=null;download=(text)=>{window.__saved=text};true")
+                for setup_js,expect in (
+                        ("populate([{element:'Si',mass:'46.74'},{element:'O',mass:''},{}],'simple',{sample:'작성 중'});",('simple','작성 중')),
+                        ("populate([{element:'Fe',mass:'',norm_mass:'70',norm_atomic:''},{}],'advanced',{sample:'고급',note:''});$('#basis').value='norm_mass';",('advanced','고급')),
+                        ("populate([],'simple',{});",('simple',''))):
+                    js(setup_js+"$('#project-save').click();true")
+                    saved=js("window.__saved")
+                    self.assertTrue(saved)
+                    before=json.loads(js("__state()"))
+                    js("populate([{element:'Al',mass:'1'}],'simple',{sample:'다른 값'});window.__toasts=[];true")
+                    js("$('#project-open').click();__give('saved.json',"+json.dumps(saved)+");true")
+                    answer('yes')
+                    after=json.loads(js("__state()"))
+                    self.assertTrue(js("$('#error').hidden"),js("$('#error').textContent"))
+                    self.assertEqual((after['rows'],after['mode'],after['basis'],after['ctx']['sample']),
+                                     (before['rows'],before['mode'],before['basis'],expect[1]))
+                    self.assertEqual(json.loads(js("JSON.stringify(__toasts)")),['입력 파일을 불러왔습니다.'])
+            finally:
+                with patch('tkinter.messagebox.askyesno',return_value=True):
+                    hub.request_close()
+
     def test_eds_paste_of_excel_table_and_capture(self):
         """Ctrl+V of an Excel table (text + cell picture) and of a capture (picture only) in the EDS paste box."""
         import tkinter as tk
@@ -278,7 +505,8 @@ class Acceptance(unittest.TestCase):
                     b=io.BytesIO();image.convert('RGB').save(b,'BMP');put(8,b.getvalue()[14:])
             finally:
                 u.CloseClipboard()
-        with patch.dict(os.environ,{'EDS_VIEW_TEST':'1'}),patch('suite.core.user_dir',return_value=prefs):
+        # Keys and clipboard are driven through the bundled engine's test hooks (Edge has none).
+        with patch.dict(os.environ,{'EDS_VIEW_TEST':'1','EDS_VIEW_ENGINE':'qt'}),patch('suite.core.user_dir',return_value=prefs):
             hub=Hub(root,self.root)
             try:
                 root.update()
@@ -307,7 +535,9 @@ class Acceptance(unittest.TestCase):
                         js("api('clipboard').then(d=>window.__clip=d.kind+' '+(d.formats||[]).join(',')+' '+(d.message||'')).catch(e=>window.__clip='error '+e.message);true")
                         time.sleep(3)
                         self.fail(js("JSON.stringify({paste:window.__pasteLog,info:document.querySelector('dialog[open] .capture-info')?.textContent,"
-                                     "text:document.querySelector('dialog[open] textarea')?.value,clip:window.__clip,err:$('#error')?.textContent})"))
+                                     "text:document.querySelector('dialog[open] textarea')?.value,clip:window.__clip,err:$('#error')?.textContent,"
+                                     "r:window.__r,cmp:$('#cmp-paste-dialog')?.open,ask:$('#ask-dialog')?.open,page:document.body.dataset.page,"
+                                     "cmptext:$('#cmp-paste-text')?.value,dialogs:[...document.querySelectorAll('dialog[open]')].map(d=>d.id)})"))
                 js("go('input');window.__pasteLog=[];document.addEventListener('paste',e=>window.__pasteLog.push({types:[...(e.clipboardData?.types||[])],"
                    "items:[...(e.clipboardData?.items||[])].map(i=>i.kind+':'+i.type),target:e.target?.tagName}),true);"
                    "document.addEventListener('keydown',e=>window.__pasteLog.push({key:e.key,code:e.code,ctrl:e.ctrlKey}),true);true")
@@ -344,6 +574,31 @@ class Acceptance(unittest.TestCase):
                 js("document.activeElement.blur();true")
                 command(test_key=True)
                 wait_js("$('#paste-dialog').open && $('#paste-text').value.includes('Si\t41')")
+                js("$('#paste-dialog').close();true")
+                # 이 시료에 적용 (비교 화면): the table reaches the sample; replacing asks inside the page.
+                # 정상부 → 불량부 → 정상부 교체: 그 시료의 원소·숫자만 바뀌고 다른 시료는 그대로.
+                steps=((0,'O\\t53.26\\nSi\\t46.74',[['O','53.26'],['Si','46.74']],None),
+                       (1,'Al\\t12.5\\nO\\t47.5\\nSi\\t40',[['Al','12.5'],['O','47.5'],['Si','40']],None),
+                       (0,'Si\\t40\\nO\\t60',[['Si','40'],['O','60']],'정상부의 원소 표를 바꿀까요?'),
+                       (1,'Fe\\t70\\nO\\t30',[['Fe','70'],['O','30']],'불량부 1의 원소 표를 바꿀까요?'))
+                for target,text,expected,question in steps:
+                    js("window.__r=null;pageTest({test:'compare_apply',args:{target:"+str(target)+",text:'"+text+"'}}).then(v=>window.__r=v,e=>window.__r={error:String(e)});true")
+                    wait_js("!!window.__r")
+                    r=json.loads(js("JSON.stringify(window.__r)"))
+                    self.assertEqual(r['after'][target]['rows'],expected,r)
+                    self.assertEqual(r['question'],question,r)
+                    for i,(old,new) in enumerate(zip(r['before'],r['after'])):
+                        if i!=target:self.assertEqual(old,new,r)
+                # 캡처 OCR → 불량부에 적용: 읽은 숫자가 불량부에만 들어감.
+                import base64,io
+                buffer=io.BytesIO();table.save(buffer,'PNG')
+                image='data:image/png;base64,'+base64.b64encode(buffer.getvalue()).decode()
+                js("window.__r=null;pageTest({test:'capture_apply',args:{target:1,image:"+json.dumps(image)+"}}).then(v=>window.__r=v,e=>window.__r={error:String(e)});true")
+                wait_js("!!window.__r",200)
+                r=json.loads(js("JSON.stringify(window.__r)"))
+                self.assertEqual(r['question'],'불량부 1의 원소 표를 바꿀까요?',r)
+                self.assertEqual(r['after'][1]['rows'],[['O','53.26'],['Si','46.74']],r)
+                self.assertEqual(r['after'][0],r['before'][0],r)
             finally:
                 with patch('tkinter.messagebox.askyesno',return_value=True):
                     hub.request_close()
@@ -764,7 +1019,7 @@ class Acceptance(unittest.TestCase):
 
 
 from test_data_analysis import MeasurementAnalysis, MeasurementPanel
-from test_comparison import ComparisonMath, ComparisonWorkflow, GroupComparison, GroupComparisonScreen
+from test_comparison import ComparisonMath, OverlayComparison, OverlayPairRules, GroupComparison, GroupComparisonScreen
 from test_metrology import MetrologyGeometry, MetrologyWorkflow, GreenMarkerCalibration
 from test_user_flow import Verdicts, CaseResults, HubFlow, NoReferenceCycles, Warmup
 

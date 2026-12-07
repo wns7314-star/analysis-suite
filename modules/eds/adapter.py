@@ -1,5 +1,6 @@
 from pathlib import Path
 from datetime import datetime
+import os
 import sys
 import uuid
 
@@ -67,9 +68,17 @@ class ProjectEDS(Application):
 if __name__=='__main__':
     ctx=load_context()
     args=['--data-dir',str(Path(ctx['project_dir'])/'.analysis'/'eds'),'--ready-file',ctx['ready_file']]
-    if len(sys.argv)==3 and sys.argv[1]=='--panel':
+    if len(sys.argv) in (3,5) and sys.argv[1]=='--panel':
+        # Edge (as the standalone EDS used) when this PC has it; the bundled browser engine otherwise
+        # or when asked ('--engine qt', the panel's second try).
+        engine=sys.argv[4] if len(sys.argv)==5 and sys.argv[3]=='--engine' else os.environ.get('EDS_VIEW_ENGINE','auto')
+        serve=lambda:main(args+['--no-browser','--hosted'],application_class=ProjectEDS)
+        if engine!='qt':
+            import edge_view
+            if engine=='edge' or edge_view.find_edge():
+                raise SystemExit(edge_view.run(int(sys.argv[2]),ctx,serve))
         from embedded_view import run
-        raise SystemExit(run(int(sys.argv[2]),ctx,lambda:main(args+['--no-browser','--hosted'],application_class=ProjectEDS)))
+        raise SystemExit(run(int(sys.argv[2]),ctx,serve))
     # '--browser': the same page in the PC's default browser (fallback when the embedded view cannot run).
     extra=[a for a in sys.argv[1:] if a!='--browser']
     main(args+extra,application_class=ProjectEDS)

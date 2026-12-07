@@ -6,6 +6,8 @@ Slides are made only for steps that have saved results, like the Excel report.
 """
 from __future__ import annotations
 
+import math
+
 import copy
 import re
 from datetime import datetime
@@ -322,6 +324,25 @@ def build_pptx(project, titles=None, purpose=None):
         if rec.get("observation"):
             _text(s, MARGIN, BODY_TOP - Inches(0.05), BODY_W, Inches(0.3), "관찰 · " + rec["observation"], size=10, color=MUTED)
 
+    # 5c. two images of the same place
+    overlays = cr.overlay_records(project)
+    if overlays:
+        rec = overlays[-1]
+        rows = cr.overlay_rows(rec)
+        s = deck.slide("같은 위치 정상·불량 두 장 비교",
+                       f"정상 A {rec['a']['file']}와 불량 B {rec['b']['file']}를 겹쳐 차이를 보고 같은 부분을 측정",
+                       cr.overlay_summary(rec) + (f" · {rec['note']}" if rec.get("note") else ""))
+        table_h = Inches(0.32) * (min(len(rows), 5) + 1) if rows else 0
+        pic_h = int(BODY_H - table_h - (Inches(0.2) if rows else 0))
+        half = int((BODY_W - Inches(0.2)) / 2)
+        for i, name in enumerate(("나란히.png", "차이_강조.png")):
+            picture = rec["_folder"] / name
+            if picture.is_file():
+                _picture(s, str(picture), MARGIN + i * (half + int(Inches(0.2))), BODY_TOP, half, pic_h)
+        if rows:
+            _table(s, MARGIN, SLIDE_H - Inches(0.45) - table_h, BODY_W, cr.OVERLAY_HEAD,
+                   rows[:5], widths=[0.6, 1.3, 1.6, 1.6, 1.0, 0.9, 3.0], size=10)
+
     # 5b. normal vs defect over many images
     groups = cr.group_comparison_records(project)
     if groups:
@@ -329,16 +350,27 @@ def build_pptx(project, titles=None, purpose=None):
         rows = cr.group_rows(rec)
         n = {side: sum(1 for i in rec.get("images") or [] if i.get("side") == side) for side in ("normal", "defect")}
         for page, chunk in _chunks(rows, 6):
+            left = cr.group_excluded(rec)
             s = deck.slide("정상부·불량부 측정값 비교",
-                           f"측정값이 표시된 이미지 정상부 {n['normal']}장 · 불량부 {n['defect']}장을 순번(측정 위치)별로 비교",
+                           f"측정값이 표시된 이미지 정상부 {n['normal']}장 · 불량부 {n['defect']}장을 순번(측정 위치)별로 비교"
+                           + (f" · 판독 확인 전 값 {left}개 제외" if left else "")
+                           + " · n은 값 개수(같은 시료 반복이면 독립 표본 아님)",
                            rec["conclusion"].get("headline", ""))
             table_h = Inches(0.34) * (len(chunk) + 1)
             chart = rec["_folder"] / "항목별_비교.png"
             if page == 0 and chart.is_file():
                 _picture(s, str(chart), MARGIN, BODY_TOP, int(BODY_W), int(BODY_H - table_h - Inches(0.25)))
             _table(s, MARGIN, SLIDE_H - Inches(0.45) - table_h, BODY_W,
-                   ["순번", "항목", "단위", "정상 평균±편차", "불량 평균±편차", "차이", "변화율", "p값", "판정"], chunk,
-                   widths=[0.6, 1.5, 0.6, 2.2, 2.2, 1.0, 0.9, 0.8, 1.4], size=10)
+                   cr.GROUP_HEAD, chunk,
+                   widths=[0.55, 1.4, 0.55, 2.1, 2.1, 1.0, 0.85, 0.75, 1.3, 0.6], size=10)
+        excluded = cr.group_excluded_rows(rec)
+        pages = math.ceil(len(excluded) / 10)
+        for page, chunk in _chunks(excluded, 10) if excluded else ():
+            s = deck.slide("부록 · 여러 장 비교에서 뺀 값" + (f" ({page + 1}/{pages})" if pages > 1 else ""),
+                           "판독 확인 전 등으로 계산에 쓰지 않은 값 전체 (확인·수정하면 다시 계산에 포함)",
+                           f"비교에서 뺀 값 {len(excluded)}개 · 결론과 n은 이 값을 빼고 계산")
+            _table(s, MARGIN, BODY_TOP, BODY_W, cr.EXCLUDED_HEAD, chunk,
+                   widths=[0.6, 1.5, 0.9, 3.6, 1.0, 0.8, 2.6], size=10)
 
     # 6. EDS
     eds = cr.eds_records(project)

@@ -24,8 +24,10 @@ SIDE_LABEL = {'normal': '정상부', 'defect': '불량부'}
 ALPHA = 0.05
 STATE_FILE = '.여러장비교_작업.json'
 RECORD = '그룹비교기록.json'
-LEVEL_LABEL = {'diff': '차이 있음', 'minor': '유의하나 변화 작음', 'trend': '차이 경향', 'same': '차이 없음',
-               'na': '비교 불가'}
+LEVEL_LABEL = {'diff': '차이 있음', 'unclear': '차이 확인 못함', 'hold': '판단 보류', 'na': '비교 불가'}
+MIN_N = 3          # values per side needed before a test is run
+N_NOTE = ('n은 비교에 쓴 값(이미지)의 개수입니다. 같은 시료·같은 위치를 여러 장 찍은 값이면 서로 독립된 표본이 아니므로 '
+          'p값이 실제보다 작게 나올 수 있습니다.')
 
 _ocr = None
 
@@ -178,49 +180,45 @@ def welch_p(a, b):
     return float(2 * stats.t.sf(abs(t), df))
 
 
-def compare_item(name, unit, normal, defect):
-    """Statistics and verdict of one ordered item."""
+def compare_item(name, unit, normal, defect, excluded=()):
+    """One ordered item: the observed difference (always shown when both sides have values)
+    kept apart from the verdict.  The verdict comes only from a test:
+      diff    — Welch t-test p < 0.05
+      unclear — tested, p ≥ 0.05: the data do not show a difference (never ‘the same’)
+      hold    — too few values, or no valid test (e.g. both sides constant)
+      na      — one side has no values"""
     a, b = describe(normal), describe(defect)
     out = dict(name=name, unit=unit, normal=a, defect=b, normal_values=list(normal), defect_values=list(defect),
-               difference=None, percent=None, p=None, level='na', basis='')
+               difference=None, percent=None, p=None, level='na', basis='', excluded=list(excluded))
     if not a['n'] or not b['n']:
         out['basis'] = ('정상부' if not a['n'] else '불량부') + ' 값이 없습니다.'
         return out
     diff = b['mean'] - a['mean']
     out['difference'] = diff
-    angle = unit == '°'
-    out['percent'] = diff / a['mean'] * 100 if a['mean'] and not angle else None
-    size = abs(diff) if angle else abs(out['percent'] or 0)
-    small = size < (1.0 if angle else 2.0)  # below what a cross-section measurement can resolve
-    if a['n'] >= 2 and b['n'] >= 2:
-        p = welch_p(normal, defect)
-        out['p'] = p
-        if p is None:  # both sides constant
-            out['level'] = 'same' if diff == 0 else ('minor' if small else 'diff')
-            out['basis'] = '양쪽 값이 모두 일정합니다.'
-        elif p < ALPHA:
-            out['level'] = 'minor' if small else 'diff'
-            out['basis'] = 'Welch t-검정 ' + ('p < 0.001' if p < 0.001 else f'p = {num(p, 3)}')
-        elif p < 0.10:
-            out['level'] = 'trend'
-            out['basis'] = f'p = {num(p, 3)} (0.05~0.10): 표본을 늘려 확인'
-        else:
-            out['level'] = 'same'
-            out['basis'] = f'p = {num(p, 3)}: 정상부 산포 안의 차이'
+    out['percent'] = diff / a['mean'] * 100 if a['mean'] and unit != '°' else None
+    counts = f"정상 n={a['n']} · 불량 n={b['n']}"
+    if a['n'] < MIN_N or b['n'] < MIN_N:
+        out['level'] = 'hold'
+        out['basis'] = f'값이 부족해 검정하지 않음 ({counts}, 각 쪽 {MIN_N}개 이상 필요) · 관찰된 차이만 표시'
         return out
-    # Too few values for a test: compare with the normal spread, else with the size of the change.
-    if a['n'] >= 2 and a['sd']:
-        z = abs(diff) / a['sd']
-        out['level'] = 'same' if small else 'diff' if z >= 3 else 'trend' if z >= 2 else 'same'
-        out['basis'] = f'불량부 {b["n"]}개 값이 정상부 평균에서 표준편차의 {num(z, 1)}배 (검정은 양쪽 2개 이상 필요)'
+    p = welch_p(normal, defect)
+    if p is None:
+        out['level'] = 'hold'
+        out['basis'] = f'양쪽 값이 모두 일정해 검정할 수 없음 ({counts}) · 관찰된 차이만 표시'
+        return out
+    out['p'] = p
+    shown = 'p < 0.001' if p < 0.001 else f'p = {num(p, 3)}'
+    if p < ALPHA:
+        out['level'] = 'diff'
+        out['basis'] = f'Welch t-검정 {shown} ({counts})'
     else:
-        out['level'] = 'trend' if size >= (3.0 if angle else 10.0) else 'same'
-        out['basis'] = '값이 1개뿐이라 크기만 비교 (통계 판정은 양쪽 2개 이상 필요)'
+        out['level'] = 'unclear'
+        out['basis'] = f'Welch t-검정 {shown} ({counts}): 현재 데이터로는 차이를 확인하지 못함 (같다는 뜻은 아님)'
     return out
 
 
 def change_text(r):
-    """‘Depth가 12.4% 크고’ style phrase."""
+    """‘Depth 12.4% 큼’ style phrase of the observed change."""
     d = r['difference']
     if r['unit'] == '°':
         amount = f"{num(abs(d), 2)}°"
@@ -228,34 +226,40 @@ def change_text(r):
         amount = f"{num(abs(r['percent']), 1)}%"
     else:
         amount = f"{num(abs(d))} {r['unit']}"
-    return f"{r['name']} {amount} {'큼' if d > 0 else '작음'}"
+    return f"{r['name']} {amount} {'큼' if d > 0 else '작음' if d < 0 else '같음'}"
 
 
 def conclude(results, notes=()):
-    """Headline + one line per item, most important first (두괄식)."""
+    """Headline + one line per item, most important first (두괄식).  The same headline is used on
+    the screen, in Excel and in the PPT."""
     def weight(r):
         return abs(r['difference'] or 0) if r['unit'] == '°' else abs(r['percent'] or 0)
     ranked = sorted([r for r in results if r['level'] != 'na'],
-                    key=lambda r: (['diff', 'trend', 'minor', 'same'].index(r['level']), -weight(r)))
+                    key=lambda r: (['diff', 'unclear', 'hold'].index(r['level']), -weight(r)))
     diffs = [r for r in ranked if r['level'] == 'diff']
-    trends = [r for r in ranked if r['level'] == 'trend']
+    unclear = [r for r in ranked if r['level'] == 'unclear']
+    held = [r for r in ranked if r['level'] == 'hold']
     compared = len(ranked)
     if not compared:
         headline = '정상부와 불량부에 같은 순번의 측정값이 없어 비교할 수 없습니다.'
         level = 'na'
     elif diffs:
         parts = [change_text(r) for r in diffs[:3]]
-        headline = ('불량부는 정상부보다 ' + ', '.join(parts) + f" — 핵심 차이 항목: {diffs[0]['name']}"
-                    + (f" (측정 {compared}개 항목 중 {len(diffs)}개에서 뚜렷한 차이)" if compared > 1 else ''))
+        headline = ('불량부는 정상부보다 ' + ', '.join(parts) + f" (Welch 검정 p < 0.05) — 차이가 확인된 항목: {diffs[0]['name']}"
+                    + (f" · 검정한 {len(diffs) + len(unclear)}개 항목 중 {len(diffs)}개" if len(diffs) + len(unclear) > 1 else ''))
+        if held:
+            headline += f" · 판단 보류 {len(held)}개(검정 불가)"
         level = 'diff'
-    elif trends:
-        headline = ('뚜렷한 차이는 없고 경향만 보입니다: 불량부 ' + ', '.join(change_text(r) for r in trends[:2])
-                    + '. 이미지를 더 추가해 확인하세요.')
-        level = 'trend'
+    elif unclear:
+        headline = (f'현재 데이터로는 정상부와 불량부의 차이를 확인하지 못함 (검정한 {len(unclear)}개 항목, p ≥ 0.05). '
+                    '같다는 결론은 아니며, 관찰된 차이: ' + ', '.join(change_text(r) for r in unclear[:2])
+                    + (f" · 판단 보류 {len(held)}개(검정 불가)" if held else ''))
+        level = 'unclear'
     else:
-        headline = (f'측정한 {compared}개 항목 모두 정상부와 의미 있는 차이가 없습니다. '
-                    '치수보다는 성분(EDS)·형상 관찰로 원인을 확인하세요.')
-        level = 'same'
+        why = ('양쪽 값이 일정해 검정할 수 없습니다' if all(r['normal']['n'] >= MIN_N and r['defect']['n'] >= MIN_N for r in held)
+               else f'검정에 필요한 값이 부족합니다 (각 쪽 {MIN_N}개 이상 필요)')
+        headline = f'판단 보류: {why}. 관찰된 차이: ' + ', '.join(change_text(r) for r in held[:2])
+        level = 'hold'
     lines = []
     for r in sorted(results, key=lambda r: r['order']):
         a, b = r['normal'], r['defect']
@@ -263,40 +267,61 @@ def conclude(results, notes=()):
             lines.append(f"{r['order']}. {r['name']}: 비교 불가 · {r['basis']}")
             continue
         pct = f" ({r['percent']:+.1f}%)" if r['percent'] is not None else ''
-        lines.append(f"{r['order']}. {r['name']}: 정상 {num(a['mean'], 2)} → 불량 {num(b['mean'], 2)} {r['unit']}, "
-                     f"차이 {r['difference']:+.2f} {r['unit']}{pct} · {LEVEL_LABEL[r['level']]} · {r['basis']}")
+        lines.append(f"{r['order']}. {r['name']}: 정상 {num(a['mean'], 2)} (n={a['n']}) → 불량 {num(b['mean'], 2)} (n={b['n']}) "
+                     f"{r['unit']}, 관찰된 차이 {r['difference']:+.2f} {r['unit']}{pct} · {LEVEL_LABEL[r['level']]} · {r['basis']}")
     caveats = list(notes)
-    few = [r['name'] for r in results if r['level'] != 'na' and min(r['normal']['n'], r['defect']['n']) < 3]
-    if few:
-        caveats.append('정상부·불량부 이미지가 각각 3장 이상이면 판정이 더 믿을 만합니다 (값이 적은 항목: '
-                       + ', '.join(few[:5]) + ').')
+    if compared:
+        caveats.append(N_NOTE)
     return dict(level=level, headline=headline, lines=lines, notes=caveats)
 
 
+def excluded_text(x):
+    return f"{SIDE_LABEL[x['side']]} {x['file']} · {num(x['value'])} ({x['reason']})"
+
+
 def analyze(entries, items, values, names=None, edits=None):
-    """Item statistics + conclusion from the aligned values (user corrections applied)."""
+    """Item statistics + conclusion from the aligned values (user corrections applied).
+    A value the OCR flagged for review is left out until the user confirms or edits it."""
     names, edits = names or {}, edits or {}
-    results, review = [], 0
+    results, left_out = [], []
     for item in items:
         key = item['key']
         sides = {s: [] for s in SIDES}
+        excluded = []
         for i, e in enumerate(entries):
-            v = cell_value(values, edits, i, key, e)
-            if v is None:
+            v, reason = usable_value(values, edits, i, key, e)
+            if reason:
+                excluded.append(dict(side=e['side'], file=Path(e['path']).name, value=v, reason=reason))
                 continue
-            sides[e['side']].append(v)
-            if (values[i].get(key) or {}).get('review') and edit_key(e, key) not in edits:
-                review += 1
-        r = compare_item(names.get(key) or item['label'], item['unit'], sides['normal'], sides['defect'])
+            if v is not None:
+                sides[e['side']].append(v)
+        r = compare_item(names.get(key) or item['label'], item['unit'], sides['normal'], sides['defect'], excluded)
         r.update(order=item['order'], key=key)
         results.append(r)
+        left_out += [f"{item['order']}. {r['name']}: {excluded_text(x)}" for x in excluded]
     notes = []
-    if review:
-        notes.append(f'판독 확인이 필요한 값 {review}개가 포함되어 있습니다. 이미지별 측정값 표에서 확인하세요.')
+    if left_out:
+        notes.append(f'확인되지 않은 판독값 {len(left_out)}개는 비교에서 뺐습니다 (값을 두 번 눌러 확인하거나 고치면 포함): '
+                     + '; '.join(left_out[:6]) + (f' 외 {len(left_out) - 6}개 (전체 목록은 ‘항목별 비교’ 표·보고서 제외값 시트)'
+                                                  if len(left_out) > 6 else ''))
     failed = [Path(e['path']).name for e in entries if e.get('status') == 'failed']
     if failed:
         notes.append(f'읽지 못한 이미지 {len(failed)}장: ' + ', '.join(failed[:3]))
     return results, conclude(results, notes)
+
+
+def needs_review(values, edits, i, key, entry):
+    """OCR asked for a check and the user has neither confirmed nor edited the value."""
+    cell = values[i].get(key) if i < len(values) else None
+    return bool(cell and cell.get('review')) and edit_key(entry, key) not in edits
+
+
+def usable_value(values, edits, i, key, entry):
+    """(value, reason it is left out or '')."""
+    v = cell_value(values, edits, i, key, entry)
+    if v is not None and needs_review(values, edits, i, key, entry):
+        return v, '판독 확인 전'
+    return v, ''
 
 
 def edit_key(entry, key):
@@ -375,14 +400,14 @@ def write_workbook(path, entries, items, values, results, conclusion, names, edi
             s.insert_image(row + 1, 0, str(chart), {'x_scale': .8, 'y_scale': .8})
         t = book.add_worksheet('항목별 비교')
         heads = ['순번', '항목', '단위', '정상 n', '정상 평균', '정상 표준편차', '불량 n', '불량 평균', '불량 표준편차',
-                 '차이(불량−정상)', '변화율(%)', 'p값(Welch)', '판정', '근거']
+                 '관찰된 차이(불량−정상)', '변화율(%)', 'p값(Welch)', '판정', '근거', '비교에서 뺀 값']
         for c, h in enumerate(heads):
             t.write(0, c, h, head)
         t.set_column(0, 0, 6)
         t.set_column(1, 1, 16)
         t.set_column(2, 11, 11)
         t.set_column(12, 12, 14)
-        t.set_column(13, 13, 50)
+        t.set_column(13, 14, 50)
         for r_i, r in enumerate(sorted(results, key=lambda r: r['order']), 1):
             t.write_number(r_i, 0, r['order'], cell)
             t.write(r_i, 1, r['name'], cell)
@@ -401,6 +426,7 @@ def write_workbook(path, entries, items, values, results, conclusion, names, edi
                     t.write(r_i, c, '', cell)
             t.write(r_i, 12, LEVEL_LABEL[r['level']], red if r['level'] == 'diff' else cell)
             t.write(r_i, 13, r['basis'], cell)
+            t.write(r_i, 14, '; '.join(excluded_text(x) for x in r.get('excluded') or []), cell)
         t.freeze_panes(1, 2)
         v = book.add_worksheet('이미지별 측정값')
         v.write_row(0, 0, ['구분', '파일명'] + [f"{it['order']}. {names.get(it['key']) or it['label']} ({it['unit']})"
@@ -424,7 +450,8 @@ def write_workbook(path, entries, items, values, results, conclusion, names, edi
                         v.write_number(row, c, value, review if flagged else number)
                 row += 1
         v.freeze_panes(1, 2)
-        v.write(row + 1, 0, '노란 칸: 판독 확인이 필요한 값 · 빈 칸: 그 이미지에 해당 순번 값이 없음')
+        v.write(row + 1, 0, '노란 칸: 판독 확인 전 값 (비교에서 뺌) · 빈 칸: 그 이미지에 해당 순번 값이 없음')
+        v.write(row + 2, 0, N_NOTE)
     finally:
         book.close()
 
@@ -451,7 +478,8 @@ def save_report(project, entries, items, values, names, edits, reference=None):
                       reference=Path(entries[reference]['path']).name if reference is not None else None,
                       items=[dict(it, name=names.get(it['key']) or it['label']) for it in items],
                       results=results, conclusion=conclusion, images=images,
-                      difference_definition='불량 − 정상', test='Welch t-test, 유의수준 0.05')
+                      difference_definition='불량 − 정상', test=f'Welch t-test, 유의수준 0.05, 각 쪽 값 {MIN_N}개 이상일 때만',
+                      n_definition=N_NOTE)
         (temp / RECORD).write_text(json.dumps(record, ensure_ascii=False, indent=2, allow_nan=False), 'utf-8')
         temp.rename(target)
     finally:

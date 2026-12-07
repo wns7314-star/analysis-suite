@@ -25,10 +25,30 @@ function updateTotals(){const trs=$$('#rows tr'),rows=readRows();let valid=rows.
 function addRow(r={}){if($$('#rows tr').length>=150)throw Error('최대 150행까지 입력할 수 있습니다.');const tr=document.createElement('tr');const e=getElement(r.element||'');tr.innerHTML=`<td></td><td><input class="element" list="elements" aria-label="원소 선택" placeholder="Si · 규소 / Silicon" autocomplete="off" value="${esc(e?.label||r.element||'')}"></td>${fields.map(f=>`<td><input class="${f}" aria-label="${f}" inputmode="decimal" placeholder="${mode==='simple'&&f!=='mass'?'자동':'0.000'}" value="${esc(r[f]??'')}" ${mode==='simple'&&f!=='mass'?'readonly':''}></td>`).join('')}<td><button class="remove" aria-label="행 삭제">×</button></td>`;
  tr.querySelector('.remove').addEventListener('click',()=>{tr.remove();if(!$('#rows tr'))addRow();renumber();invalidate();updateTotals()});tr.querySelectorAll('input').forEach(el=>el.addEventListener('input',()=>{invalidate();updateTotals()}));const inp=tr.querySelector('.element');inp.addEventListener('focus',()=>inp.select());inp.addEventListener('change',()=>{const e=getElement(inp.value);if(e)inp.value=e.label;updateTotals()});inp.addEventListener('keydown',ev=>{if(ev.key==='Enter'){ev.preventDefault();const e=getElement(inp.value);if(e)inp.value=e.label;tr.querySelector('.mass').focus()}});$('#rows').append(tr);renumber();updateTotals()}
 function renumber(){$$('#rows tr').forEach((tr,i)=>tr.firstElementChild.textContent=i+1)}
-function setMode(m,force=false){if(m===mode&&!force)return;if(m==='simple'&&!force&&$$('#rows .norm_mass,#rows .norm_atomic').some(x=>x.value)&&!confirm('간편 모드에서는 정규화 입력값을 사용하지 않고 Mass로 계산합니다. 전환할까요?'))return;
+async function setMode(m,force=false){if(m===mode&&!force)return;if(m==='simple'&&!force&&$$('#rows .norm_mass,#rows .norm_atomic').some(x=>x.value)&&!await ask('간편 모드에서는 정규화 입력값을 사용하지 않고 Mass로 계산합니다. 전환할까요?'))return;
  mode=m;for(const name of ['simple','advanced']){$('#mode-'+name).classList.toggle('active',name===m);$('#mode-'+name).setAttribute('aria-pressed',name===m)}$('#basis').disabled=m==='simple';$('#mode-note').textContent=m==='simple'?'회색 열은 자동 계산 미리보기입니다.':'원본 4개 항목을 입력할 수 있습니다. 최소 한 농도 열을 완성하세요.';$('#nm-label').textContent='정규화 질량 · '+(m==='simple'?'자동 계산':'직접 입력 (선택)');$('#na-label').textContent='정규화 원자 · '+(m==='simple'?'자동 계산':'직접 입력 (선택)');$$('#rows .norm_mass,#rows .norm_atomic').forEach(x=>{x.readOnly=m==='simple';x.value='';x.placeholder=m==='simple'?'자동':'선택'});invalidate();updateTotals()}
+/* A saved input project (입력 저장) is checked completely before anything is asked or changed.
+   Empty rows, empty values and an unfinished project are fine; anything else in the wrong shape is refused. */
+function checkInputProject(d){const plain=v=>v!==null&&typeof v==='object'&&!Array.isArray(v),fail=m=>{throw Error(m)};
+ if(!plain(d)||d.schema!=='eds-input-v1')fail('지원하는 입력 프로젝트 형식이 아닙니다.');
+ if(!['simple','advanced'].includes(d.mode))fail('입력 파일의 입력 방식(mode)이 올바르지 않습니다.');
+ if(!Array.isArray(d.rows)||d.rows.length>150)fail('입력 파일의 원소 표(rows)가 올바르지 않습니다.');
+ const value=v=>v===undefined||v===null||(typeof v==='string'&&v.length<=40)||(typeof v==='number'&&Number.isFinite(v));
+ d.rows.forEach((r,i)=>{if(!plain(r)||typeof r.element!=='string'||r.element.length>60)fail(`입력 파일 ${i+1}행: 원소(element)가 문자열이 아닙니다.`);
+  for(const f of fields)if(!value(r[f]))fail(`입력 파일 ${i+1}행: ${f} 값 형식이 올바르지 않습니다 (숫자 또는 글자만).`)});
+ if(!plain(d.context))fail('입력 파일의 시료 정보(context)가 올바르지 않습니다.');
+ for(const k of contextKeys){const v=d.context[k];if(!(v===undefined||v===null||(typeof v==='string'&&v.length<=2000)))fail(`입력 파일의 시료 정보 ${k} 형식이 올바르지 않습니다.`)}
+ if(!['undefined','boolean'].includes(typeof d.context.demo))fail('입력 파일의 시료 정보 형식이 올바르지 않습니다.');
+ if(!(d.basis===undefined||typeof d.basis==='string'))fail('입력 파일의 계산 기준(basis) 형식이 올바르지 않습니다.')}
 function populate(rows,m='simple',c={}){setMode(m,true);$('#rows').replaceChildren();rows.forEach(addRow);while($$('#rows tr').length<5)addRow();for(const k of contextKeys){const el=$('#'+k);el.value=c[k]??(el.tagName==='SELECT'?el.options[0].value:'');if(el.tagName==='SELECT'&&el.selectedIndex<0)el.selectedIndex=0}demo=!!c.demo;invalidate();updateTotals()}
-function replacement(){return !dirty||confirm('현재 입력을 다른 값으로 바꿀까요? 필요한 입력은 먼저 저장하세요.')}
+async function replacement(){return !dirty||await ask('현재 입력을 다른 값으로 바꿀까요? 필요한 입력은 먼저 저장하세요.','바꾸기')}
+/* Questions are asked inside the page: a browser's own confirm() box can be suppressed when the page sits
+   inside another program's window, and then nothing happens when the user presses a button. */
+function ask(message,yes='확인',no='취소'){return new Promise(resolve=>{let d=$('#ask-dialog');
+ if(!d){document.body.insertAdjacentHTML('beforeend','<dialog id="ask-dialog"><p class="ask-text"></p><div class="dialog-actions"><button type="button" class="ask-no"></button><button type="button" class="ask-yes primary"></button></div></dialog>');d=$('#ask-dialog')}
+ const y=d.querySelector('.ask-yes'),n=d.querySelector('.ask-no');d.querySelector('.ask-text').textContent=message;y.textContent=yes;n.textContent=no;
+ const done=v=>{y.onclick=n.onclick=d.oncancel=null;if(d.open)d.close();resolve(v)};
+ y.onclick=()=>done(true);n.onclick=()=>done(false);d.oncancel=e=>{e.preventDefault();done(false)};d.showModal();y.focus()})}
 function download(text,name,mime='application/json'){const a=document.createElement('a');a.href=URL.createObjectURL(new Blob([text],{type:mime+';charset=utf-8'}));a.download=name;a.click();setTimeout(()=>URL.revokeObjectURL(a.href),1000)}
 function finishExport(file) {
  if (file.project_file) { toast('분석 건에 저장했습니다 · ' + file.project_file); }
@@ -52,20 +72,20 @@ function renderDetail(){const c=result.candidates[selected],m=c.material,p=resul
  $('#detail-panel').innerHTML=text}
 function groupKey(r){return JSON.stringify(['stage','process','kv','substrate','coating'].map(k=>r.context[k]||''))}
 async function loadHistory(){history=await api('history');$('#history-count').textContent=history.length+'건';const groups=[...new Set(history.filter(r=>!r.input.critical.length).map(groupKey))];$('#trend-group').innerHTML=groups.map((g,i)=>`<option value="${i}">${esc(JSON.parse(g).map(x=>x||'미입력').join(' / '))}</option>`).join('');$('#trend-group').dataset.groups=JSON.stringify(groups);$('#history-list').innerHTML=history.length?`<table><thead><tr><th>시료 · 시각</th><th>물질 후보</th><th>유사도</th><th>판정</th><th></th></tr></thead><tbody>${history.map(r=>`<tr><td>${esc(r.context.sample||'미입력')} ${r.context.demo?'<span class="badge">예제</span>':''}<small class="muted" style="display:block">${esc(new Date(r.created_at).toLocaleString('ko-KR'))}</small></td><td>${esc(r.candidates[0].material.name)}</td><td>${fmt(r.candidates[0].score,1)}</td><td>${esc(r.status)}</td><td class="history-actions"><button data-load="${r.result_id}">불러오기</button> <button data-delete="${r.result_id}">삭제</button></td></tr>`).join('')}</tbody></table>`:'<div class="empty">저장된 분석이 없습니다. 결과 화면에서 ‘분석 이력 저장’을 눌러 주세요.</div>';
- $$('[data-load]').forEach(b=>b.addEventListener('click',safe(()=>{if(!replacement())return;const r=history.find(x=>x.result_id===b.dataset.load);populate(r.input.rows,r.input.mode,r.context);$('#basis').value=r.input.basis;go('input');toast('입력을 불러왔습니다. 현재 DB로 다시 분석해 주세요.')})));$$('[data-delete]').forEach(b=>b.addEventListener('click',safe(async()=>{if(confirm('이 분석 이력을 삭제할까요?')){await api('delete',{id:b.dataset.delete});await loadHistory()}})));drawTrend()}
+ $$('[data-load]').forEach(b=>b.addEventListener('click',safe(async()=>{if(!(await replacement()))return;const r=history.find(x=>x.result_id===b.dataset.load);populate(r.input.rows,r.input.mode,r.context);$('#basis').value=r.input.basis;go('input');toast('입력을 불러왔습니다. 현재 DB로 다시 분석해 주세요.')})));$$('[data-delete]').forEach(b=>b.addEventListener('click',safe(async()=>{if(await ask('이 분석 이력을 삭제할까요?','삭제')){await api('delete',{id:b.dataset.delete});await loadHistory()}})));drawTrend()}
 function drawTrend(){const groups=JSON.parse($('#trend-group').dataset.groups||'[]'),g=groups[Number($('#trend-group').value)],rs=history.filter(r=>!r.input.critical.length&&groupKey(r)===g).slice(0,30).reverse();if(rs.length<2){$('#trend-chart').innerHTML='<div class="empty">같은 조건으로 저장한 분석이 2건 이상이면 Trend가 표시됩니다.</div>';return}const elems=[...new Set(rs.flatMap(r=>Object.keys(r.input.mass)))].sort((a,b)=>Math.max(...rs.map(r=>r.input.mass[b]||0))-Math.max(...rs.map(r=>r.input.mass[a]||0))).slice(0,6);const colors=['#188c94','#e2a24d','#678ebd','#bd7eaa','#609f76','#976d64'];const xx=i=>55+i*835/(rs.length-1),yy=v=>235-v*2;let svg='<svg class="trend-svg" viewBox="0 0 940 285" role="img" aria-label="같은 측정 조건의 원소 wt% 추세">';for(let v=0;v<=100;v+=25)svg+=`<path d="M55 ${yy(v)}H895" stroke="#e1e9ef"/><text x="43" y="${yy(v)+4}" text-anchor="end" fill="#8a9daa" font-size="10">${v}%</text>`;elems.forEach((e,j)=>{let prev=null;rs.forEach((r,i)=>{const v=r.input.mass[e];if(v===undefined){prev=null;return}if(prev)svg+=`<path d="M${prev.x} ${prev.y}L${xx(i)} ${yy(v)}" fill="none" stroke="${colors[j]}" stroke-width="2"/>`;svg+=`<circle cx="${xx(i)}" cy="${yy(v)}" r="3" fill="${colors[j]}"><title>${esc(r.context.sample)} ${e} ${fmt(v)} wt%</title></circle>`;prev={x:xx(i),y:yy(v)}})});rs.forEach((r,i)=>{if(rs.length<10||i%5===0||i===rs.length-1)svg+=`<text x="${xx(i)}" y="264" text-anchor="middle" fill="#8197a5" font-size="10">${i+1}</text>`});svg+='</svg>';$('#trend-chart').innerHTML=`<div class="legend">${elems.map((e,i)=>`<span><i style="background:${colors[i]}"></i>${e}</span>`).join('')}</div>${svg}<p class="muted">X축: 저장 순서 · Y축: 계산 wt% · 최근 ${rs.length}건 · 점에 마우스를 올리면 시료/수치를 확인할 수 있습니다. 조건 미입력값이 같아도 실제 측정 조건이 같은지는 사용자가 확인해야 합니다.</p>`}
-function renderDB(){const q=$('#db-search').value.trim().toLowerCase();const mats=config.materials.filter(m=>[m.name,m.origin,m.family,...Object.keys(m.composition)].join(' ').toLowerCase().includes(q));$('#db-count').textContent=config.materials.length+'개 기준';$('#db-list').innerHTML=mats.map(m=>`<div class="db-entry"><div><h3>${esc(m.name)} <span class="badge">${esc(m.kind)}</span></h3><p>${esc(m.origin)}</p><p>${Object.entries(m.composition).map(([e,v])=>`${e} ${fmt(v)}%`).join(' · ')} — ${esc(m.note)}</p></div>${m.id.startsWith('user_')?`<button data-delref="${m.id}">삭제</button>`:''}</div>`).join('')||'<p>검색 결과가 없습니다.</p>';$$('[data-delref]').forEach(b=>b.addEventListener('click',safe(async()=>{if(confirm('이 사용자 자재 기준을 삭제할까요?')){await api('delete_ref',{id:b.dataset.delref});config.materials=await api('materials');renderDB()}})))}
+function renderDB(){const q=$('#db-search').value.trim().toLowerCase();const mats=config.materials.filter(m=>[m.name,m.origin,m.family,...Object.keys(m.composition)].join(' ').toLowerCase().includes(q));$('#db-count').textContent=config.materials.length+'개 기준';$('#db-list').innerHTML=mats.map(m=>`<div class="db-entry"><div><h3>${esc(m.name)} <span class="badge">${esc(m.kind)}</span></h3><p>${esc(m.origin)}</p><p>${Object.entries(m.composition).map(([e,v])=>`${e} ${fmt(v)}%`).join(' · ')} — ${esc(m.note)}</p></div>${m.id.startsWith('user_')?`<button data-delref="${m.id}">삭제</button>`:''}</div>`).join('')||'<p>검색 결과가 없습니다.</p>';$$('[data-delref]').forEach(b=>b.addEventListener('click',safe(async()=>{if(await ask('이 사용자 자재 기준을 삭제할까요?','삭제')){await api('delete_ref',{id:b.dataset.delref});config.materials=await api('materials');renderDB()}})))}
 async function init(){config=await api('init');$('#version').textContent='v'+config.version;$('#elements').innerHTML=config.elements.filter(e=>e.supported).map(e=>`<option value="${esc(e.label)}"></option>`).join('');$('#stage').innerHTML=config.stages.map(x=>`<option>${esc(x)}</option>`).join('');$('#sources').innerHTML=Object.values(config.sources).map(([n,u])=>`<a class="source-link" href="${esc(u)}" target="_blank" rel="noreferrer">${esc(n)} ↗</a>`).join('');$('#data-dir').textContent=config.data_dir;populate([]);dirty=false;renderDB();$$('.nav').forEach(el=>el.addEventListener('click',safe(async()=>{if(el.dataset.page==='trend')await loadHistory();if(el.dataset.page==='library'){config.materials=await api('materials');renderDB()}go(el.dataset.page)})));
  contextKeys.concat('basis').forEach(k=>on('#'+k,'input',invalidate));on('#add-row','click',()=>{addRow();invalidate();$$('#rows .element').at(-1).focus()});on('#mode-simple','click',()=>setMode('simple'));on('#mode-advanced','click',()=>setMode('advanced'));on('#analyze','click',run);
- on('#demo','click',async()=>{if(!replacement())return;const name=$('#demo-type').value;const d=await api('demo',{name});populate(d.rows,'simple',{sample:'DEMO · '+({silica:'SiO₂계 이물',ITO:'ITO 투명전극',steel:'Fe–Cr–Ni 부품'}[name]),stage:config.stages[1],process:name==='ITO'?'DEMO-ITO':'DEMO-LINE',kv:'10',substrate:'유리',coating:'없음',note:'가상 검증용 데이터 · 실제 공정 시료가 아닙니다.',demo:true});toast('가상 예제입니다. 원소와 Mass만 채워졌습니다.')});on('#clear','click',()=>{if(replacement()){populate([]);demo=false;dirty=false}});
- on('#paste-btn','click',()=>$('#paste-dialog').showModal());on('#paste-cancel','click',()=>$('#paste-dialog').close());on('#paste-apply','click',async()=>{const d=await api('parse',{text:$('#paste-text').value});if(!replacement())return;const c=context();c.demo=false;populate(d.rows,d.mode,c);$('#paste-dialog').close();toast('표를 적용했습니다.')});
+ on('#demo','click',async()=>{if(!(await replacement()))return;const name=$('#demo-type').value;const d=await api('demo',{name});populate(d.rows,'simple',{sample:'DEMO · '+({silica:'SiO₂계 이물',ITO:'ITO 투명전극',steel:'Fe–Cr–Ni 부품'}[name]),stage:config.stages[1],process:name==='ITO'?'DEMO-ITO':'DEMO-LINE',kv:'10',substrate:'유리',coating:'없음',note:'가상 검증용 데이터 · 실제 공정 시료가 아닙니다.',demo:true});toast('가상 예제입니다. 원소와 Mass만 채워졌습니다.')});on('#clear','click',async()=>{if(!(await replacement()))return;populate([]);demo=false;dirty=false});
+ on('#paste-btn','click',()=>$('#paste-dialog').showModal());on('#paste-cancel','click',()=>$('#paste-dialog').close());on('#paste-apply','click',async()=>{const d=await api('parse',{text:$('#paste-text').value});if(!(await replacement()))return;const c=context();c.demo=false;populate(d.rows,d.mode,c);$('#paste-dialog').close();toast('표를 적용했습니다.')});
  on('#project-save','click',()=>{download(JSON.stringify({schema:'eds-input-v1',rows:readRows(),mode,basis:$('#basis').value,context:context()},null,2),'EDS_input.json');toast('입력 파일을 저장했습니다.')});let fileAction='';on('#project-open','click',()=>{fileAction='project';$('#file').accept='.json';$('#file').value='';$('#file').click()});on('#csv-open','click',()=>{fileAction='csv';$('#file').accept='.csv,.tsv,.txt';$('#file').value='';$('#file').click()});
- on('#file','change',async()=>{const f=$('#file').files[0];if(!f)return;if(f.size>1e6)throw Error('1 MB 이하 파일을 사용하세요.');const text=await f.text();if(fileAction==='csv'){const d=await api('parse',{text});if(replacement())populate(d.rows,d.mode,{})}else{const d=JSON.parse(text);if(d.schema!=='eds-input-v1'||!Array.isArray(d.rows)||d.rows.length>150||!['simple','advanced'].includes(d.mode)||!d.context)throw Error('지원하는 입력 프로젝트 형식이 아닙니다.');if(replacement()){populate(d.rows,d.mode,d.context);$('#basis').value=['auto',...fields].includes(d.basis)?d.basis:'auto'}}toast('입력 파일을 불러왔습니다.')});
- on('#ref-cancel','click',()=>$('#ref-dialog').close());on('#ref-apply','click',async()=>{if(!result)throw Error('다시 분석해 주세요.');await api('reference',{id:result.result_id,name:$('#ref-name').value,provenance:$('#ref-provenance').value});$('#ref-dialog').close();$('#ref-name').value='';$('#ref-provenance').value='';config.materials=await api('materials');toast('자재 기준을 등록했습니다.')});on('#history-refresh','click',loadHistory);on('#trend-group','change',drawTrend);on('#db-search','input',renderDB);on('#quit','click',async()=>{if(confirm('프로그램을 종료할까요? 저장하지 않은 입력은 사라집니다.')){await api('quit');window.dispatchEvent(new Event('eds-quit'));document.body.innerHTML='<main style="margin:0;text-align:center;padding:120px 20px"><h1>프로그램을 종료했습니다.</h1><p>브라우저 탭을 닫아 주세요.</p></main>';clearInterval(heartbeat)}});const heartbeat=setInterval(()=>api('heartbeat').catch(()=>{}),30000)
+ on('#file','change',async()=>{const f=$('#file').files[0];if(!f)return;if(f.size>1e6)throw Error('1 MB 이하 파일을 사용하세요.');const text=await f.text();/* The file is checked first; the current input changes only after the user agrees (취소·Esc: nothing changes). */if(fileAction==='csv'){const d=await api('parse',{text});if(!(await replacement()))return;populate(d.rows,d.mode,{});toast('CSV 표를 불러왔습니다.')}else{let d;try{d=JSON.parse(text)}catch(e){throw Error('입력 파일(JSON)을 읽을 수 없습니다.')}checkInputProject(d);if(!(await replacement()))return;populate(d.rows,d.mode,d.context);$('#basis').value=['auto',...fields].includes(d.basis)?d.basis:'auto';toast('입력 파일을 불러왔습니다.')}});
+ on('#ref-cancel','click',()=>$('#ref-dialog').close());on('#ref-apply','click',async()=>{if(!result)throw Error('다시 분석해 주세요.');await api('reference',{id:result.result_id,name:$('#ref-name').value,provenance:$('#ref-provenance').value});$('#ref-dialog').close();$('#ref-name').value='';$('#ref-provenance').value='';config.materials=await api('materials');toast('자재 기준을 등록했습니다.')});on('#history-refresh','click',loadHistory);on('#trend-group','change',drawTrend);on('#db-search','input',renderDB);on('#quit','click',async()=>{if(await ask('프로그램을 종료할까요? 저장하지 않은 입력은 사라집니다.','종료')){await api('quit');window.dispatchEvent(new Event('eds-quit'));document.body.innerHTML='<main style="margin:0;text-align:center;padding:120px 20px"><h1>프로그램을 종료했습니다.</h1><p>브라우저 탭을 닫아 주세요.</p></main>';clearInterval(heartbeat)}});const heartbeat=setInterval(()=>api('heartbeat').catch(()=>{}),30000)
 }
 async function setupProjectFiles() {
  if (!config.analysis_project) return;
- document.title = config.analysis_project + ' · EDS 성분 분석';
+ document.title = config.analysis_project + ' · EDS 성분 분석' + (new URLSearchParams(location.search).get('win') ? ' · ' + new URLSearchParams(location.search).get('win') : '');  // the token lets the host find its Edge window
  const panel = document.createElement('div');
  panel.className = 'card suite-project';
  const name = document.createElement('strong');
@@ -94,7 +114,7 @@ async function setupProjectFiles() {
   setTables(config.project_tables || []);
   window.refreshProjectTables=safe(async()=>setTables(await api('project_tables')));
   button.addEventListener('click',safe(async () => {
-   if (!replacement()) return;
+   if (!(await replacement())) return;
    const data = await api('project_table',{path:select.selectedOptions[0].dataset.path});
    populate(data.rows,data.mode,{sample:data.sample});
    go('input');
@@ -117,11 +137,11 @@ function setupCapture(dialogSel,textSel){
  (text.previousElementSibling||dialog.querySelector('h2')).before(box);
  const info=box.querySelector('.capture-info'),preview=box.querySelector('.capture-preview'),file=box.querySelector('input');
  async function read(blob){if(blob.size>15e6)throw Error('이미지가 너무 큽니다. 원소 표 부분만 캡처해 주세요.');info.hidden=false;info.className='capture-info busy';info.textContent='캡처 이미지에서 원소와 함유량을 읽는 중… (처음 한 번은 몇 초 걸립니다)';const url=await shrinkImage(await fileToDataURL(blob));preview.src=url;preview.hidden=false;
-  text.value='';let d;try{d=await api('ocr_image',{image:url})}catch(e){info.className='capture-info bad';info.textContent=e.message;return}
+  text.value='';let d;try{d=await ocrJob(url,info,dialog)}catch(e){info.className='capture-info bad';info.textContent=e.message;return}
   text.value=d.text;info.className='capture-info '+(d.warnings.length?'warn':'good');
   info.innerHTML=`<b>${d.rows.length}개 원소를 읽었습니다.</b> 아래 표를 캡처 원본과 비교해 확인·수정한 뒤 적용하세요.`+(d.warnings.length?'<ul>'+d.warnings.map(w=>`<li>${esc(w)}</li>`).join('')+'</ul>':'');text.focus()}
  function note(kind,message){info.hidden=false;info.className='capture-info '+kind;info.textContent=message}
- dialog.capture=read;
+ dialog.capture=read;watchPasteBox(dialog);
  dialog.putText=t=>{text.value=t.replace(/\r\n/g,'\n').trim();preview.hidden=true;note('good','표를 붙여넣었습니다. 확인한 뒤 적용하세요.');text.focus()};
  dialog.note=note;
  dialog.addEventListener('paste',safe(async ev=>{const f=captureFile(ev);if(f){ev.preventDefault();await read(f);return}
@@ -134,6 +154,19 @@ function setupCapture(dialogSel,textSel){
  box.addEventListener('drop',safe(async ev=>{ev.preventDefault();box.classList.remove('drag');const f=[...(ev.dataTransfer?.files||[])].find(x=>x.type.startsWith('image/'));if(f)await read(f);else note('bad','이미지 파일(PNG·JPG·BMP)을 놓아 주세요.')}));
  dialog.addEventListener('close',()=>{preview.hidden=true;preview.removeAttribute('src');info.hidden=true});
 }
+/* OCR runs in its own process on this PC: start it, show the seconds, allow closing the box meanwhile. */
+async function ocrJob(url,info,dialog){
+ const {job}=await api('ocr_start',{image:url});dialog.ocrJob=job;
+ while(true){
+  await new Promise(r=>setTimeout(r,500));
+  if(dialog.ocrJob!==job)throw Error('취소했습니다.');
+  const s=await api('ocr_status',{job});
+  if(s.state==='done'){dialog.ocrJob=null;return s.result}
+  if(s.state==='error'){dialog.ocrJob=null;throw Error(s.error)}
+  info.textContent=`캡처 이미지에서 원소와 함유량을 읽는 중… ${Math.round(s.seconds)}초 (최대 ${s.limit}초 · 처음 한 번은 더 걸립니다). 기다리지 않으려면 취소하세요.`}}
+function watchPasteBox(dialog){
+ new MutationObserver(()=>{if(dialog.open)api('ocr_warm').catch(()=>{});else if(dialog.ocrJob){api('ocr_cancel',{job:dialog.ocrJob}).catch(()=>{});dialog.ocrJob=null}})
+  .observe(dialog,{attributes:true,attributeFilter:['open']})}
 /* The paste box a capture or table goes to from the page itself (no box open yet). */
 function pasteDialogFor(){
  const page=document.body.dataset.page;
@@ -173,3 +206,40 @@ setupCapture('#paste-dialog','#paste-text');
 window.edsReady=init().then(setupProjectFiles); window.edsReady.catch(error);
 /* In a normal browser tab the local server stops after 3 idle minutes; keep it alive while the tab is open. */
 if(!document.documentElement.classList.contains('suite-embedded'))setInterval(()=>{api('heartbeat').catch(()=>{})},30000);
+/* Checks only (?test=1): actions the program's checks run in an Edge window, which has no script channel. */
+async function pageTest(c){
+ const wait=async(f,ms=60000)=>{const end=Date.now()+ms;while(Date.now()<end){const v=f();if(v)return v;await new Promise(r=>setTimeout(r,100))}throw Error('timeout')};
+ const samples=()=>[...document.querySelectorAll('[data-sample-id]')].map(h=>({id:h.dataset.sampleId,
+  rows:[...h.querySelectorAll('[data-row]')].map(r=>[r.querySelector('[data-field=element]')?.value.split(' ')[0]||'',r.querySelector('[data-field=mass]')?.value||'']).filter(r=>r[0])}));
+ const target=(c.args||{}).target||0;
+ if(c.test==='native_confirm'){const t=performance.now();const r=confirm('점검');return {result:r,ms:Math.round(performance.now()-t),visibility:document.visibilityState}}
+ if(c.test==='compare_apply'||c.test==='capture_apply'){
+  go('compare');await wait(()=>document.querySelectorAll('[data-sample-id] [data-action=paste]').length>target);
+  const before=samples();
+  document.querySelectorAll('[data-sample-id] [data-action=paste]')[target].click();const d=$('#cmp-paste-dialog');
+  if(c.test==='capture_apply'){d.capture(dataURLBlob(c.args.image));await wait(()=>$('#cmp-paste-text').value.includes('Si'),150000)}
+  else $('#cmp-paste-text').value=c.args.text;
+  const text=$('#cmp-paste-text').value;$('#cmp-paste-apply').click();
+  const asked=await wait(()=>($('#ask-dialog')?.open?'ask':(!d.open?'closed':null)),10000);
+  const question=asked==='ask'?$('#ask-dialog .ask-text').textContent:null;if(asked==='ask')$('#ask-dialog .ask-yes').click();
+  await wait(()=>!d.open,10000);
+  const after=samples();
+  return {text,question,before,after,elements:after[target].rows.map(r=>r[0]),error:$('#error').hidden?null:$('#error').textContent}}
+ return {error:'unknown test'}}
+/* Inside the suite: the host's commands and start-up times come through the local server
+   (an Edge window has no other channel to the program). */
+if(document.documentElement.classList.contains('suite-embedded')){
+ const win=new URLSearchParams(location.search).get('win');
+ if(win)document.title='EDS 성분 분석 · '+win;  // lets the host find this Edge window
+ let shown='';
+ const bridge=async(reply)=>{try{const d=await api('bridge',{pending:pendingToolActions,reply});
+  for(const c of d.commands||[]){
+   if(c.refresh)window.refreshProjectTables?.();
+   if(c.probe)bridge({id:c.probe,pending:pendingToolActions});
+   if(c.test&&new URLSearchParams(location.search).get('test')==='1')pageTest(c).then(value=>bridge({id:c.id,value}),e=>bridge({id:c.id,value:{error:String(e)}}))}
+  const m=d.info&&d.info.marks;
+  if(m){const total=m['도구 선택부터 표시까지'];const text=`${d.info.engine}${total!=null?` · ${total}초`:''}`;
+   if(text!==shown){shown=text;let v=$('#view-time');if(!v&&$('.studio-status')){v=document.createElement('small');v.id='view-time';$('.studio-status').insertBefore(v,$('#quit'))}if(v){v.title='EDS 화면 시작 단계별 시간(초): '+Object.entries(m).map(([k,x])=>`${k} ${x}`).join(' · ');v.textContent=text}}}
+ }catch(e){}};
+ setInterval(()=>bridge(),500);bridge();
+}

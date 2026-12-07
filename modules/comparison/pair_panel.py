@@ -1,0 +1,605 @@
+"""Screen: two images of the same place — line up, overlay, difference, measure the same features."""
+from __future__ import annotations
+
+import threading
+import tkinter as tk
+from pathlib import Path
+from tkinter import filedialog, ttk
+
+import numpy as np
+from PIL import Image, ImageDraw, ImageTk
+
+import pair_compare as pc
+from comparison_data import read_records
+from measure_io import FORMATS
+from measure_math import AXES, segments
+from suite import theme
+
+MODES = ('나란히', '겹쳐 보기', '밀어 보기', '차이 강조')
+COLOR = {'a': '#19b39a', 'b': '#ff8a3d'}
+SLIDER = {'겹쳐 보기': ('불량 B 비율', 50), '밀어 보기': ('경계 위치', 50), '차이 강조': ('차이 기준(밝기)', 30)}
+
+
+class View:
+    """A canvas that draws a picture in A's coordinates with the shared zoom/position."""
+
+    def __init__(self, panel, parent, side):
+        self.panel, self.side = panel, side
+        self.canvas = tk.Canvas(parent, background=theme.INK, highlightthickness=0, cursor='crosshair')
+        self.photo = None
+        c = self.canvas
+        c.bind('<Configure>', lambda _e: panel.resized())
+        c.bind('<MouseWheel>', lambda e: panel.zoom_at(1.25 if e.delta > 0 else 0.8, e.x, e.y))
+        c.bind('<Button-4>', lambda e: panel.zoom_at(1.25, e.x, e.y))
+        c.bind('<Button-5>', lambda e: panel.zoom_at(0.8, e.x, e.y))
+        c.bind('<ButtonPress-3>', lambda e: panel.pan_start(e.x, e.y))
+        c.bind('<B3-Motion>', lambda e: panel.pan_move(e.x, e.y))
+        c.bind('<Button-1>', lambda e: panel.click(self.side, e.x, e.y))
+        c.bind('<Motion>', lambda e: panel.hover(self.side, e.x, e.y))
+
+    def size(self):
+        return max(self.canvas.winfo_width(), 20), max(self.canvas.winfo_height(), 20)
+
+    def show(self, image):
+        self.canvas.delete('all')
+        self.photo = ImageTk.PhotoImage(image, master=self.canvas)
+        self.canvas.create_image(0, 0, anchor='nw', image=self.photo)
+
+
+class PairPanel:
+    def __init__(self, parent, project):
+        self.project = project
+        self.records = {}
+        self.files = []
+        self.a = self.b = None
+        self.ratio, self.offset, self.score = 1.0, (0.0, 0.0), None
+        self.aligned = self.mask = None
+        self.rows: list[pc.PairRow] = []
+        self.pending = {'a': [], 'b': []}
+        self.zoom, self.origin = 1.0, (0.0, 0.0)
+        self.want_fit = True
+        self.cache = {}
+        self.changed = None
+        self.status = tk.StringVar(parent)
+        self.result = tk.StringVar(parent)
+        self.note = tk.StringVar(parent)
+        self.mode = tk.StringVar(parent, value=MODES[0])
+        self.axis = tk.StringVar(parent, value=AXES[2])
+        self.level = tk.DoubleVar(parent, value=50)
+        self.info = {'a': tk.StringVar(parent), 'b': tk.StringVar(parent)}
+
+        page = ttk.Frame(parent)
+        page.pack(fill='both', expand=True)
+        self.frame = page
+        top = ttk.Frame(page)
+        top.pack(fill='x', pady=(0, 4))
+        self.pickers = {}
+        for side, title in (('a', '정상부 A'), ('b', '불량부 B')):
+            ttk.Label(top, text=title, foreground=COLOR[side]).pack(side='left', padx=(0 if side == 'a' else 10, 4))
+            box = ttk.Combobox(top, state='readonly', width=26)
+            box.pack(side='left')
+            box.bind('<<ComboboxSelected>>', lambda _e, s=side: self.choose(s))
+            self.pickers[side] = box
+        ttk.Button(top, text='이미지 추가', command=self.add).pack(side='left', padx=8)
+        self.save_button = ttk.Button(top, text='비교 저장', style='Primary.TButton', command=self.save)
+        self.save_button.pack(side='right')
+
+        tools = ttk.Frame(page)
+        tools.pack(fill='x', pady=(0, 4))
+        for m in MODES:
+            ttk.Radiobutton(tools, text=m, value=m, variable=self.mode, command=self.mode_changed).pack(side='left', padx=(0, 6))
+        self.slider_label = ttk.Label(tools, text='')
+        self.slider_label.pack(side='left', padx=(10, 4))
+        self.slider = ttk.Scale(tools, from_=0, to=100, variable=self.level, command=lambda _v: self.slid(), length=160)
+        self.slider.pack(side='left')
+        ttk.Separator(tools, orient='vertical').pack(side='left', fill='y', padx=10)
+        ttk.Button(tools, text='위치 자동 맞춤', command=self.auto_align).pack(side='left')
+        for text, d in (('←', (-1, 0)), ('→', (1, 0)), ('↑', (0, -1)), ('↓', (0, 1))):
+            ttk.Button(tools, text=text, width=3, command=lambda d=d: self.nudge(*d)).pack(side='left', padx=1)
+        ttk.Button(tools, text='맞춤 보기', command=self.fit).pack(side='right')
+
+        ttk.Label(page, textvariable=self.status, wraplength=1000, foreground=theme.MUTED).pack(side='bottom', anchor='w', pady=(4, 0))
+        body = ttk.PanedWindow(page, orient='horizontal')
+        body.pack(fill='both', expand=True)
+        self.stage = ttk.Frame(body)
+        side = ttk.Frame(body, width=330)
+        body.add(self.stage, weight=3)
+        body.add(side, weight=2)
+        self.stage.rowconfigure(0, weight=1)
+        self.views = {'a': View(self, self.stage, 'a'), 'b': View(self, self.stage, 'b'), 'o': View(self, self.stage, 'o')}
+
+        ttk.Label(side, textvariable=self.result, wraplength=330, foreground=theme.INK,
+                  font=(theme.font_family(parent), 10, 'bold')).pack(anchor='w', pady=(0, 4))
+        note = ttk.Frame(side)
+        note.pack(fill='x', pady=(0, 6))
+        ttk.Label(note, text='관찰 내용').pack(side='left')
+        ttk.Entry(note, textvariable=self.note).pack(side='left', fill='x', expand=True, padx=(4, 0))
+        box = ttk.LabelFrame(side, text='같은 위치 측정 · 정상 A vs 불량 B', padding=6)
+        box.pack(fill='both', expand=True)
+        ttk.Label(box, text='‘나란히’에서 A와 B에 같은 부분을 두 점씩 찍으면 번호대로 짝지어 비교합니다.',
+                  wraplength=330, foreground=theme.MUTED).pack(anchor='w')
+        line = ttk.Frame(box)
+        line.pack(fill='x', pady=4)
+        ttk.Label(line, text='방향').pack(side='left')
+        ttk.Combobox(line, textvariable=self.axis, values=AXES, state='readonly', width=6).pack(side='left', padx=4)
+        ttk.Button(line, text='직접 측정 기록 가져오기', command=self.import_records).pack(side='right')
+        for s_ in ('a', 'b'):
+            ttk.Label(box, textvariable=self.info[s_], wraplength=330, foreground=theme.MUTED).pack(anchor='w', pady=(2, 0))
+        line = ttk.Frame(box)
+        line.pack(side='bottom', fill='x', pady=(4, 0))
+        ttk.Button(line, text='선택 삭제', command=self.remove).pack(side='left')
+        ttk.Button(line, text='찍던 점 취소', command=self.cancel_points).pack(side='left', padx=4)
+        ttk.Button(line, text='두 행 짝짓기', command=self.pair_rows).pack(side='left')
+        ttk.Button(line, text='짝 풀기', command=self.unpair_rows).pack(side='left', padx=(4, 0))
+        self.table = ttk.Treeview(box, columns=('axis', 'a', 'b', 'diff', 'pct', 'why'), height=6, selectmode='extended')
+        for c, t, w in (('#0', '#', 30), ('axis', '방향', 56), ('a', '정상 A', 72), ('b', '불량 B', 72),
+                        ('diff', '차이 B−A', 64), ('pct', '변화율', 58), ('why', '짝·비교 불가 사유', 220)):
+            self.table.heading(c, text=t)
+            self.table.column(c, width=w, minwidth=28, anchor='center', stretch=False)
+        self.table.pack(fill='both', expand=True, pady=(4, 0))
+        self.table.tag_configure('big', foreground=theme.RED, background=theme.RED_SOFT)
+        self.table.bind('<<TreeviewSelect>>', lambda _e: self.repaint())
+        self.mode_changed()
+        self.panel_shown()
+
+    # ------------------------------------------------------------------ images
+    def panel_shown(self):
+        self.records, _ = read_records(self.project)
+        self.files = [p for p in self.project.inputs() if p.suffix.lower() in FORMATS and p.is_file()]
+        names = [f'{i + 1}. {p.name}' for i, p in enumerate(self.files)]
+        for side, box in self.pickers.items():
+            box.configure(values=names)
+            current = getattr(self, side)
+            if current and current.path in self.files:
+                box.current(self.files.index(current.path))
+        if self.a is None and self.b is None and len(self.files) >= 2:
+            self.pickers['a'].current(0)
+            self.pickers['b'].current(1)
+            self.load('a', self.files[0], align=False)
+            self.load('b', self.files[1])
+        self.refresh()
+
+    def add(self):
+        files = filedialog.askopenfilenames(filetypes=[('현미경 이미지', ' '.join('*' + s for s in sorted(FORMATS))), ('모든 파일', '*')])
+        if files:
+            self.project.add_inputs(files)
+            self.panel_shown()
+
+    def choose(self, side):
+        n = self.pickers[side].current()
+        if 0 <= n < len(self.files):
+            self.load(side, self.files[n])
+
+    def load(self, side, path, align=True):
+        try:
+            picture = pc.open_picture(path, self.records)
+        except (OSError, ValueError, EOFError, Image.DecompressionBombError) as exc:
+            self.status.set(f'{Path(path).name} 열기 실패 · {exc}')
+            return
+        setattr(self, side, picture)
+        for r in self.rows:  # lines on the replaced image no longer apply
+            setattr(r, side, None)
+        self.rows = [r for r in self.rows if r.a or r.b]
+        self.pending = {'a': [], 'b': []}
+        self.cache.clear()
+        if not picture.scale:
+            self.read_footer(side, picture)
+        if side == 'a':
+            self.want_fit = True
+            self.user_moved = False
+        if align and self.a and self.b:
+            self.auto_align()
+        else:
+            self.update_alignment()
+
+    def read_footer(self, side, picture):
+        """Read the scale bar in the background; the values switch to nm when found."""
+        picture.scale_source = '축척 읽는 중… (값은 우선 px)'
+        box = []
+
+        def work():
+            try:
+                box.append(pc.footer_scale(picture.image))
+            except Exception:
+                box.append(None)
+        worker = threading.Thread(target=work, daemon=True)
+        worker.start()
+
+        def wait():  # Tk only on its own thread: look for the answer from here
+            if worker.is_alive():
+                self.frame.after(150, wait)
+            elif self.frame.winfo_exists():
+                self.footer_done(side, picture, box[0] if box else None)
+        self.frame.after(150, wait)
+
+    def footer_done(self, side, picture, scale):
+        if getattr(self, side) is not picture:
+            return
+        if scale:
+            picture.scale = scale
+            picture.scale_source = f'하단 스케일바 자동 판독 ({scale.label_value:g} {scale.label_unit} · {scale.x_nm:.4g} nm/px)'
+            if self.a and self.b and self.a.scale and self.b.scale and abs(pc.ratio_of(self.a, self.b) - self.ratio) > 1e-6:
+                self.auto_align()
+                return
+        else:
+            picture.scale_source = '축척을 읽지 못함 · 값은 px (직접 측정에서 축척을 확정해 저장하면 nm로 비교)'
+        self.refresh()
+
+    # ------------------------------------------------------------------ alignment
+    def auto_align(self):
+        if not (self.a and self.b):
+            return
+        try:
+            self.ratio = pc.ratio_of(self.a, self.b)
+            self.offset, score = pc.auto_align(self.a, self.b, self.ratio)
+            self.score = min(1.0, score)
+        except Exception as exc:
+            self.status.set(f'자동 맞춤 실패 · {exc}')
+            self.offset, self.score = (0.0, 0.0), None
+        self.update_alignment()
+
+    def nudge(self, dx, dy):
+        if self.a and self.b:
+            self.offset = (self.offset[0] + dx, self.offset[1] + dy)
+            self.update_alignment()
+
+    def update_alignment(self):
+        self.cache.clear()
+        if self.a and self.b:
+            self.aligned, self.mask = pc.warp_b(self.a, self.b, self.ratio, self.offset)
+            # Lines paired by place are paired again for the new position (pairs made by the user stay).
+            self.rows = pc.repair(self.rows, self.a, self.b, self.ratio, self.offset)
+        else:
+            self.aligned = self.mask = None
+        self.changed = None
+        self.refresh()
+
+    # ------------------------------------------------------------------ view
+    def mode_changed(self):
+        mode = self.mode.get()
+        for v in self.views.values():
+            v.canvas.grid_forget()
+        for i in (0, 1):
+            self.stage.columnconfigure(i, weight=1, uniform='pair')
+        if mode == '나란히':
+            self.views['a'].canvas.grid(row=0, column=0, sticky='nsew', padx=(0, 2))
+            self.views['b'].canvas.grid(row=0, column=1, sticky='nsew', padx=(2, 0))
+        else:
+            self.views['o'].canvas.grid(row=0, column=0, columnspan=2, sticky='nsew')
+        label, default = SLIDER.get(mode, ('', None))
+        self.slider_label.configure(text=label)
+        if default is None:
+            self.slider.state(['disabled'])
+        else:
+            self.slider.state(['!disabled'])
+            self.level.set(default)
+        self.pending = {'a': [], 'b': []}
+        self.repaint()
+        self.refresh()
+
+    def slid(self):
+        if self.mode.get() == '차이 강조':
+            self.changed = None
+            self.refresh()
+        self.repaint()
+
+    def active_views(self):
+        return ('a', 'b') if self.mode.get() == '나란히' else ('o',)
+
+    def fit(self):
+        self.want_fit = True
+        self.user_moved = False
+        self.repaint()
+
+    def resized(self):
+        if not getattr(self, 'user_moved', False):
+            self.want_fit = True  # keep the whole picture in view until the user zooms or moves
+        self.repaint()
+
+    def apply_fit(self):
+        if not self.a:
+            return
+        w, h = self.views[self.active_views()[0]].size()
+        self.zoom = min(w / self.a.image.width, h / self.a.image.height)
+        self.origin = ((self.a.image.width - w / self.zoom) / 2, (self.a.image.height - h / self.zoom) / 2)
+        self.want_fit = False
+
+    def to_screen(self, p):
+        return (p[0] - self.origin[0]) * self.zoom, (p[1] - self.origin[1]) * self.zoom
+
+    def to_a(self, x, y):
+        return self.origin[0] + x / self.zoom, self.origin[1] + y / self.zoom
+
+    def b_to_a(self, p):
+        return p[0] * self.ratio + self.offset[0], p[1] * self.ratio + self.offset[1]
+
+    def a_to_b(self, p):
+        return (p[0] - self.offset[0]) / self.ratio, (p[1] - self.offset[1]) / self.ratio
+
+    def zoom_at(self, factor, x, y):
+        if not self.a:
+            return
+        ax, ay = self.to_a(x, y)
+        self.user_moved = True
+        self.zoom = min(40.0, max(0.02, self.zoom * factor))
+        self.origin = (ax - x / self.zoom, ay - y / self.zoom)
+        self.repaint()
+
+    def pan_start(self, x, y):
+        self.user_moved = True
+        self.drag = (x, y, self.origin)
+
+    def pan_move(self, x, y):
+        x0, y0, (ox, oy) = self.drag
+        self.origin = (ox - (x - x0) / self.zoom, oy - (y - y0) / self.zoom)
+        self.repaint()
+
+    def rendered(self, image, size, key):
+        """`image` (A grid) as seen on a canvas of `size` with the current zoom/position."""
+        k = (key, size, round(self.zoom, 6), round(self.origin[0], 3), round(self.origin[1], 3))
+        if k in self.cache:
+            return self.cache[k]
+        source, z = image, self.zoom
+        factor = 1
+        while z * factor < 0.5 and source.width // 2 > 32:  # sample a smaller copy when zoomed far out
+            factor *= 2
+            source = self.reduced(image, key, factor)
+        f = factor
+        data = (1 / (z * f), 0, self.origin[0] / f, 0, 1 / (z * f), self.origin[1] / f)
+        out = source.transform(size, Image.Transform.AFFINE, data, Image.Resampling.BILINEAR, fillcolor=(28, 28, 20))
+        if len(self.cache) > 24:
+            self.cache.clear()
+        self.cache[k] = out
+        return out
+
+    def reduced(self, image, key, factor):
+        k = ('reduced', key, factor)
+        if k not in self.cache:
+            self.cache[k] = image.reduce(factor)
+        return self.cache[k]
+
+    def repaint(self):
+        if self.want_fit:
+            self.apply_fit()
+        mode = self.mode.get()
+        for name in self.active_views():
+            view = self.views[name]
+            size = view.size()
+            if not self.a:
+                view.canvas.delete('all')
+                view.canvas.create_text(12, 12, anchor='nw', fill='#e8e4c8',
+                                        text='정상부 A와 불량부 B 이미지를 고르세요 (같은 위치를 찍은 사진).')
+                continue
+            a_img = self.rendered(self.a.image, size, 'a')
+            if name == 'a':
+                picture = a_img
+            elif name == 'b':
+                picture = self.rendered(self.aligned, size, 'b') if self.aligned is not None else Image.new('RGB', size, (28, 28, 20))
+            elif self.aligned is None:
+                picture = a_img
+            else:
+                b_img = self.rendered(self.aligned, size, 'b')
+                m_img = self.rendered(self.mask.convert('RGB'), size, 'm').convert('L')
+                level = self.level.get() / 100
+                if mode == '겹쳐 보기':
+                    picture = Image.composite(Image.blend(a_img, b_img, level), a_img, m_img)
+                elif mode == '밀어 보기':
+                    cut = int(size[0] * level)
+                    picture = a_img.copy()
+                    region = Image.composite(b_img, a_img, m_img).crop((cut, 0, size[0], size[1]))
+                    picture.paste(region, (cut, 0))
+                    ImageDraw.Draw(picture).line([(cut, 0), (cut, size[1])], fill='#ffe14d', width=2)
+                else:
+                    ga = np.asarray(a_img.convert('L'), dtype=np.int16)
+                    gb = np.asarray(b_img.convert('L'), dtype=np.int16)
+                    diff = (np.abs(ga - gb) > self.level.get() * 2.55) & (np.asarray(m_img) > 0)
+                    base = np.asarray(a_img.convert('L').convert('RGB'), dtype=np.float32) * 0.75
+                    base[diff] = base[diff] * 0.3 + np.array([230, 40, 40]) * 0.7
+                    picture = Image.fromarray(base.astype(np.uint8))
+            view.show(picture)
+            self.draw_lines(view, name)
+
+    def draw_lines(self, view, name):
+        c = view.canvas
+        selected = self.table.selection()
+        for n, row in enumerate(self.rows, 1):
+            for side in ('a', 'b'):
+                if name not in (side, 'o') or getattr(row, side) is None:
+                    continue
+                pts = getattr(row, side)
+                if side == 'b':
+                    pts = [self.b_to_a(p) for p in pts]
+                (p, q), = segments(pc.DISTANCE, row.axis_a if side == 'a' else row.b_axis, pts)
+                width = 4 if str(n) in selected else 2
+                c.create_line(*self.to_screen(p), *self.to_screen(q), fill=COLOR[side], width=width)
+                x, y = self.to_screen(q)
+                c.create_text(x + 6, y + 6, anchor='nw', text=str(n), fill=COLOR[side],
+                              font=(theme.font_family(c), 10, 'bold'))
+        for side in ('a', 'b'):
+            if name == side and self.pending[side]:
+                p = self.pending[side][0]
+                p = self.b_to_a(p) if side == 'b' else p
+                x, y = self.to_screen(p)
+                c.create_oval(x - 5, y - 5, x + 5, y + 5, outline='#ffe14d', width=2)
+
+    # ------------------------------------------------------------------ measuring
+    def click(self, name, x, y):
+        if name not in ('a', 'b') or not (self.a and self.b):
+            if name == 'o':
+                self.status.set('측정은 ‘나란히’ 보기에서 A와 B에 각각 두 점씩 찍으세요.')
+            return
+        p = self.to_a(x, y)
+        picture = self.a if name == 'a' else self.b
+        point = p if name == 'a' else self.a_to_b(p)
+        if not (0 <= point[0] < picture.image.width and 0 <= point[1] < picture.image.height):
+            return
+        self.pending[name].append(point)
+        if len(self.pending[name]) == 2:
+            pts, self.pending[name] = self.pending[name], []
+            # Only the line just started on this screen gets its partner; imported lines are never filled up by order.
+            row = next((r for r in self.rows if r.source == '이 화면' and r.match == 'user' and getattr(r, name) is None), None)
+            if row is None:
+                row = pc.PairRow(self.axis.get())
+                self.rows.append(row)
+            setattr(row, name, [list(pts[0]), list(pts[1])])
+            # Each side keeps the direction chosen when it was measured.
+            if name == 'a':
+                row.axis = self.axis.get()
+            else:
+                row.axis_b = self.axis.get()
+            other = 'B' if name == 'a' else 'A'
+            self.keep_status = True
+            self.status.set(f'#{self.rows.index(row) + 1} 측정 · ' +
+                            (f'이제 {other}에서 같은 부분을 두 점으로 찍으세요.' if getattr(row, 'b' if name == 'a' else 'a') is None
+                             else '정상 A와 불량 B 값을 비교했습니다.'))
+        self.refresh()
+        self.keep_status = False
+
+    def hover(self, name, x, y):
+        pass
+
+    def cancel_points(self):
+        self.pending = {'a': [], 'b': []}
+        self.repaint()
+
+    def remove(self):
+        chosen = self.selected_rows()
+        if chosen:
+            self.rows = [r for n, r in enumerate(self.rows) if n not in chosen]
+            self.table.selection_set(())
+            self.refresh()
+
+    def selected_rows(self):
+        return sorted(int(k) - 1 for k in self.table.selection())
+
+    def pair_rows(self):
+        """Pair A of one selected row with B of another, or confirm the pair of one selected row."""
+        chosen = self.selected_rows()
+        if len(chosen) not in (1, 2):
+            self.status.set('짝지을 행을 고르세요: A만 있는 행과 B만 있는 행 두 개(Ctrl+클릭), 또는 확인할 행 하나.')
+            return
+        try:
+            self.rows = pc.join(self.rows, chosen[0], chosen[-1])
+        except ValueError as exc:
+            self.status.set(str(exc))
+            return
+        self.keep_status = True
+        self.status.set('직접 짝을 지었습니다. 방향·단위가 같아야 차이를 계산합니다.')
+        self.table.selection_set(())
+        self.refresh()
+        self.keep_status = False
+
+    def unpair_rows(self):
+        chosen = self.selected_rows()
+        if len(chosen) != 1:
+            self.status.set('짝을 풀 행을 하나 고르세요.')
+            return
+        self.rows = pc.split(self.rows, chosen[0])
+        self.table.selection_set(())
+        self.refresh()
+
+    def import_records(self):
+        if not (self.a and self.b):
+            return
+        self.records, _ = read_records(self.project)
+        found = pc.rows_from_records(self.records, self.a, self.b, self.ratio, self.offset)
+        if not found:
+            self.status.set('이 두 이미지의 직접 측정 기록이 없습니다. 직접 측정에서 측정·저장하거나 여기서 바로 측정하세요.')
+            return
+        # Importing again replaces the earlier imported pairing; pairs the user made stay.
+        self.rows = [r for r in self.rows if not r.auto] + found
+        for side in ('a', 'b'):
+            picture = getattr(self, side)
+            hit = self.records.get((picture.digest, 1, picture.image.size), [])
+            if hit:
+                picture.scale = hit[0].scale
+                picture.scale_source = f'직접 측정 기록의 축척 ({hit[0].scale.x_nm:.4g} nm/px)'
+        if self.a.scale and self.b.scale and abs(pc.ratio_of(self.a, self.b) - self.ratio) > 1e-6:
+            self.auto_align()          # the scales change the size ratio: align again, pairs follow
+            found = [r for r in self.rows if r.auto]
+        alone = sum(1 for r in found if r.a is None or r.b is None)
+        self.status.set(f'직접 측정 기록을 가져왔습니다: 겹친 위치가 같은 {len(found) - alone}쌍만 자동 비교.' +
+                        (f' 짝이 없거나 애매한 측정 {alone}개는 비교하지 않았습니다: 같은 부분이면 두 행을 Ctrl+클릭으로 고르고 ‘두 행 짝짓기’를 누르세요.'
+                         if alone else ''))
+        self.keep_status = True
+        self.refresh()
+        self.keep_status = False
+
+    # ------------------------------------------------------------------ table, result
+    def difference_percent(self):
+        if self.aligned is None:
+            return None
+        if self.changed is None:
+            threshold = self.level.get() * 2.55 if self.mode.get() == '차이 강조' else 30 * 2.55
+            self.changed = pc.difference(self.a.image, self.aligned, self.mask, threshold)[1]
+        return self.changed
+
+    def refresh(self):
+        t = self.table
+        keep = t.selection()
+        t.delete(*t.get_children())
+        biggest = None
+        blocked = alone = 0
+        for n, row in enumerate(self.rows, 1):
+            r = pc.compare_row(row, self.a, self.b) if self.a and self.b else None
+            va, vb, diff, pct = (r['a_value'], r['b_value'], r['difference'], r['percent']) if r else (None,) * 4
+            big = pct is not None and abs(pct) >= 5
+            t.insert('', 'end', iid=str(n), text=str(n),
+                     values=(pc.axis_text(row.axis_a, row.b_axis),
+                             pc.fmt(va, self.a.unit) if self.a else '-', pc.fmt(vb, self.b.unit) if self.b else '-',
+                             '-' if diff is None else f'{diff:+.4g}', '-' if pct is None else f'{pct:+.1f}%',
+                             (r['reason'] or pc.MATCH_LABEL.get(r['match'], '')) if r else ''),
+                     tags=('big',) if big else ())
+            if r and r['a_value'] is not None and r['b_value'] is not None and not r['comparable']:
+                blocked += 1
+            if r and (r['a_value'] is None) != (r['b_value'] is None):
+                alone += 1
+            if pct is not None and (biggest is None or abs(pct) > abs(biggest[1])):
+                biggest = (n, pct)
+        t.selection_set([k for k in keep if t.exists(k)])
+        for side in ('a', 'b'):
+            picture = getattr(self, side)
+            name = '정상 A' if side == 'a' else '불량 B'
+            self.info[side].set(f'{name}: {picture.path.name} · {picture.scale_source}' if picture else f'{name}: 선택 안 됨')
+        if self.a and self.b:
+            if self.a.unit != self.b.unit:
+                self.info['b'].set(self.info['b'].get() + f' · A({self.a.unit})와 단위가 달라 차이를 계산하지 않습니다.')
+            pct = self.difference_percent()
+            parts = []
+            if pct is not None:
+                parts.append(f'겹친 영역 중 밝기 차이가 큰 부분 {pct:.1f}%')
+            if biggest:
+                parts.append(f'가장 큰 측정 변화 #{biggest[0]} {biggest[1]:+.1f}%')
+            if blocked:
+                parts.append(f'비교 불가 {blocked}개 (사유는 표 참고)')
+            if alone:
+                parts.append(f'짝 없음 {alone}개')
+            self.result.set(' · '.join(parts) if parts else '')
+            moved = f'B를 x {self.offset[0]:+.1f}, y {self.offset[1]:+.1f} px 옮김' + (
+                f' · 배율 {self.ratio:.3g}배' if abs(self.ratio - 1) > 1e-9 else '')
+            score = '' if self.score is None else (' · 자동 맞춤 잘 맞음' if self.score > 0.2 else ' · 자동 맞춤이 약함: 화살표로 조정하세요')
+            if not any(self.pending.values()) and not getattr(self, 'keep_status', False):
+                self.status.set(f'{moved}{score}. 휠 확대 · 오른쪽 끌기 이동 · ‘나란히’에서 두 점씩 찍어 측정')
+        else:
+            self.result.set('')
+            self.status.set('같은 위치를 찍은 정상부 A와 불량부 B 이미지를 고르세요. 겹쳐 보거나 같은 부분을 측정해 비교합니다.')
+        self.save_button.configure(state='normal' if self.a and self.b else 'disabled')
+        self.repaint()
+
+    def save(self):
+        if not (self.a and self.b):
+            return None
+        threshold = self.level.get() * 2.55 if self.mode.get() == '차이 강조' else 30 * 2.55
+        self.rows = pc.repair(self.rows, self.a, self.b, self.ratio, self.offset)
+        self.refresh()
+        try:
+            folder, pct, table = pc.save_pair(self.project, self.a, self.b, self.ratio, self.offset, self.rows,
+                                             threshold, self.note.get().strip())
+        except (OSError, ValueError, OverflowError) as exc:
+            self.status.set(f'비교 저장 실패 · {exc}')
+            return None
+        self.status.set(f'저장 완료 · {folder.name} (나란히·겹쳐보기·차이 강조 PNG, 측정값 CSV, 기록 JSON)')
+        return folder
+
+    def close(self):
+        self.cache.clear()

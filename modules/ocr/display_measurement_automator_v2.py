@@ -1,6 +1,8 @@
 from __future__ import annotations
 
 import copy
+import json
+import math
 import os
 import queue
 import subprocess
@@ -807,6 +809,7 @@ class MeasurementAutomatorApp:
 
         bottom = ttk.Frame(self.root, padding=(14, 0, 14, 14))
         bottom.pack(side="bottom", before=list_frame, fill="x")
+        self._build_excel_settings(list_frame)
         self.detailed_excel_var = tk.BooleanVar(value=False)
         ttk.Checkbutton(bottom, text="상세 Excel", variable=self.detailed_excel_var).pack(side="left", padx=(0, 8))
         self.scan_button = ttk.Button(bottom, text="전체 검사", style="Primary.TButton" if self.project_name is not None else "TButton", command=self._start_scan)
@@ -817,6 +820,85 @@ class MeasurementAutomatorApp:
         self.review_button.pack(side="right")
         self.export_button = ttk.Button(bottom, text="Excel 저장", command=self._export, state="disabled")
         self.export_button.pack(side="right", padx=(0, 6))
+
+    # Same cell sizes as the image→Excel tool's "Excel 저장 설정".
+    SIZE_PRESETS = {
+        "기본 (17 × 80)": (17.0, 80.0),
+        "작게 (12 × 60)": (12.0, 60.0),
+        "중간 (20 × 100)": (20.0, 100.0),
+        "크게 (25 × 130)": (25.0, 130.0),
+        "사용자 설정": None,
+    }
+
+    def _settings_file(self):
+        try:
+            from suite.core import user_dir
+            return user_dir() / "ocr_excel.json"
+        except Exception:
+            return None
+
+    def _build_excel_settings(self, list_frame) -> None:
+        saved = {}
+        path = self._settings_file()
+        try:
+            saved = json.loads(path.read_text("utf-8")) if path else {}
+        except (OSError, ValueError):
+            saved = {}
+        self.excel_image_var = tk.BooleanVar(value=bool(saved.get("image", True)))
+        self.excel_width_var = tk.StringVar(value=f"{saved.get('width', 17.0):g}")
+        self.excel_height_var = tk.StringVar(value=f"{saved.get('height', 80.0):g}")
+        self.excel_preset_var = tk.StringVar()
+        frame = ttk.LabelFrame(self.root, text="Excel 저장 설정", padding=(10, 6))
+        frame.pack(side="bottom", before=list_frame, fill="x", padx=14, pady=(8, 6))
+        ttk.Checkbutton(frame, text="첫 열에 측정한 이미지 넣기 (옆 열에 측정 위치별 값)",
+                        variable=self.excel_image_var, command=self._excel_settings_changed).pack(side="left")
+        ttk.Label(frame, text="크기 프리셋").pack(side="left", padx=(16, 4))
+        preset = ttk.Combobox(frame, textvariable=self.excel_preset_var, values=list(self.SIZE_PRESETS),
+                              state="readonly", width=16)
+        preset.pack(side="left")
+        preset.bind("<<ComboboxSelected>>", self._apply_excel_preset)
+        ttk.Label(frame, text="열 너비").pack(side="left", padx=(12, 4))
+        ttk.Entry(frame, textvariable=self.excel_width_var, width=6).pack(side="left")
+        ttk.Label(frame, text="행 높이").pack(side="left", padx=(10, 4))
+        ttk.Entry(frame, textvariable=self.excel_height_var, width=6).pack(side="left")
+        ttk.Label(frame, text="(기본값 17 / 80)", foreground="#666666").pack(side="left", padx=(6, 0))
+        for var in (self.excel_width_var, self.excel_height_var):
+            var.trace_add("write", lambda *_: self._excel_settings_changed())
+        self._excel_settings_changed(save=False)
+
+    def _apply_excel_preset(self, _event=None) -> None:
+        values = self.SIZE_PRESETS.get(self.excel_preset_var.get())
+        if values:
+            self.excel_width_var.set(f"{values[0]:g}")
+            self.excel_height_var.set(f"{values[1]:g}")
+
+    def _excel_settings_changed(self, save: bool = True) -> None:
+        try:
+            size = (float(self.excel_width_var.get()), float(self.excel_height_var.get()))
+        except ValueError:
+            self.excel_preset_var.set("사용자 설정")
+            return
+        self.excel_preset_var.set(next((k for k, v in self.SIZE_PRESETS.items() if v == size), "사용자 설정"))
+        path = self._settings_file() if save else None
+        if path:
+            try:
+                path.parent.mkdir(parents=True, exist_ok=True)
+                path.write_text(json.dumps({"image": self.excel_image_var.get(), "width": size[0], "height": size[1]}),
+                                "utf-8")
+            except OSError:
+                pass
+
+    def excel_image_cell(self) -> tuple[float, float] | None:
+        """(열 너비, 행 높이) when images go in the first column; ValueError for a bad size."""
+        if not self.excel_image_var.get():
+            return None
+        try:
+            width, height = float(self.excel_width_var.get()), float(self.excel_height_var.get())
+        except ValueError as exc:
+            raise ValueError("이미지 셀 크기(열 너비·행 높이)는 숫자로 입력해 주세요.") from exc
+        if not (math.isfinite(width) and math.isfinite(height)) or not 0.1 <= width <= 255 or not 1 <= height <= 409:
+            raise ValueError("열 너비는 0.1~255, 행 높이는 1~409 사이로 입력해 주세요.")
+        return width, height
 
     def _add_paths(self, paths: list[Path]) -> None:
         known = {os.path.normcase(str(path.resolve())) for path in self.paths}
@@ -1044,6 +1126,11 @@ class MeasurementAutomatorApp:
     def _export(self) -> None:
         if not self.results:
             return
+        try:
+            image_cell = self.excel_image_cell()
+        except ValueError as exc:
+            messagebox.showerror("Excel 저장 설정", str(exc), parent=self.root)
+            return
         unresolved = sum(
             detection.status != "정상"
             for result in self.results
@@ -1077,6 +1164,7 @@ class MeasurementAutomatorApp:
                 template=self.template,
                 overwrite=True,
                 compact=not self.detailed_excel_var.get(),
+                image_cell=image_cell,
             )
         except Exception as exc:
             messagebox.showerror("Excel 저장 실패", str(exc), parent=self.root)

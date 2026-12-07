@@ -1,10 +1,10 @@
 """EDS surface hosted by the project frame.
 
-The EDS page is drawn by an embedded Chromium (QtWebEngine).  Some company PCs
-cannot run it (graphics drivers, remote displays, security programs), so:
-  the embedded view starts with the settings that work on company PCs (see
-  embedded_view.chromium_flags); if it still cannot open it is tried once more and then
-  the same page is offered in the PC's default browser (Edge/Chrome), which can be remembered.
+The EDS page is shown by Microsoft Edge placed inside the pane (edge_view), as the
+standalone EDS program used Edge and opened quickly.  When Edge is missing or cannot be
+placed, the bundled browser engine is tried (embedded_view, settings that work on
+company PCs); if that also fails the same page is offered in the PC's default browser,
+which can be remembered.
 Everything stays on 127.0.0.1; nothing is sent outside the PC.
 """
 import json
@@ -95,9 +95,10 @@ class EDSPanel:
         self.stop()
         self.mode, self.attempt, self.loaded = 'embedded', attempt, False
         self.show_notice('EDS 입력 화면을 여는 중입니다.' if not attempt else 'EDS 입력 화면을 한 번 더 여는 중입니다.')
+        args = ['--panel', str(self.surface.winfo_id())] + (['--engine', 'qt'] if attempt else [])
+        self.started = time.monotonic()
         try:
-            self.process, self.context = start_tool(
-                self.tool, self.project, args=['--panel', str(self.surface.winfo_id())], pipe_input=True)
+            self.process, self.context = start_tool(self.tool, self.project, args=args, pipe_input=True)
         except OSError as exc:
             self.offer_browser(str(exc))
             return
@@ -150,13 +151,23 @@ class EDSPanel:
             code = self.process.poll() if self.process else None
             return f'화면 프로그램이 종료됨 (코드 {code})'
 
+    def failure_reason(self):
+        try:
+            return json.loads(self.context.with_suffix('.fail.json').read_text('utf-8')).get('reason')
+        except (OSError, ValueError, AttributeError):
+            return None
+
     def check(self):
         self.timer = None
         if self.process is None:
             return
         if self.process.poll() is not None:
             why = self.failure()
+            closed = self.failure_reason() == 'closed'
             self.stop()
+            if closed:
+                self.show_notice('EDS 창이 닫혔습니다. 다시 열려면 아래 버튼을 누르세요.', (self.retry,))
+                return
             if self.mode == 'browser':
                 self.show_notice('브라우저용 EDS가 닫혔습니다. 다시 열려면 아래 버튼을 누르세요.',
                                  (self.browser_button, self.retry), remember=True)
@@ -170,6 +181,7 @@ class EDSPanel:
                 self.loaded = True
                 self.notice.place_forget()
                 self.send_size()
+                self.send({'shown_after': round(time.monotonic() - self.started, 1)})
             elif self.mode == 'browser' and self.url():
                 self.loaded = True
                 webbrowser.open(self.url())
