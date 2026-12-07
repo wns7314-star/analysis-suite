@@ -248,8 +248,14 @@ def overlay_rows(record):
     return out
 
 
-LEVEL_LABEL = {"diff": "차이 있음", "minor": "유의하나 변화 작음", "trend": "차이 경향", "same": "차이 없음",
-               "na": "비교 불가"}
+LEVEL_LABEL = {"diff": "차이 있음", "unclear": "차이 확인 못함", "hold": "판단 보류", "na": "비교 불가",
+               # records saved before 2026-12-07
+               "minor": "유의하나 변화 작음", "trend": "차이 경향", "same": "차이 없음"}
+GROUP_HEAD = ["순번", "항목", "단위", "정상 평균±편차 (n)", "불량 평균±편차 (n)", "관찰 차이", "변화율", "p값", "판정", "뺀 값"]
+
+
+def group_excluded(record):
+    return sum(len(r.get("excluded") or []) for r in record.get("results") or [])
 
 
 def group_rows(record):
@@ -268,7 +274,7 @@ def group_rows(record):
                      f"{r['difference']:+.2f}" if isinstance(r.get("difference"), (int, float)) else "-",
                      f"{pct:+.1f}%" if isinstance(pct, (int, float)) else "-",
                      ("<0.001" if p < 0.001 else _fmt(p, 3)) if isinstance(p, (int, float)) else "-",
-                     LEVEL_LABEL.get(r.get("level"), "")])
+                     LEVEL_LABEL.get(r.get("level"), ""), str(len(r.get("excluded") or [])) if r.get("excluded") else ""])
     return rows
 
 
@@ -729,8 +735,7 @@ def build_report(project, titles=None, purpose=None):
                         book.add_format({"bold": True, "font_color": "#A50034"}))
                 n = {side: sum(1 for i in rec.get("images") or [] if i.get("side") == side) for side in ("normal", "defect")}
                 g.write(2, 0, f"정상부 {n['normal']}장 · 불량부 {n['defect']}장 · {rec.get('test', '')}", note)
-                for col, name in enumerate(["순번", "항목", "단위", "정상 평균 ± 표준편차", "불량 평균 ± 표준편차",
-                                            "차이", "변화율", "p값", "판정"]):
+                for col, name in enumerate(GROUP_HEAD):
                     g.write(4, col, name, head)
                 rows = group_rows(rec)
                 for r_i, values in enumerate(rows, 5):

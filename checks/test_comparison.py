@@ -397,12 +397,12 @@ class GroupComparison(unittest.TestCase):
             self.assertEqual(by['Depth']['level'],'diff')
             self.assertLess(by['Depth']['p'],0.01)
             self.assertAlmostEqual(by['Depth']['percent'],(341.8667-301.0333)/301.0333*100,places=2)
-            self.assertEqual(by['CD']['level'],'same')
-            self.assertEqual(by['Taper']['level'],'same')
+            self.assertEqual(by['CD']['level'],'unclear')         # tested, no difference shown (not ‘same’)
+            self.assertEqual(by['Taper']['level'],'unclear')
             self.assertIsNone(by['Taper']['percent'])          # angles: difference in degrees only
             self.assertEqual(c['level'],'diff')
-            self.assertTrue(c['headline'].startswith('불량부는 정상부보다 Depth 13.6% 큼'),c['headline'])
-            self.assertIn('핵심 차이 항목: Depth',c['headline'])
+            self.assertTrue(c['headline'].startswith('불량부는 정상부보다 Depth 13.6% 큼 (Welch 검정 p < 0.05)'),c['headline'])
+            self.assertIn('차이가 확인된 항목: Depth',c['headline'])
             extra=next(r for r in results if r['name'] not in names.values())
             self.assertEqual(extra['level'],'na')              # only in one defect image: not compared
             # The user's corrections: one wrong reading fixed, one value left out.
@@ -411,25 +411,107 @@ class GroupComparison(unittest.TestCase):
             depth=next(r for r in results if r['name']=='Depth')
             self.assertEqual((depth['normal']['n'],depth['defect']['n']),(3,2))
             self.assertIn(301.0,depth['defect_values'])
+            self.assertEqual(depth['level'],'hold')                 # 2 defect values left: no test
 
-    def test_small_samples_and_no_difference(self):
-        r=gc.compare_item('CD','nm',[100.0],[112.0])
-        self.assertEqual(r['level'],'trend')                    # one value each: size only, no test
-        self.assertIn('통계 판정은 양쪽 2개 이상',r['basis'])
-        r=gc.compare_item('CD','nm',[100.0,101.0,99.0],[110.0])
-        self.assertEqual(r['level'],'diff')                     # far outside the normal spread
-        r=gc.compare_item('CD','nm',[100.0,101.0],[100.5,100.2])
-        self.assertEqual(r['level'],'same')
-        r=gc.compare_item('CD','nm',[100.0,100.0],[100.0,100.0])
-        self.assertEqual(r['level'],'same')
-        r=gc.compare_item('CD','nm',[100.0,100.2,100.1,99.9],[100.9,101.0,101.1,100.95])
-        self.assertEqual(r['level'],'minor')                    # significant but below 2 %
-        c=gc.conclude([dict(gc.compare_item('CD','nm',[100,101,99],[100.4,100.1,99.8]),order=1,key='T1')])
-        self.assertEqual(c['level'],'same')
-        self.assertIn('의미 있는 차이가 없습니다',c['headline'])
-        c=gc.conclude([dict(gc.compare_item('CD','nm',[100,101],[100.4]),order=1,key='T1')])
-        self.assertTrue(any('3장 이상' in n for n in c['notes']))
+    def test_verdict_is_kept_apart_from_the_observed_difference(self):
+        never=('의미 있는 차이가 없','차이 없음','같습니다','동일')
+        def one(normal,defect,unit='nm'):
+            r=dict(gc.compare_item('CD',unit,normal,defect),order=1,key='T1')
+            return r,gc.conclude([r])
+        # 1. 정상 90/100/110 vs 불량 100/110/120: p ≈ 0.288 → 차이를 확인하지 못함 (같다고 하지 않음)
+        r,c=one([90,100,110],[100,110,120])
+        self.assertAlmostEqual(r['p'],0.288,places=3)
+        self.assertEqual((r['level'],r['difference']),('unclear',10))
+        self.assertTrue(c['headline'].startswith('현재 데이터로는 정상부와 불량부의 차이를 확인하지 못함'),c['headline'])
+        self.assertIn('CD 10% 큼',c['headline'])
+        for w in never:self.assertNotIn(w,c['headline']+' '.join(c['lines']))
+        # 2. 100 vs 101 nm, one image each → 판단 보류, but the observed numbers stay
+        r,c=one([100],[101])
+        self.assertEqual((r['level'],r['difference'],r['p']),('hold',1,None))
+        self.assertIn('정상 n=1 · 불량 n=1',r['basis'])
+        self.assertTrue(c['headline'].startswith('판단 보류'),c['headline'])
+        self.assertIn('100 (n=1) → 불량 101 (n=1)',c['lines'][0])
+        # 3. 정상 100/101/99 vs 불량 105 한 장 → no ‘핵심 차이’ without a test
+        r,c=one([100,101,99],[105])
+        self.assertEqual(r['level'],'hold')
+        self.assertNotIn('핵심',c['headline']);self.assertNotIn('차이가 확인된',c['headline'])
+        # 4. one side without values
+        r,c=one([100,101,99],[])
+        self.assertEqual(r['level'],'na');self.assertEqual(c['level'],'na')
+        # 5. both sides constant: no valid test
+        for normal,defect in (([100,100,100],[100,100,100]),([100,100,100],[102,102,102])):
+            r,c=one(normal,defect)
+            self.assertEqual((r['level'],r['p']),('hold',None))
+            self.assertIn('일정해 검정할 수 없음',r['basis'])
+            for w in never:self.assertNotIn(w,c['headline'])
+        # 8. enough values with a real difference
+        r,c=one([100,101,99,100.5],[110,111,109,110.4])
+        self.assertEqual(r['level'],'diff');self.assertLess(r['p'],0.001)
+        self.assertTrue(c['headline'].startswith('불량부는 정상부보다 CD'),c['headline'])
+        # no fixed % threshold: a small but clear change is still a difference
+        r,_=one([100.0,100.2,100.1,99.9],[100.9,101.0,101.1,100.95])
+        self.assertEqual(r['level'],'diff')
+        self.assertTrue(any('독립된 표본이 아니' in n for n in c['notes']))
         self.assertEqual(gc.conclude([])['level'],'na')
+
+    def test_unconfirmed_ocr_value_waits_for_the_user(self):
+        """6·7. 판독 확인 전 값은 기본 제외 · 확인(같은 값으로 OK)이나 수정 후 다시 계산."""
+        with tempfile.TemporaryDirectory() as t:
+            entries=[entry('normal',f'정상_{i}.png',[(v,'nm',400,120)],t) for i,v in enumerate((100.0,101.0,99.0))]
+            entries+=[entry('defect',f'불량_{i}.png',[(v,'nm',400,120)],t) for i,v in enumerate((100.5,99.5,101.0,180.0))]
+            entries[-1]['detections'][0]['review']=True             # an unsure reading makes a big difference
+            items,values,_=gc.align(entries)
+            key=items[0]['key']
+            results,c=gc.analyze(entries,items,values,{key:'CD'},{})
+            r=results[0]
+            self.assertEqual(r['defect']['n'],3)
+            self.assertNotIn(180.0,r['defect_values'])
+            self.assertEqual(r['level'],'unclear')
+            self.assertEqual([(x['file'],x['value'],x['reason']) for x in r['excluded']],[('불량_3.png',180.0,'판독 확인 전')])
+            self.assertTrue(any('확인되지 않은 판독값 1개는 비교에서 뺐습니다' in n and '불량_3.png' in n for n in c['notes']))
+            # The user checks the picture and confirms the same value → included, recalculated.
+            confirmed={gc.edit_key(entries[-1],key):180.0}
+            r=gc.analyze(entries,items,values,{key:'CD'},confirmed)[0][0]
+            self.assertEqual((r['defect']['n'],r['excluded']),(4,[]))
+            self.assertIn(180.0,r['defect_values'])
+            # …or corrects it to what the picture shows.
+            fixed={gc.edit_key(entries[-1],key):100.2}
+            r=gc.analyze(entries,items,values,{key:'CD'},fixed)[0][0]
+            self.assertEqual(r['defect']['n'],4);self.assertIn(100.2,r['defect_values'])
+
+    def test_same_headline_numbers_and_exclusions_in_excel_and_slides(self):
+        from suite import case_results as cr
+        from suite.case_pptx import build_pptx
+        from openpyxl import load_workbook
+        from pptx import Presentation
+        with tempfile.TemporaryDirectory() as t:
+            project=Project.create(t,'여러장 헤드라인')
+            entries=[entry('normal',f'정상_{i}.png',[(v,'nm',400,120)],t) for i,v in enumerate((90.0,100.0,110.0))]
+            entries+=[entry('defect',f'불량_{i}.png',[(v,'nm',400,120)],t) for i,v in enumerate((100.0,110.0,120.0,300.0))]
+            entries[-1]['detections'][0]['review']=True
+            items,values,ref=gc.align(entries)
+            folder,results,c=gc.save_report(project,entries,items,values,{items[0]['key']:'CD'},{},ref)
+            book=load_workbook(folder/'정상불량_측정값_비교.xlsx')
+            self.assertEqual(book['결론']['A3'].value,c['headline'])
+            sheet=book['항목별 비교']
+            heads=[x.value for x in sheet[1]]
+            row={h:x.value for h,x in zip(heads,sheet[2])}
+            self.assertEqual((row['정상 n'],row['불량 n'],row['판정']),(3,3,'차이 확인 못함'))
+            self.assertIn('불량_3.png · 300 (판독 확인 전)',row['비교에서 뺀 값'])
+            notes=' '.join(str(x.value) for x in book['결론']['A'] if x.value)
+            self.assertIn('독립된 표본이 아니',notes)
+            self.assertEqual(cr.case_status(project)['comparison']['summary'],c['headline'])
+            report=load_workbook(cr.build_report(project))['정상·불량 여러장 비교']
+            self.assertEqual(report['A2'].value,'결론 · '+c['headline'])
+            self.assertEqual([x.value for x in report[5]],cr.GROUP_HEAD)
+            self.assertEqual([x.value for x in report[6]][8:10],['차이 확인 못함','1'])
+            text=' '.join(sh.text_frame.text for slide in Presentation(build_pptx(project)).slides
+                          for sh in slide.shapes if sh.has_text_frame)
+            self.assertIn(c['headline'],text)
+            self.assertIn('판독 확인 전 값 1개 제외',text)
+            cells=' '.join(cell.text for slide in Presentation(build_pptx(project)).slides for sh in slide.shapes
+                           if sh.has_table for row in sh.table.rows for cell in row.cells)
+            self.assertIn('차이 확인 못함',cells);self.assertIn('(n=3)',cells)
 
     def test_saved_record_reaches_case_report_and_slides(self):
         from suite import case_results as cr
@@ -484,9 +566,9 @@ class GroupComparisonScreen(unittest.TestCase):
         with tempfile.TemporaryDirectory() as t:
             project=Project.create(t,'여러장 화면')
             files={'normal':[],'defect':[]}
-            for i,(cd,depth,angle) in enumerate([(150.2,301.4,88.1),(149.1,298.7,87.6)]):
+            for i,(cd,depth,angle) in enumerate([(150.2,301.4,88.1),(149.1,298.7,87.6),(151.6,303.0,88.4)]):
                 files['normal'].append(Path(t)/f'정상_{i}.png');self.picture(files['normal'][-1],cd,depth,angle,i*8)
-            for i,(cd,depth,angle) in enumerate([(150.8,341.2,87.9),(149.7,338.5,88.3)]):
+            for i,(cd,depth,angle) in enumerate([(150.8,341.2,87.9),(149.7,338.5,88.3),(151.1,345.9,87.7)]):
                 files['defect'].append(Path(t)/f'불량_{i}.png');self.picture(files['defect'][-1],cd,depth,angle,-i*6)
             root=tk.Tk();root.geometry('1400x900');hub=Hub(root,t)
             try:
@@ -502,7 +584,7 @@ class GroupComparisonScreen(unittest.TestCase):
                     root.update();time.sleep(.05)
                     self.assertLess(time.monotonic(),deadline,[(e['status'],e.get('error')) for e in g.entries()])
                 root.update()
-                self.assertEqual(len(project.inputs()),4)
+                self.assertEqual(len(project.inputs()),6)
                 self.assertEqual([it['unit'] for it in g.items],['nm','nm','°'])
                 self.assertEqual([g.item_tree.item(k,'text') for k in g.item_tree.get_children()],['1','2','3'])
                 depth=g.items[1]['key']
@@ -511,6 +593,7 @@ class GroupComparisonScreen(unittest.TestCase):
                     g.rename(type('E',(),{'y':bbox[1]+2})())
                 self.assertEqual(g.item_tree.set(depth,'name'),'Depth')
                 self.assertEqual(g.item_tree.set(depth,'verdict'),'차이 있음')
+                self.assertEqual((g.item_tree.set(depth,'normal')[-3:],g.item_tree.set(depth,'defect')[-3:]),('(3)','(3)'))
                 self.assertIn('Depth',g.headline.get())
                 self.assertTrue(g.headline.get().startswith('불량부는 정상부보다 Depth'))
                 # A value fixed by hand is used and marked.
@@ -522,6 +605,27 @@ class GroupComparisonScreen(unittest.TestCase):
                 with patch('tkinter.simpledialog.askstring',return_value='340'):
                     g.edit_value(type('E',(),{'x':x+3,'y':y+3})())
                 self.assertEqual(g.value_tree.set(row,depth),'340 ✎')
+                # An unsure reading is shown with ‘?’ and left out; confirming it (OK with the same value) brings it back.
+                other=str(next(i for i,e in enumerate(g.entries()) if e['side']=='defect' and str(i)!=row))
+                e=g.entries()[int(other)]
+                for d in e['detections']:d['review']=True
+                g.refresh();root.update()
+                shown=g.value_tree.set(other,depth)
+                self.assertTrue(shown.endswith(' ?'),shown)
+                self.assertEqual(g.item_tree.set(depth,'left'),'1')
+                self.assertTrue(g.item_tree.set(depth,'defect').endswith('(2)'))
+                self.assertIn('확인되지 않은 판독값',g.detail.get('1.0','end'))
+                g.value_tree.see(other);root.update()
+                y=g.value_tree.bbox(other)[1]
+                asked=[]
+                def ask(title,prompt,**kw):
+                    asked.append(prompt);return kw['initialvalue']
+                with patch('tkinter.simpledialog.askstring',side_effect=ask):
+                    g.edit_value(type('E',(),{'x':x+3,'y':y+3})())
+                self.assertIn('판독 확인 전 값이라 비교에서 빠져 있습니다',asked[0])
+                self.assertEqual(g.value_tree.set(other,depth),shown[:-2]+' ✎')
+                self.assertEqual(g.item_tree.set(depth,'left'),'')
+                self.assertTrue(g.item_tree.set(depth,'defect').endswith('(3)'))
                 g.value_tree.selection_set(row);root.update()
                 self.assertIsNotNone(g.photo)                            # preview with order numbers
                 self.assertFalse(g.save_button.instate(['disabled']))
@@ -533,7 +637,7 @@ class GroupComparisonScreen(unittest.TestCase):
                 self.assertIn('Depth',hub.case_status['comparison']['summary'] if hasattr(hub,'case_status') else 'Depth')
                 # Reopening keeps the work; 작업 화면 초기화 starts over.
                 hub.tool_tree.selection_set('comparison');root.update()
-                self.assertEqual(len(hub.active.app.group.entries()),4)
+                self.assertEqual(len(hub.active.app.group.entries()),6)
                 with patch('tkinter.messagebox.askyesno',return_value=True):hub.reset_button.invoke()
                 hub.tool_tree.selection_set('comparison');root.update()
                 self.assertEqual(hub.active.app.group.entries(),[])

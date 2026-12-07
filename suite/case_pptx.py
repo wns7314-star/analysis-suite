@@ -348,16 +348,19 @@ def build_pptx(project, titles=None, purpose=None):
         rows = cr.group_rows(rec)
         n = {side: sum(1 for i in rec.get("images") or [] if i.get("side") == side) for side in ("normal", "defect")}
         for page, chunk in _chunks(rows, 6):
+            left = cr.group_excluded(rec)
             s = deck.slide("정상부·불량부 측정값 비교",
-                           f"측정값이 표시된 이미지 정상부 {n['normal']}장 · 불량부 {n['defect']}장을 순번(측정 위치)별로 비교",
+                           f"측정값이 표시된 이미지 정상부 {n['normal']}장 · 불량부 {n['defect']}장을 순번(측정 위치)별로 비교"
+                           + (f" · 판독 확인 전 값 {left}개 제외" if left else "")
+                           + " · n은 값 개수(같은 시료 반복이면 독립 표본 아님)",
                            rec["conclusion"].get("headline", ""))
             table_h = Inches(0.34) * (len(chunk) + 1)
             chart = rec["_folder"] / "항목별_비교.png"
             if page == 0 and chart.is_file():
                 _picture(s, str(chart), MARGIN, BODY_TOP, int(BODY_W), int(BODY_H - table_h - Inches(0.25)))
             _table(s, MARGIN, SLIDE_H - Inches(0.45) - table_h, BODY_W,
-                   ["순번", "항목", "단위", "정상 평균±편차", "불량 평균±편차", "차이", "변화율", "p값", "판정"], chunk,
-                   widths=[0.6, 1.5, 0.6, 2.2, 2.2, 1.0, 0.9, 0.8, 1.4], size=10)
+                   cr.GROUP_HEAD, chunk,
+                   widths=[0.55, 1.4, 0.55, 2.1, 2.1, 1.0, 0.85, 0.75, 1.3, 0.6], size=10)
 
     # 6. EDS
     eds = cr.eds_records(project)
