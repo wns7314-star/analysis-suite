@@ -275,7 +275,8 @@ def run(parent_id, context, serve):
                 out = ready.with_suffix('').with_suffix(f".test-{data.get('id', 'x')}.json")
                 write_json(out, {'id': data.get('id'), 'value': {
                     'child': win.is_child(parent_id, hwnd), 'alive': win.alive(hwnd), 'page_seen': BRIDGE.seen > 0,
-                    'seen_ago': round(time.monotonic() - BRIDGE.seen, 2) if BRIDGE.seen else None, 'marks': marks}})
+                    'seen_ago': round(time.monotonic() - BRIDGE.seen, 2) if BRIDGE.seen else None, 'marks': marks,
+                    'pending': BRIDGE.pending, 'queued': list(BRIDGE.commands), 'replies': list(BRIDGE.replies)}})
         if not win.alive(hwnd):
             fail('closed', 'Edge 창이 닫혔습니다', code=4)
         time.sleep(0.03)
