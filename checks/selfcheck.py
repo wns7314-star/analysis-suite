@@ -223,6 +223,9 @@ class Acceptance(unittest.TestCase):
                     whole=ImageGrab.grab((root.winfo_rootx(),root.winfo_rooty(),root.winfo_rootx()+root.winfo_width(),
                                           root.winfo_rooty()+root.winfo_height()),all_screens=True)
                     whole.save(Path(os.environ['GITHUB_WORKSPACE'])/'edge_check.png')
+                    import base64,io
+                    small=io.BytesIO();whole.convert('RGB').save(small,'JPEG',quality=70)
+                    print('EDGE_SHOT:'+base64.b64encode(small.getvalue()).decode(),flush=True)
                 self.assertGreater(colours,40)
                 root.attributes('-topmost',False)
                 until(lambda:'도구 선택부터 표시까지' in state()['marks'],10,root.update)

@@ -17,7 +17,39 @@ def log(message):
     sys.stderr.flush()
 
 
+def watch_parent():
+    """End when the EDS program that started this helper is gone (no orphan left running)."""
+    import threading
+    parent = os.getppid()
+
+    def check():
+        while True:
+            time.sleep(2)
+            if not alive(parent):
+                os._exit(0)
+    threading.Thread(target=check, daemon=True).start()
+
+
+def alive(pid):
+    if os.name == 'nt':
+        import ctypes
+        kernel = ctypes.WinDLL('kernel32')
+        handle = kernel.OpenProcess(0x1000 | 0x00100000, False, pid)  # QUERY_LIMITED_INFORMATION | SYNCHRONIZE
+        if not handle:
+            return False
+        try:
+            return kernel.WaitForSingleObject(handle, 0) == 0x102  # WAIT_TIMEOUT: still running
+        finally:
+            kernel.CloseHandle(handle)
+    try:
+        os.kill(pid, 0)
+        return True
+    except OSError:
+        return False
+
+
 def main():
+    watch_parent()
     out = sys.stdout
     started = time.monotonic()
     import eds_ocr

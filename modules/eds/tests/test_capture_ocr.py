@@ -200,3 +200,25 @@ class OCRProcess(unittest.TestCase):
                                                    "limit": service.status(job)["limit"], "error": "취소했습니다."})
         finally:
             service.close()
+
+
+class OCRHelperEnds(unittest.TestCase):
+    def test_helper_ends_when_the_program_that_started_it_is_gone(self):
+        """No OCR helper is left running (holding the log) after EDS closes, even if EDS is killed."""
+        import subprocess, sys, time, json, tempfile
+        from pathlib import Path
+        here = Path(__file__).resolve().parents[1]
+        with tempfile.TemporaryDirectory() as t:
+            out = Path(t) / "pid.json"
+            code = ("import sys,json,os;sys.path.insert(0,%r);import ocr_service as s;s.SERVICE._start();"
+                    "open(%r,'w').write(json.dumps(s.SERVICE.process.pid));os._exit(0)") % (str(here), str(out))
+            subprocess.run([sys.executable, "-c", code], check=True, timeout=60)
+            pid = json.loads(out.read_text())
+            end = time.monotonic() + 15
+            while time.monotonic() < end:
+                import ocr_worker
+                if not ocr_worker.alive(pid):
+                    break
+                time.sleep(0.3)
+            import ocr_worker
+            self.assertFalse(ocr_worker.alive(pid))
