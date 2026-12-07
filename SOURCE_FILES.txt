@@ -22,6 +22,8 @@ modules/comparison/group_compare.py
 modules/comparison/group_panel.py
 modules/comparison/guide.json
 modules/comparison/module.json
+modules/comparison/pair_compare.py
+modules/comparison/pair_panel.py
 modules/comparison/panel.py
 modules/eds/COMPARISON_GUIDE_KO.md
 modules/eds/FONT_LICENSE.txt

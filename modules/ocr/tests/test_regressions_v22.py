@@ -164,6 +164,37 @@ class SimpleExcelTests(unittest.TestCase):
         self.assertEqual(root.find(".//s:c[@r='C4']/s:f", NS).text, 'IFERROR(AVERAGE(C2:C3),"")')
         self.assertEqual(root.find("s:dimension", NS).get("ref"), "A1:C4")
 
+    def test_image_first_then_values_by_position(self):
+        """첫 열 = 측정 이미지(이미지 정리 도구와 같은 셀 크기), 옆 = 위치별 값, 그 뒤 = 시료·파일명."""
+        import zipfile
+        from PIL import Image
+        with tempfile.TemporaryDirectory() as tmp:
+            results = self.results()
+            for r, color in zip(results, ("red", "blue")):
+                r.path = Path(tmp) / r.path.name
+                Image.new("RGB", (1000, 600), color).save(r.path)
+            for compact in (True, False):
+                p = Path(tmp) / f"image_{compact}.xlsx"
+                export_excel(results, p, image_cell=(20.0, 100.0), compact=compact)
+                verify_xlsx(p)
+                values, names, root = workbook_values(p)
+                self.assertEqual(values["A1"], "측정 이미지")
+                self.assertEqual(values["B1"], "H1 (nm)")
+                self.assertEqual((values["B2"], values["B3"], values["B4"]), (10, 12, 11))
+                self.assertEqual(values["A4"], "평균")
+                self.assertEqual(values["C1"], "시료번호")
+                self.assertEqual(values["D1" if compact else "E1"], "파일명" if compact else "데이터 이미지")
+                self.assertEqual(values["D2" if compact else "E2"], "1-01.png")
+                rows = {r.get("r"): r for r in root.iter("{%s}row" % NS["s"])}
+                self.assertAlmostEqual(float(rows["2"].get("ht")), 100.0, delta=0.5)
+                col = next(c for c in root.iter("{%s}col" % NS["s"]) if c.get("min") == "1")
+                self.assertAlmostEqual(float(col.get("width")), 20.71, places=1)
+                with zipfile.ZipFile(p) as z:
+                    media = [n for n in z.namelist() if n.startswith("xl/media/")]
+                    drawing = z.read("xl/drawings/drawing1.xml").decode()
+                self.assertEqual(len(media), 2)
+                self.assertIn('<xdr:col>0</xdr:col>', drawing)
+
     def test_detailed_layout_remains_available(self):
         with tempfile.TemporaryDirectory() as tmp:
             p = Path(tmp) / "detail.xlsx"

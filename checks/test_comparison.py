@@ -97,126 +97,117 @@ class ComparisonMath(unittest.TestCase):
             self.assertEqual(json.loads((p/'비교기록.json').read_text('utf-8'))['observation'],'=1+1')
 
 
-class ComparisonWorkflow(unittest.TestCase):
-    def test_real_two_scale_mouse_inspection_and_saved_pair(self):
-        import shutil
-        with tempfile.TemporaryDirectory() as t:
-            project=Project.create(t,'두 단면')
-            files=[Path(t)/name for name in ('정상.png','불량.png')]
-            for f,g in zip(files,sorted(SAMPLES.glob('*.png'))):shutil.copyfile(g,f)
-            project.add_inputs(files)
-            root=tk.Tk();hub=Hub(root,t)
-            try:
-                def choose(key):
-                    hub.tool_tree.selection_set(key);root.update();return hub.active.app
-                met=choose('metrology')
-                for i,file in enumerate(files):
-                    if i:met.open(file,0)
-                    until(lambda:met.future is None,root)
-                    self.assertEqual(met.draft.unit,'nm')
-                    met.apply_button.invoke();root.update()
-                    self.assertEqual(met.draft.scale.x_nm,[1,.5][i])
-                    met.view.want_fit=False;met.view.zoom=1;met.view.ox=met.view.oy=.5
-                    met.view.repaint();root.update()
-                    def click(p):
-                        x,y=met.view.screen(p)
-                        met.view.event_generate('<Button-1>',x=round(x),y=round(y));root.update()
-                    left,top,right,bottom=[(120,95,220,155),(100,70,260,150)][i]
-                    pts=[(left,top),(right,top),(right,bottom),(left,bottom)]
-                    met.mode.set(CD);met.change_mode()
-                    for q in pts[:2]:click(q)
-                    met.mode.set(AREA);met.change_mode()
-                    for q in pts:click(q)
-                    click((left+2,bottom+2));met.undo_point.invoke();met.finish_button.invoke()
-                    self.assertEqual(len(met.draft.rows),2)
-                    met.mode.set(PATH);met.change_mode()
-                    for q in pts[:3]:click(q)
-                    met.finish_button.invoke()
-                    self.assertEqual(measure(*met.draft.rows[2],met.draft.scale)[0],[160,120][i])
-                    met.save_button.invoke();root.update()
-                app=choose('comparison');app.show_pair();root.update()
-                a,b=app.sides
-                self.assertIs(a.view.winfo_toplevel(),root)
-                self.assertEqual((a.path,b.path),tuple(files))
-                self.assertTrue(app.save_button.instate(['disabled']))
-                a.mark((180,120));b.mark((180,120));app.obs.set('상부 폭과 단면적 비교')
-                app.save_button.invoke()
-                def saved():
-                    return [p for p,tool,_ in project.results() if tool=='comparison' and p.suffix=='.json']
-                self.assertEqual(len(saved()),1)
-                self.assertIsNone(json.loads(saved()[0].read_text('utf-8'))['comparison'])
-                for side in (a,b):side.row.current(1);side.update()
-                self.assertEqual(app.obs.get(),'')
-                self.assertIn('-20 nm',app.result.get())
-                app.scale_button.invoke();root.update()
-                self.assertAlmostEqual(a.view.zoom,2*b.view.zoom)
-                for side in (a,b):
-                    pt=(145,110)
-                    for got,expected in zip(side.view.raw(*side.view.screen(pt)),pt):self.assertAlmostEqual(got,expected)
-                app.obs.set('상부 CD');app.save_button.invoke()
-                for side in (a,b):side.row.current(2);side.update()
-                self.assertIn('-2800 nm²',app.result.get());app.save_button.invoke()
-                reports=[json.loads(p.read_text('utf-8')) for p in saved()]
-                area=next(r for r in reports if r['comparison'] and r['comparison']['unit']=='nm²')
-                self.assertEqual((area['comparison']['normal'],area['comparison']['defect']),(6000,3200))
-                self.assertAlmostEqual(area['comparison']['percent'],-46.6666666667)
-                self.assertEqual(area['normal']['calibration']['x_nm'],1)
-                self.assertEqual(area['defect']['measurement']['points'][0],[100,70])
-                self.assertEqual(len({r['normal']['sha256'] for r in reports}),1)
-                for p in saved():
-                    r=json.loads(p.read_text('utf-8'))['comparison']
-                    with (p.parent/'비교표.csv').open(encoding='utf-8-sig') as f:line=list(csv.reader(f))[1]
-                    if r:self.assertAlmostEqual(float(line[11]),r['difference'])
-                    with Image.open(p.parent/'정상부_불량부.png') as im:self.assertEqual(im.size,(1600,634))
-                b.row.current(1);b.update()
-                self.assertTrue(app.save_button.instate(['disabled']))
-                a.row.current(1);a.update();self.assertEqual(app.obs.get(),'상부 CD')
-                choose('metrology');choose('comparison')
-                self.assertEqual(a.row.current(),1)
-                # A changed source cannot silently inherit its old physical calibration.
-                Image.new('RGB',(900,480),'red').save(files[1])
-                app.save_button.invoke();self.assertIn('원본이 변경',app.status.get())
-                self.assertEqual(len(saved()),3)
-                app.panel_shown()
-                self.assertFalse(b.records)
-                path=next(project.output_dir('metrology').glob('*/측정기록.json'))
-                raw=json.loads(path.read_text('utf-8'));raw['measurements'][0]['value']+=7
-                path.write_text(json.dumps(raw),'utf-8')
-                _,errors=read_records(project);self.assertEqual(len(errors),1)
-                hub.help_button.invoke();root.update()
-                self.assertEqual(hub.guide.current_tool.get(),'정상·불량 이미지 비교')
-            finally:
-                with patch('tkinter.messagebox.askyesno',return_value=True):hub.request_close()
+class OverlayComparison(unittest.TestCase):
+    """Two images of the same place: align, overlay, difference, paired measurements."""
 
-    def test_multiframe_visual_observation_and_reset(self):
-        with tempfile.TemporaryDirectory() as tmp:
-            project=Project.create(tmp,'프레임 비교')
-            file=Path(tmp)/'두 단면.tif'
-            a=Image.new('RGB',(120,90),'gray')
-            a.save(file,save_all=True,append_images=[Image.new('RGB',(120,90),'white')])
-            project.add_inputs([file])
-            root=tk.Tk();hub=Hub(root,tmp)
+    def pictures(self,folder):
+        import shutil
+        a,b=Path(folder)/'정상.png',Path(folder)/'불량.png'
+        src=sorted(SAMPLES.glob('*.png'))
+        shutil.copyfile(src[0],a)
+        with Image.open(src[0]) as im:                           # the same place, taken a little off, with a bump
+            from PIL import ImageDraw
+            moved=Image.new('RGB',im.size,(70,74,80));moved.paste(im.convert('RGB').crop((0,0,im.width-12,im.height)),(12,-5))
+            moved.paste(im.convert('RGB').crop((0,385,im.width,im.height)),(0,385))  # the footer stays put
+            ImageDraw.Draw(moved).ellipse((300,120,360,170),fill=(200,205,205))
+            moved.save(b)
+        return a,b
+
+    def test_alignment_difference_values_and_saved_record(self):
+        import pair_compare as pc
+        from suite import case_results as cr
+        from suite.case_pptx import build_pptx
+        with tempfile.TemporaryDirectory() as t:
+            project=Project.create(t,'겹쳐 비교')
+            a_path,b_path=self.pictures(t)
+            a,b=pc.open_picture(a_path),pc.open_picture(b_path)
+            (dx,dy),score=pc.auto_align(a,b)
+            self.assertAlmostEqual(dx,-12,delta=1.5);self.assertAlmostEqual(dy,5,delta=1.5)
+            aligned,mask=pc.warp_b(a,b,1.0,(dx,dy))
+            _,same=pc.difference(a.image,a.image,Image.new('L',a.image.size,255),30)
+            self.assertEqual(same,0)
+            _,moved=pc.difference(a.image,b.image.convert('RGB'),Image.new('L',a.image.size,255),30)
+            _,fixed=pc.difference(a.image,aligned,mask,30)
+            self.assertLess(fixed,moved)                             # lining up removes most of the difference
+            # Scale: px until known, nm with a scale; the B ratio follows the two scales.
+            row=pc.PairRow('가로',[[100,70],[260,70]],[[112,65],[292,65]])
+            self.assertEqual(pc.row_values(row,a,b)[:2],(160,180))
+            a.scale=Scale.make('bar',[(620,454),(820,454)],100,'nm')
+            b.scale=Scale.make('bar',[(620,454),(720,454)],100,'nm')
+            self.assertEqual(pc.ratio_of(a,b),2.0)
+            va,vb,diff,pct=pc.row_values(row,a,b)
+            self.assertAlmostEqual(va,80);self.assertAlmostEqual(vb,180);self.assertAlmostEqual(pct,125)
+            b.scale=None
+            self.assertIsNone(pc.row_values(row,a,b)[2])               # nm vs px: no difference computed
+            b.scale=a.scale
+            folder,percent,table=pc.save_pair(project,a,b,1.0,(dx,dy),[row,pc.PairRow('세로',[[180,70],[180,150]],None)],76.5,'측벽 두꺼움')
+            self.assertEqual({f.name for f in folder.iterdir()},{'나란히.png','겹쳐보기.png','차이_강조.png','측정값_비교.csv','겹쳐비교기록.json'})
+            record=json.loads((folder/'겹쳐비교기록.json').read_text('utf-8'))
+            self.assertEqual(record['alignment']['offset_px'],[dx,dy])
+            self.assertEqual(record['measurements'][0]['percent'],12.5)
+            self.assertIsNone(record['measurements'][1]['b_value'])
+            with (folder/'측정값_비교.csv').open(encoding='utf-8-sig') as f:
+                rows=list(csv.reader(f))
+            self.assertEqual(rows[1][6],'10.0')
+            status=cr.case_status(project)['comparison']
+            self.assertTrue(status['done'])
+            self.assertIn('가장 큰 변화 #1 +12.5%',status['summary'])
+            from openpyxl import load_workbook
+            self.assertIn('두 장 겹쳐 비교',load_workbook(cr.build_report(project)).sheetnames)
+            from pptx import Presentation
+            text=' '.join(sh.text_frame.text for slide in Presentation(build_pptx(project)).slides for sh in slide.shapes if sh.has_text_frame)
+            self.assertIn('같은 위치 정상·불량 두 장 비교',text)
+            Image.new('RGB',(5,5)).save(a_path)                        # original changed: not saved with old data
+            with self.assertRaises(ValueError):
+                pc.save_pair(project,a,b,1.0,(dx,dy),[],76.5,'')
+
+    def test_screen_align_modes_measure_import_and_save(self):
+        with tempfile.TemporaryDirectory() as t:
+            project=Project.create(t,'겹쳐 화면')
+            a_path,b_path=self.pictures(t)
+            project.add_inputs([a_path,b_path])
+            # A direct-measurement record for both pictures (as 직접 측정 saves it).
+            sys.path.insert(0,str(BASE/'modules/metrology'))
+            from measure_io import export,load_raster
+            from types import SimpleNamespace
+            for path,points in ((a_path,[(100,110),(260,110)]),(b_path,[(112,105),(272,105)])):
+                raster,digest,_=load_raster(path,0)
+                state=SimpleNamespace(scale=Scale.make('bar',[(620,454),(820,454)],100,'nm'),dirty=False,
+                                      rows=[(CD,'가로',points)],footer={})
+                export(project,path,0,digest,raster,state)
+            root=tk.Tk();root.geometry('1400x900');hub=Hub(root,t)
             try:
                 hub.tool_tree.selection_set('comparison');root.update()
                 app=hub.active.app;app.show_pair();root.update()
-                left,right=app.sides
-                app.obs.set('같은 프레임');self.assertTrue(app.save_button.instate(['disabled']))
-                right.pages.current(1);right.pages.event_generate('<<ComboboxSelected>>');root.update()
-                self.assertEqual(right.page,2);self.assertEqual(app.obs.get(),'')
-                app.obs.set('두 번째 프레임의 밝기가 다릅니다.')
-                self.assertTrue(app.scale_button.instate(['disabled']))
-                self.assertFalse(app.save_button.instate(['disabled']))
-                app.save_button.invoke()
-                report=next(project.output_dir('comparison').glob('*/비교기록.json'))
-                data=json.loads(report.read_text('utf-8'))
-                self.assertEqual((data['normal']['frame'],data['defect']['frame']),(1,2))
-                self.assertEqual(data['normal']['sha256'],data['defect']['sha256'])
+                p=app.pair
+                self.assertEqual((p.a.path,p.b.path),(a_path,b_path))     # the first two images are picked
+                self.assertAlmostEqual(p.offset[0],-12,delta=1.5)
+                self.assertIn('직접 측정 기록의 축척',p.info['a'].get())
+                def click(side,point):
+                    q=point if side=='a' else p.b_to_a(point)
+                    x,y=p.to_screen(q);p.click(side,x,y);root.update()
+                p.axis.set('세로')
+                click('a',(180,70));click('a',(180,150))
+                self.assertIn('이제 B에서',p.status.get())
+                click('b',(192,62));click('b',(192,150))
+                self.assertEqual(p.table.item('1','values')[:2],('40 nm','44 nm'))
+                self.assertEqual(p.table.item('1','values')[3],'+10.0%')
+                for mode in ('겹쳐 보기','밀어 보기','차이 강조','나란히'):
+                    p.mode.set(mode);p.mode_changed();root.update()
+                    self.assertIsNotNone(p.views['o' if mode!='나란히' else 'a'].photo)
+                self.assertIn('밝기 차이가 큰 부분',p.result.get())
+                p.nudge(1,0);self.assertAlmostEqual(p.offset[0],-11,delta=1.5)
+                p.auto_align()
+                p.import_records()
+                self.assertEqual(len(p.table.get_children()),2)
+                self.assertEqual(p.table.item('2','values')[:2],('80 nm','80 nm'))
+                p.note.set('측벽 기울기 차이')
+                folder=p.save()
+                record=json.loads((folder/'겹쳐비교기록.json').read_text('utf-8'))
+                self.assertEqual(len(record['measurements']),2)
+                self.assertEqual(record['note'],'측벽 기울기 차이')
                 with patch('tkinter.messagebox.askyesno',return_value=True):hub.reset_button.invoke()
-                self.assertFalse(report.is_file())  # 작업 화면 초기화 starts over; the record is kept in the backup
-                self.assertTrue(any((project.folder/'초기화 전 보관').rglob('비교기록.json')))
-                hub.tool_tree.selection_set('comparison');root.update()
-                self.assertEqual(hub.active.app.obs.get(),'')
-                self.assertEqual(hub.active.app.sides[1].page,1)
+                self.assertEqual(list(project.output_dir('comparison').glob('*/겹쳐비교기록.json')),[])
             finally:
                 with patch('tkinter.messagebox.askyesno',return_value=True):hub.request_close()
 

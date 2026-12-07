@@ -322,6 +322,25 @@ def build_pptx(project, titles=None, purpose=None):
         if rec.get("observation"):
             _text(s, MARGIN, BODY_TOP - Inches(0.05), BODY_W, Inches(0.3), "관찰 · " + rec["observation"], size=10, color=MUTED)
 
+    # 5c. two images of the same place
+    overlays = cr.overlay_records(project)
+    if overlays:
+        rec = overlays[-1]
+        rows = cr.overlay_rows(rec)
+        s = deck.slide("같은 위치 정상·불량 두 장 비교",
+                       f"정상 A {rec['a']['file']}와 불량 B {rec['b']['file']}를 겹쳐 차이를 보고 같은 부분을 측정",
+                       cr.overlay_summary(rec) + (f" · {rec['note']}" if rec.get("note") else ""))
+        table_h = Inches(0.32) * (min(len(rows), 5) + 1) if rows else 0
+        pic_h = int(BODY_H - table_h - (Inches(0.2) if rows else 0))
+        half = int((BODY_W - Inches(0.2)) / 2)
+        for i, name in enumerate(("나란히.png", "차이_강조.png")):
+            picture = rec["_folder"] / name
+            if picture.is_file():
+                _picture(s, str(picture), MARGIN + i * (half + int(Inches(0.2))), BODY_TOP, half, pic_h)
+        if rows:
+            _table(s, MARGIN, SLIDE_H - Inches(0.45) - table_h, BODY_W, ["번호", "방향", "정상 A", "불량 B", "차이", "변화율"],
+                   rows[:5], widths=[0.8, 1.0, 2.4, 2.4, 1.6, 1.4], size=10)
+
     # 5b. normal vs defect over many images
     groups = cr.group_comparison_records(project)
     if groups:

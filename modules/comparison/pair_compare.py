@@ -1,0 +1,268 @@
+"""Two images of the same place (normal A, defect B): line them up, look for differences,
+measure the same features on both and compare the values.
+
+Coordinates: every point is kept in its own image's original pixels.  Alignment maps B
+onto A:  A = ratio · B + offset   (ratio = B nm/px ÷ A nm/px when both scales are known).
+"""
+from __future__ import annotations
+
+import csv
+import hashlib
+import json
+import math
+import shutil
+import uuid
+from dataclasses import dataclass, field
+from datetime import datetime
+from pathlib import Path
+
+import numpy as np
+from PIL import Image, ImageDraw, ImageFont
+
+from measure_math import AXES, Scale, measure, segments
+
+DISTANCE = 'CD · 거리'
+RECORD = '겹쳐비교기록.json'
+FOOTER = 0.2    # bottom part of SEM images (scale bar, text) left out of alignment and difference
+
+
+@dataclass
+class Picture:
+    path: Path
+    digest: str
+    image: Image.Image
+    scale: Scale | None = None
+    scale_source: str = '축척 없음 · 값은 px'
+
+    @property
+    def unit(self):
+        return 'nm' if self.scale else 'px'
+
+
+def open_picture(path, records=None):
+    """The image (first frame) and its scale: the latest direct-measurement record, if any."""
+    from measure_io import load_raster
+    path = Path(path)
+    image, digest, _ = load_raster(path, 0)
+    picture = Picture(path, digest, image)
+    for record in (records or {}).get((digest, 1, image.size), [])[:1]:
+        picture.scale = record.scale
+        picture.scale_source = f'직접 측정 기록의 축척 ({record.scale.x_nm:.4g} nm/px)'
+    return picture
+
+
+def footer_scale(image):
+    """Scale from the SEM footer when exactly one scale bar is read (None otherwise)."""
+    from scale_footer import analyze_footer
+    found = analyze_footer(image)
+    candidates = found.get('candidates') or []
+    if len(candidates) != 1:
+        return None
+    c = candidates[0]
+    try:
+        return Scale.make('스케일바 양 끝', c['points'], c['value'], c['unit'])
+    except ValueError:
+        return None
+
+
+# --------------------------------------------------------------------------- alignment
+def _gray(image, size=None):
+    gray = image.convert('L')
+    if size:
+        gray = gray.resize(size, Image.Resampling.BILINEAR)
+    array = np.asarray(gray, dtype=np.float32)
+    return array[: max(8, int(array.shape[0] * (1 - FOOTER)))]
+
+
+def ratio_of(a: Picture, b: Picture):
+    if a.scale and b.scale:
+        return b.scale.x_nm / a.scale.x_nm
+    return 1.0
+
+
+def auto_align(a: Picture, b: Picture, ratio=None):
+    """Offset (dx, dy) in A pixels so that A = ratio·B + offset, and a 0..1 match score."""
+    import cv2
+    ratio = ratio_of(a, b) if ratio is None else ratio
+    work = min(1.0, 1600 / max(a.image.size))     # phase correlation on at most 1600 px
+    asize = (max(8, round(a.image.width * work)), max(8, round(a.image.height * work)))
+    bsize = (max(8, round(b.image.width * ratio * work)), max(8, round(b.image.height * ratio * work)))
+    ga, gb = _gray(a.image, asize), _gray(b.image, bsize)
+    h, w = max(ga.shape[0], gb.shape[0]), max(ga.shape[1], gb.shape[1])
+    pa = np.zeros((h, w), np.float32)
+    pb = np.zeros((h, w), np.float32)
+    pa[:ga.shape[0], :ga.shape[1]] = ga - ga.mean()
+    pb[:gb.shape[0], :gb.shape[1]] = gb - gb.mean()
+    window = cv2.createHanningWindow((w, h), cv2.CV_32F)
+    (sx, sy), score = cv2.phaseCorrelate(pa, pb, window)
+    # pb is pa moved by (sx, sy): a feature at A x sits at B·ratio x + sx, so A = ratio·B − shift.
+    return (-sx / work, -sy / work), float(score)
+
+
+def warp_b(a: Picture, b: Picture, ratio, offset):
+    """B drawn on A's pixel grid, and where B covers A (mask 255)."""
+    k = 1.0 / ratio
+    data = (k, 0, -offset[0] * k, 0, k, -offset[1] * k)   # B = (A − offset) / ratio
+    aligned = b.image.transform(a.image.size, Image.Transform.AFFINE, data, Image.Resampling.BILINEAR,
+                                fillcolor=(0, 0, 0))
+    mask = Image.new('L', b.image.size, 255).transform(a.image.size, Image.Transform.AFFINE, data,
+                                                       Image.Resampling.NEAREST, fillcolor=0)
+    return aligned, mask
+
+
+def difference(a_image, aligned, mask, threshold):
+    """Pixels whose brightness differs by more than `threshold` (0–255) where both images exist,
+    left out the footer; and their share of the compared area in %."""
+    ga = np.asarray(a_image.convert('L'), dtype=np.int16)
+    gb = np.asarray(aligned.convert('L'), dtype=np.int16)
+    m = np.asarray(mask) > 0
+    m[int(m.shape[0] * (1 - FOOTER)):] = False
+    # A light blur keeps noise and one-pixel misalignment from counting as a difference.
+    import cv2
+    diff = cv2.GaussianBlur(np.abs(ga - gb).astype(np.uint8), (5, 5), 0)
+    changed = (diff > threshold) & m
+    area = int(m.sum())
+    return changed, (changed.sum() / area * 100 if area else None)
+
+
+# --------------------------------------------------------------------------- measurements
+@dataclass
+class PairRow:
+    axis: str = AXES[2]
+    a: list | None = None          # two points in A pixels
+    b: list | None = None          # two points in B pixels
+    source: str = '이 화면'
+
+
+def line_value(points, axis, scale):
+    if not points:
+        return None
+    if scale:
+        return measure(DISTANCE, axis, points, scale)[0]
+    (p, q), = segments(DISTANCE, axis, points)
+    return math.hypot(q[0] - p[0], q[1] - p[1])
+
+
+def row_values(row: PairRow, a: Picture, b: Picture):
+    va = line_value(row.a, row.axis, a.scale)
+    vb = line_value(row.b, row.axis, b.scale)
+    diff = pct = None
+    if va is not None and vb is not None and a.unit == b.unit:
+        diff = vb - va
+        pct = diff / va * 100 if va else None
+    return va, vb, diff, pct
+
+
+def fmt(value, unit):
+    if value is None:
+        return '-'
+    if unit == 'nm' and abs(value) >= 1000:
+        return f'{value / 1000:.4g} µm'
+    return f'{value:.4g} {unit}'
+
+
+def rows_from_records(records, a: Picture, b: Picture):
+    """Lines saved in 직접 측정 for these two images, paired by their number."""
+    def lines(picture):
+        found = records.get((picture.digest, 1, picture.image.size), [])
+        return [r for r in found[0].rows if len(r['points']) == 2] if found else []
+    la, lb = lines(a), lines(b)
+    out = []
+    for i in range(max(len(la), len(lb))):
+        ra = la[i] if i < len(la) else None
+        rb = lb[i] if i < len(lb) else None
+        axis = (ra or rb)['axis'] or AXES[2]
+        out.append(PairRow(axis, ra['points'] if ra else None, rb['points'] if rb else None, '직접 측정 기록'))
+    return out
+
+
+# --------------------------------------------------------------------------- pictures to save
+def draw_lines(image, lines, color, to_image=lambda p: p):
+    out = image.convert('RGB').copy()
+    draw = ImageDraw.Draw(out)
+    pen = max(1, round(min(out.size) / 400))
+    font = ImageFont.load_default(size=max(12, pen * 9))
+    for number, axis, points, label in lines:
+        if not points:
+            continue
+        (p, q), = segments(DISTANCE, axis, [to_image(points[0]), to_image(points[1])])
+        draw.line([p, q], fill=color, width=pen)
+        for x, y in (p, q):
+            draw.ellipse((x - 2 * pen, y - 2 * pen, x + 2 * pen, y + 2 * pen), outline=color, width=pen)
+        text = f'{number}  {label}'.replace('µm', 'um')
+        box = draw.textbbox((0, 0), text, font=font)
+        tx = max(0, min(q[0] + 4, out.width - box[2] - 6))
+        ty = max(0, min(q[1] + 4, out.height - box[3] - 5))
+        draw.rectangle((tx, ty, tx + box[2] + 4, ty + box[3] + 3), fill='#15150c')
+        draw.text((tx + 2, ty + 1), text, fill='white', font=font)
+    return out
+
+
+def side_by_side(left, right, titles):
+    height = max(left.height, right.height)
+    gap = max(8, left.width // 100)
+    band = max(28, height // 25)
+    out = Image.new('RGB', (left.width + right.width + gap, height + band), 'white')
+    out.paste(left, (0, band))
+    out.paste(right, (left.width + gap, band))
+    draw = ImageDraw.Draw(out)
+    font = ImageFont.load_default(size=max(14, band * 2 // 3))
+    draw.text((4, 2), titles[0], fill='#19796b', font=font)
+    draw.text((left.width + gap + 4, 2), titles[1], fill='#c0532f', font=font)
+    return out
+
+
+def highlight(a_image, changed):
+    base = np.asarray(a_image.convert('L').convert('RGB'), dtype=np.float32) * 0.75
+    base[changed] = base[changed] * 0.3 + np.array([230, 40, 40]) * 0.7
+    return Image.fromarray(base.astype(np.uint8))
+
+
+def save_pair(project, a: Picture, b: Picture, ratio, offset, rows, threshold, note):
+    for picture in (a, b):
+        with picture.path.open('rb') as f:
+            if hashlib.file_digest(f, 'sha256').hexdigest() != picture.digest:
+                raise ValueError(f'{picture.path.name} 원본이 바뀌었습니다. 다시 선택하세요.')
+    aligned, mask = warp_b(a, b, ratio, offset)
+    changed, percent = difference(a.image, aligned, mask, threshold)
+    table = []
+    for n, row in enumerate(rows, 1):
+        va, vb, diff, pct = row_values(row, a, b)
+        table.append(dict(number=n, axis=row.axis, source=row.source, a_points=row.a, b_points=row.b,
+                          a_value=va, b_value=vb, unit_a=a.unit, unit_b=b.unit, difference=diff, percent=pct))
+    root = project.output_dir('comparison')
+    ident = uuid.uuid4().hex
+    target = root / (datetime.now().strftime('%Y%m%d_%H%M%S') + '_겹쳐_' + ident[:6])
+    temp = root / ('.' + ident)
+    temp.mkdir(parents=True)
+    try:
+        a_lines = [(t['number'], t['axis'], t['a_points'], fmt(t['a_value'], a.unit)) for t in table]
+        b_lines = [(t['number'], t['axis'], t['b_points'], fmt(t['b_value'], b.unit)) for t in table]
+        left = draw_lines(a.image, a_lines, '#25e4cf')
+        right = draw_lines(b.image, b_lines, '#ff9f5a')
+        side_by_side(left, right, (f'정상부 A · {a.path.name}', f'불량부 B · {b.path.name}')).save(temp / '나란히.png')
+        Image.blend(a.image.convert('RGB'), Image.composite(aligned, a.image.convert('RGB'), mask), 0.5).save(temp / '겹쳐보기.png')
+        highlight(a.image, changed).save(temp / '차이_강조.png')
+        with (temp / '측정값_비교.csv').open('w', newline='', encoding='utf-8-sig') as f:
+            w = csv.writer(f)
+            w.writerow(['번호', '방향', '정상 A', 'A 단위', '불량 B', 'B 단위', '차이(B−A)', '변화율(%)', '출처'])
+            for t in table:
+                w.writerow([t['number'], t['axis'], '' if t['a_value'] is None else t['a_value'], t['unit_a'],
+                            '' if t['b_value'] is None else t['b_value'], t['unit_b'],
+                            '' if t['difference'] is None else t['difference'],
+                            '' if t['percent'] is None else t['percent'], t['source']])
+        record = dict(schema=1, kind='overlay', case_id=project.id, created=datetime.now().isoformat(timespec='seconds'),
+                      a=dict(file=a.path.name, path=str(a.path), sha256=a.digest, size_px=list(a.image.size),
+                             scale_nm_px=a.scale.x_nm if a.scale else None, scale_source=a.scale_source),
+                      b=dict(file=b.path.name, path=str(b.path), sha256=b.digest, size_px=list(b.image.size),
+                             scale_nm_px=b.scale.x_nm if b.scale else None, scale_source=b.scale_source),
+                      alignment=dict(ratio=ratio, offset_px=list(offset), definition='A = ratio·B + offset'),
+                      difference=dict(threshold=threshold, changed_percent=percent,
+                                      definition='밝기 차이가 기준보다 큰 면적(하단 정보 영역 제외)'),
+                      measurements=table, note=note, difference_definition='불량 B − 정상 A')
+        (temp / RECORD).write_text(json.dumps(record, ensure_ascii=False, indent=2, allow_nan=False), 'utf-8')
+        temp.rename(target)
+    finally:
+        if temp.exists():
+            shutil.rmtree(temp)
+    return target, percent, table

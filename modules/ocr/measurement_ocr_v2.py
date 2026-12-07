@@ -1766,7 +1766,10 @@ def _write_workbook(
     results: Sequence[ImageScanResult],
     template: MeasurementTemplate | None,
     compact: bool = True,
+    image_cell: tuple[float, float] | None = None,
 ) -> tuple[int, int, int]:
+    """image_cell = (column width, row height) puts each measured image in the first column,
+    with its values beside it (same cell sizes as the image→Excel tool)."""
     try:
         import xlsxwriter
         from xlsxwriter.utility import xl_col_to_name
@@ -1854,23 +1857,52 @@ def _write_workbook(
 
         sheet = workbook.add_worksheet("측정 데이터")
         fixed = ["시료번호", "파일명"] if compact else ["시료번호", "이미지 순번", "데이터 이미지"]
-        data_start = len(fixed)
         measurement_headers = [
             f"{column.label} ({units[column.key][0]})"
             for column in columns
         ]
         tail = [] if compact else ["판독상태", "검토 필요 수", "소요시간(초)", "원본 경로"]
-        headings = fixed + measurement_headers + tail
+        if image_cell:
+            # Image first, its values right beside it, then the file details.
+            data_start = 1
+            fixed_start = 1 + len(columns)
+            headings = ["측정 이미지"] + measurement_headers + fixed + tail
+        else:
+            data_start = len(fixed)
+            fixed_start = 0
+            headings = fixed + measurement_headers + tail
+        tail_start = (fixed_start + len(fixed)) if image_cell else data_start + len(columns)
         for col, heading in enumerate(headings):
             sheet.write_string(0, col, heading, header)
+        thumbs = tempfile.TemporaryDirectory(prefix="ocr_excel_images_") if image_cell else None
+        if image_cell:
+            cell_w = int(image_cell[0] * 7 + 0.5) + 5 if image_cell[0] >= 1 else int(image_cell[0] * 12 + 0.5)
+            cell_h = int(4.0 / 3.0 * image_cell[1])
 
         for row, result in enumerate(selected, 1):
-            sheet.write_string(row, 0, result.sample_id, center)
+            if image_cell:
+                sheet.set_row(row, image_cell[1])
+                sheet.write_blank(row, 0, None, center)
+                try:
+                    from PIL import Image as _Image, ImageOps as _ImageOps
+                    with _Image.open(result.path) as source:
+                        picture = _ImageOps.exif_transpose(source).convert("RGB")
+                    width, height = picture.size
+                    # Keep twice the cell's pixels: sharp when zoomed, small file.
+                    picture.thumbnail((max(1, cell_w * 2), max(1, cell_h * 2)))
+                    thumb = Path(thumbs.name) / f"{row:06d}.png"
+                    picture.save(thumb, "PNG")
+                    sheet.insert_image(row, 0, str(thumb), {
+                        "x_scale": cell_w / picture.width, "y_scale": cell_h / picture.height,
+                        "object_position": 1, "description": result.path.name})
+                except Exception:
+                    sheet.write_string(row, 0, "이미지 열기 실패", warning)
+            sheet.write_string(row, fixed_start, result.sample_id, center)
             if compact:
-                sheet.write_string(row, 1, result.path.name, normal)
+                sheet.write_string(row, fixed_start + 1, result.path.name, normal)
             else:
-                sheet.write_number(row, 1, result.image_index, center)
-                sheet.write_string(row, 2, result.path.name, normal)
+                sheet.write_number(row, fixed_start + 1, result.image_index, center)
+                sheet.write_string(row, fixed_start + 2, result.path.name, normal)
             by_key = {
                 detection.column_key: detection
                 for detection in result.included_detections
@@ -1892,7 +1924,6 @@ def _write_workbook(
                         warning if detection else measurement_number_format("0"),
                     )
             if not compact:
-                tail_start = data_start + len(columns)
                 result_review = sum(d.status != "정상" for d in result.included_detections)
                 status_fmt = warning if result.status != "정상" else center
                 sheet.write_string(row, tail_start, result.status, status_fmt)
@@ -1902,9 +1933,10 @@ def _write_workbook(
 
         average_row = len(selected) + 1
         sheet.write_string(average_row, 0, "평균", average)
-        sheet.write_blank(average_row, 1, None, average)
-        if not compact:
-            sheet.write_string(average_row, 2, "숫자 셀 기준", average)
+        if not image_cell:
+            sheet.write_blank(average_row, 1, None, average)
+            if not compact:
+                sheet.write_string(average_row, 2, "숫자 셀 기준", average)
         for offset, column in enumerate(columns):
             col = data_start + offset
             unit_consistent = units[column.key][1]
@@ -1932,14 +1964,20 @@ def _write_workbook(
                 sheet.write_string(average_row, col, reason, warning)
         sheet.set_row(0, 26)
         sheet.set_row(average_row, 24)
-        sheet.set_column(0, 0, 16)
-        sheet.set_column(data_start - 1, data_start - 1, 34)
-        if not compact:
-            sheet.set_column(1, 1, 12)
+        if image_cell:
+            sheet.set_column(0, 0, image_cell[0])
+            sheet.set_column(fixed_start, fixed_start, 16)
+            sheet.set_column(fixed_start + len(fixed) - 1, fixed_start + len(fixed) - 1, 34)
+            if not compact:
+                sheet.set_column(fixed_start + 1, fixed_start + 1, 12)
+        else:
+            sheet.set_column(0, 0, 16)
+            sheet.set_column(data_start - 1, data_start - 1, 34)
+            if not compact:
+                sheet.set_column(1, 1, 12)
         if columns:
             sheet.set_column(data_start, data_start + len(columns) - 1, 19)
         if not compact:
-            tail_start = data_start + len(columns)
             sheet.set_column(tail_start, tail_start + 2, 15)
             sheet.set_column(tail_start + 3, tail_start + 3, 60)
         sheet.freeze_panes(1, data_start)
@@ -2160,6 +2198,7 @@ def export_excel(
     template: MeasurementTemplate | None = None,
     overwrite: bool = False,
     compact: bool = True,
+    image_cell: tuple[float, float] | None = None,
 ) -> ExportSummary:
     destination = Path(output_path).expanduser().resolve()
     if destination.suffix.lower() != ".xlsx":
@@ -2174,7 +2213,7 @@ def export_excel(
     temporary = Path(temporary_name)
     try:
         measurement_count, review_count, column_count = _write_workbook(
-            temporary, results, template, compact=compact
+            temporary, results, template, compact=compact, image_cell=image_cell
         )
         verify_xlsx(temporary)
         os.replace(temporary, destination)

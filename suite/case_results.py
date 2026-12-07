@@ -182,6 +182,41 @@ def group_comparison_records(project):
     return out
 
 
+def overlay_records(project):
+    """Two images of the same place compared by overlay and paired measurements, oldest first."""
+    out = []
+    for path in _files(project, "comparison", "*/겹쳐비교기록.json"):
+        data = _json(path)
+        if isinstance(data, dict) and data.get("kind") == "overlay":
+            data["_folder"] = path.parent
+            out.append(data)
+    return out
+
+
+def overlay_summary(record):
+    parts = []
+    pct = (record.get("difference") or {}).get("changed_percent")
+    if isinstance(pct, (int, float)):
+        parts.append(f"차이 면적 {pct:.1f}%")
+    rows = [t for t in record.get("measurements") or [] if isinstance(t.get("percent"), (int, float))]
+    if rows:
+        top = max(rows, key=lambda t: abs(t["percent"]))
+        parts.append(f"측정 {len(record['measurements'])}개 · 가장 큰 변화 #{top['number']} {top['percent']:+.1f}%")
+    elif record.get("measurements"):
+        parts.append(f"측정 {len(record['measurements'])}개")
+    return "두 장 겹쳐 비교 · " + (" · ".join(parts) if parts else "관찰 기록")
+
+
+def overlay_rows(record):
+    def value(v, unit):
+        return "-" if not isinstance(v, (int, float)) else f"{_fmt(v)} {unit}"
+    return [[str(t.get("number", "")), t.get("axis", ""), value(t.get("a_value"), t.get("unit_a", "")),
+             value(t.get("b_value"), t.get("unit_b", "")),
+             f"{t['difference']:+.4g}" if isinstance(t.get("difference"), (int, float)) else "-",
+             f"{t['percent']:+.1f}%" if isinstance(t.get("percent"), (int, float)) else "-"]
+            for t in record.get("measurements") or []]
+
+
 LEVEL_LABEL = {"diff": "차이 있음", "minor": "유의하나 변화 작음", "trend": "차이 경향", "same": "차이 없음",
                "na": "비교 불가"}
 
@@ -299,9 +334,15 @@ def case_status(project):
     put("eds", eds_any, eds_summary(eds[-1]) if eds else f"보고서 {eds_any}개")
     cmp_records = comparison_records(project)
     groups = group_comparison_records(project)
+    overlays = overlay_records(project)
     summary = ""
-    if groups and (not cmp_records or groups[-1]["_folder"].stat().st_mtime >= cmp_records[-1]["_folder"].stat().st_mtime):
+    newest = max([(r["_folder"].stat().st_mtime, kind, r) for kind, records in
+                  (("group", groups[-1:]), ("overlay", overlays[-1:]), ("pair", cmp_records[-1:])) for r in records],
+                 key=lambda x: x[0], default=None)
+    if newest and newest[1] == "group":
         summary = groups[-1]["conclusion"].get("headline", "")
+    elif newest and newest[1] == "overlay":
+        summary = overlay_summary(overlays[-1])
     elif cmp_records:
         c = cmp_records[-1].get("comparison") or {}
         if c:
@@ -309,7 +350,7 @@ def case_status(project):
                        + (f" ({_fmt(c.get('percent'), 1)}%)" if c.get("percent") is not None else ""))
         else:
             summary = "영상 관찰 기록"
-    put("comparison", len(cmp_records) + len(groups), summary)
+    put("comparison", len(cmp_records) + len(groups) + len(overlays), summary)
     didov = didov_records(project)
     if didov:
         try:
@@ -611,6 +652,35 @@ def build_report(project, titles=None, purpose=None):
                 if picture.is_file():
                     c.write(r_i + 1, 0, "최근 비교 이미지", h2)
                     c.insert_image(r_i + 2, 0, str(picture), {"x_scale": 0.55, "y_scale": 0.55})
+
+            # 5c. two images of the same place
+            overlays = overlay_records(project)
+            if overlays:
+                g = book.add_worksheet("두 장 겹쳐 비교")
+                rec = overlays[-1]
+                g.set_column(0, 1, 8)
+                g.set_column(2, 3, 18)
+                g.set_column(4, 5, 12)
+                g.write(0, 0, "같은 위치 두 장 비교 (차이 = 불량 B − 정상 A)", h2)
+                g.write(1, 0, "결론 · " + overlay_summary(rec), book.add_format({"bold": True, "font_color": "#A50034"}))
+                g.write(2, 0, f"정상 A {rec['a']['file']} · 불량 B {rec['b']['file']} · {rec.get('note') or ''}", note)
+                for col, name in enumerate(["번호", "방향", "정상 A", "불량 B", "차이", "변화율"]):
+                    g.write(4, col, name, head)
+                rows = overlay_rows(rec)
+                for r_i, values in enumerate(rows, 5):
+                    for col, v in enumerate(values):
+                        g.write(r_i, col, v, cell)
+                r_i = 6 + len(rows)
+                for name in ("나란히.png", "차이_강조.png"):
+                    picture = rec["_folder"] / name
+                    if picture.is_file():
+                        from PIL import Image as _Image
+                        with _Image.open(picture) as im:
+                            k = min(1.0, 900 / im.width)
+                            rows_used = int(im.height * k / 20) + 2
+                        g.insert_image(r_i, 0, str(picture), {"x_scale": k, "y_scale": k})
+                        r_i += rows_used
+                _print_setup(g, 4)
 
             # 5b. normal vs defect over many images
             if groups:
