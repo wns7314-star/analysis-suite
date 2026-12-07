@@ -65,7 +65,7 @@ async function init(){config=await api('init');$('#version').textContent='v'+con
 }
 async function setupProjectFiles() {
  if (!config.analysis_project) return;
- document.title = config.analysis_project + ' · EDS 성분 분석';
+ document.title = config.analysis_project + ' · EDS 성분 분석' + (new URLSearchParams(location.search).get('win') ? ' · ' + new URLSearchParams(location.search).get('win') : '');  // the token lets the host find its Edge window
  const panel = document.createElement('div');
  panel.className = 'card suite-project';
  const name = document.createElement('strong');
