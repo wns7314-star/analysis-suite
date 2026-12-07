@@ -141,6 +141,7 @@ class PairRow:
     confirmed: bool = False        # user confirmed the pair although the kinds differ
     match: str = 'user'            # 'user': paired by the user · 'position': same place after alignment · '': not paired
     pair_note: str = ''            # why a measurement was left without a partner
+    auto: bool = False             # paired (or left alone) by place from 직접 측정 기록: redone when the alignment changes
 
     @property
     def axis_a(self):
@@ -238,7 +239,11 @@ def rows_from_records(records, a: Picture, b: Picture, ratio=1.0, offset=(0.0, 0
     def lines(picture):
         found = records.get((picture.digest, 1, picture.image.size), [])
         return [r for r in found[0].rows if len(r['points']) == 2] if found else []
-    la, lb = lines(a), lines(b)
+    return pair_lines(lines(a), lines(b), a, ratio, offset)
+
+
+def pair_lines(la, lb, a: Picture, ratio=1.0, offset=(0.0, 0.0), source='직접 측정 기록'):
+    """A lines and B lines (dicts with points, axis, mode) paired by place for this alignment."""
     tol = max(12.0, 0.03 * math.hypot(*a.image.size))   # A pixels
     def to_a(p):
         return ratio * p[0] + offset[0], ratio * p[1] + offset[1]
@@ -273,14 +278,34 @@ def rows_from_records(records, a: Picture, b: Picture, ratio=1.0, offset=(0.0, 0
     for i, ra in enumerate(la):
         rb = lb[pair_of[i]] if i in pair_of else None
         out.append(PairRow(axis=ra.get('axis') or AXES[2], a=ra['points'], b=rb['points'] if rb else None,
-                           source='직접 측정 기록', axis_b=(rb.get('axis') or AXES[2]) if rb else None,
+                           source=source, axis_b=(rb.get('axis') or AXES[2]) if rb else None,
                            kind_a=kind(ra), kind_b=kind(rb) if rb else None,
-                           match='position' if rb else '', pair_note='' if rb else note_a[i]))
+                           match='position' if rb else '', pair_note='' if rb else note_a[i], auto=True))
     for j, rb in enumerate(lb):
         if j not in paired_b:
-            out.append(PairRow(axis=rb.get('axis') or AXES[2], a=None, b=rb['points'], source='직접 측정 기록',
+            out.append(PairRow(axis=rb.get('axis') or AXES[2], a=None, b=rb['points'], source=source,
                                axis_b=rb.get('axis') or AXES[2], kind_a=kind(rb), kind_b=kind(rb),
-                               match='', pair_note=note_b[j]))
+                               match='', pair_note=note_b[j], auto=True))
+    return out
+
+
+def repair(rows, a: Picture, b: Picture, ratio, offset):
+    """After the alignment (offset, ratio) changed: pair the place-paired rows again for the current
+    alignment.  Rows the user paired or unpaired are left exactly as they are; the new automatic rows
+    take the place of the first old one."""
+    auto = [r for r in rows if r.auto]
+    if not auto:
+        return rows
+    la = [dict(points=r.a, axis=r.axis_a, mode=r.kind_a) for r in auto if r.a is not None]
+    lb = [dict(points=r.b, axis=r.b_axis, mode=r.b_kind) for r in auto if r.b is not None]
+    fresh = pair_lines(la, lb, a, ratio, offset, auto[0].source)
+    out, placed = [], False
+    for r in rows:
+        if not r.auto:
+            out.append(r)
+        elif not placed:
+            out.extend(fresh)
+            placed = True
     return out
 
 
@@ -383,6 +408,7 @@ def highlight(a_image, changed):
 
 
 def save_pair(project, a: Picture, b: Picture, ratio, offset, rows, threshold, note):
+    rows = repair(rows, a, b, ratio, offset)      # never save a place-pairing made for an older alignment
     for picture in (a, b):
         with picture.path.open('rb') as f:
             if hashlib.file_digest(f, 'sha256').hexdigest() != picture.digest:

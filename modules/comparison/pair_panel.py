@@ -247,6 +247,8 @@ class PairPanel:
         self.cache.clear()
         if self.a and self.b:
             self.aligned, self.mask = pc.warp_b(self.a, self.b, self.ratio, self.offset)
+            # Lines paired by place are paired again for the new position (pairs made by the user stay).
+            self.rows = pc.repair(self.rows, self.a, self.b, self.ratio, self.offset)
         else:
             self.aligned = self.mask = None
         self.changed = None
@@ -504,13 +506,17 @@ class PairPanel:
         if not found:
             self.status.set('이 두 이미지의 직접 측정 기록이 없습니다. 직접 측정에서 측정·저장하거나 여기서 바로 측정하세요.')
             return
-        self.rows.extend(found)
+        # Importing again replaces the earlier imported pairing; pairs the user made stay.
+        self.rows = [r for r in self.rows if not r.auto] + found
         for side in ('a', 'b'):
             picture = getattr(self, side)
             hit = self.records.get((picture.digest, 1, picture.image.size), [])
             if hit:
                 picture.scale = hit[0].scale
                 picture.scale_source = f'직접 측정 기록의 축척 ({hit[0].scale.x_nm:.4g} nm/px)'
+        if self.a.scale and self.b.scale and abs(pc.ratio_of(self.a, self.b) - self.ratio) > 1e-6:
+            self.auto_align()          # the scales change the size ratio: align again, pairs follow
+            found = [r for r in self.rows if r.auto]
         alone = sum(1 for r in found if r.a is None or r.b is None)
         self.status.set(f'직접 측정 기록을 가져왔습니다: 겹친 위치가 같은 {len(found) - alone}쌍만 자동 비교.' +
                         (f' 짝이 없거나 애매한 측정 {alone}개는 비교하지 않았습니다: 같은 부분이면 두 행을 Ctrl+클릭으로 고르고 ‘두 행 짝짓기’를 누르세요.'
@@ -584,6 +590,8 @@ class PairPanel:
         if not (self.a and self.b):
             return None
         threshold = self.level.get() * 2.55 if self.mode.get() == '차이 강조' else 30 * 2.55
+        self.rows = pc.repair(self.rows, self.a, self.b, self.ratio, self.offset)
+        self.refresh()
         try:
             folder, pct, table = pc.save_pair(self.project, self.a, self.b, self.ratio, self.offset, self.rows,
                                              threshold, self.note.get().strip())

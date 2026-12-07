@@ -384,6 +384,87 @@ class OverlayPairRules(unittest.TestCase):
         self.assertIsNone(r['difference']);self.assertIn('단위가 달라',r['reason'])
         self.check_outputs(a,b,rows)
 
+    def test_5e_place_pairs_follow_a_new_alignment(self):
+        """정렬이 바뀌면 자동(위치) 짝만 다시 계산 · 직접 지정·짝 풀기 행은 그대로."""
+        cd=lambda y,w:(CD,'가로',[[10,y],[10+w,y]])
+        a,b,rows,res=self.imported([cd(100,30),cd(150,50)],[cd(150,51)],offset=(0,-50))   # B 50 px off
+        self.assertEqual([(r['a_value'],r['b_value'],r['difference']) for r in res],[(30,51,21),(50,None,None)])
+        rows=self.pc.repair(rows,a,b,1.0,(0,0))                                        # corrected
+        res=[self.pc.compare_row(r,a,b) for r in rows]
+        self.assertEqual([(r['a_value'],r['b_value'],r['difference']) for r in res],[(30,None,None),(50,51,1)])
+        self.assertAlmostEqual(res[1]['percent'],2.0)
+        # Unclear after a move: no number, a reason.
+        a,b,rows,res=self.imported([cd(100,30),cd(112,40)],[cd(150,51)],offset=(0,-60))
+        self.assertEqual(res[0]['difference'],21)
+        res=[self.pc.compare_row(r,a,b) for r in self.pc.repair(rows,a,b,1.0,(0,-44))]
+        self.assertEqual([r['difference'] for r in res],[None,None,None])
+        self.assertTrue(all('후보가 여러 개' in r['reason'] for r in res),[r['reason'] for r in res])
+        # Pairs the user made or undid are not touched; saving uses the current alignment.
+        a,b,rows,res=self.imported([cd(100,30),cd(150,50)],[cd(150,51)],offset=(0,-50))
+        rows=self.pc.split(rows,0)                                                     # user undoes 30↔51
+        rows=self.pc.repair(rows,a,b,1.0,(0,0))
+        res=[self.pc.compare_row(r,a,b) for r in rows]
+        self.assertEqual([(r['a_value'],r['b_value']) for r in res],[(30,None),(None,51),(50,None)])
+        project=Project.create(self.dir/'save','저장')
+        a,b,rows,_=self.imported([cd(100,30),cd(150,50)],[cd(150,51)],offset=(0,-50))
+        _,_,table=self.pc.save_pair(project,a,b,1.0,(0,0),rows,76.5,'')
+        self.assertEqual([(t['a_value'],t['b_value'],t['difference']) for t in table],[(30,None,None),(50,51,1)])
+
+    def test_screen_repairs_after_moving_b(self):
+        """검토 재현(화면): B가 위로 50 px 어긋난 채 가져오면 30→51, B를 아래로 50 px 옮기면 다시 가져오지 않아도 50→51 +1(+2%)."""
+        sys.path.insert(0,str(BASE/'modules/metrology'))
+        from measure_io import export,load_raster
+        from types import SimpleNamespace
+        root=tk.Tk();root.geometry('1400x900')
+        try:
+            folder=self.dir/'screen';project=Project.create(folder,'재정렬')
+            project.add_inputs(self.paths)
+            one=Scale.make('bar',[(0,0),(100,0)],100,'nm')
+            for path,lines in ((self.paths[0],[(CD,'가로',[(10,100),(40,100)]),(CD,'가로',[(10,150),(60,150)])]),
+                               (self.paths[1],[(CD,'가로',[(10,150),(61,150)])])):
+                raster,digest,_=load_raster(path,0)
+                export(project,path,0,digest,raster,SimpleNamespace(scale=one,dirty=False,rows=lines,footer={}))
+            hub=Hub(root,folder)
+            try:
+                hub.tool_tree.selection_set('comparison');root.update()
+                app=hub.active.app;app.show_pair();root.update()
+                p=app.pair
+                def move_to(x,y):
+                    p.nudge(x-p.offset[0],y-p.offset[1]);root.update()
+                def table():
+                    return [p.table.item(k,'values') for k in p.table.get_children()]
+                move_to(0,-50)
+                p.import_records();root.update()
+                self.assertEqual([v[1:5] for v in table()],[('30 nm','51 nm','+21','+70.0%'),('50 nm','-','-','-')])
+                move_to(0,0)                                       # B corrected — no new import
+                rows=table()
+                self.assertEqual([v[1:5] for v in rows],[('30 nm','-','-','-'),('50 nm','51 nm','+1','+2.0%')])
+                self.assertTrue(rows[0][5].startswith('짝 없음'),rows[0][5])
+                saved=p.save()
+                record=json.loads((saved/'겹쳐비교기록.json').read_text('utf-8'))
+                self.assertEqual([(t['a_value'],t['b_value'],t['difference']) for t in record['measurements']],
+                                 [(30,None,None),(50,51,1)])
+                self.assertAlmostEqual(record['measurements'][1]['percent'],2.0)
+                with (saved/'측정값_비교.csv').open(encoding='utf-8-sig') as f:
+                    lines=list(csv.reader(f))[1:]
+                self.assertEqual([(l[3],l[7],l[9],l[13]) for l in lines],[('30.0','','',''),('50.0','51.0','1.0','같은 위치(자동)')])
+                # Moved to an unclear place: no numbers, a reason.
+                move_to(0,-25)
+                self.assertEqual([v[3] for v in table()],['-','-','-'])
+                self.assertTrue(all(v[5].startswith('짝 없음') for v in table()))
+                # A pair the user makes survives further moves.
+                move_to(0,0)
+                p.table.selection_set(('1','2'));p.pair_rows();root.update()   # A 30 with B 51 by hand
+                self.assertEqual(table()[0][1:6],('30 nm','51 nm','+21','+70.0%','직접 지정'))
+                move_to(0,-25);move_to(0,0)
+                self.assertEqual(table()[0][1:6],('30 nm','51 nm','+21','+70.0%','직접 지정'))
+                self.assertEqual(table()[1][1:3],('50 nm','-'))
+            finally:
+                with patch('tkinter.messagebox.askyesno',return_value=True):hub.request_close()
+        finally:
+            try:root.destroy()
+            except tk.TclError:pass
+
     def test_screen_shows_the_same_verdict(self):
         root=tk.Tk();root.geometry('1400x900')
         try:
