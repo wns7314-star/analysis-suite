@@ -217,15 +217,16 @@ class Acceptance(unittest.TestCase):
                 root.lift();root.attributes('-topmost',True);root.update();time.sleep(1.5);root.update()
                 x,y=eds.surface.winfo_rootx(),eds.surface.winfo_rooty()
                 shot=ImageGrab.grab((x,y,x+eds.surface.winfo_width(),y+eds.surface.winfo_height()),all_screens=True)
-                colours=len(set(shot.convert('RGB').resize((200,150)).getdata()))
+                colours=len(set(shot.convert('RGB').resize((200,150)).tobytes()[i:i+3] for i in range(0,200*150*3,3)))
                 print('Edge pane distinct colours',colours,shot.size,flush=True)
                 if os.environ.get('GITHUB_WORKSPACE'):  # CI: keep a picture of the whole window to look at
                     whole=ImageGrab.grab((root.winfo_rootx(),root.winfo_rooty(),root.winfo_rootx()+root.winfo_width(),
                                           root.winfo_rooty()+root.winfo_height()),all_screens=True)
                     whole.save(Path(os.environ['GITHUB_WORKSPACE'])/'edge_check.png')
                     import base64,io
-                    small=io.BytesIO();whole.convert('RGB').save(small,'JPEG',quality=70)
-                    print('EDGE_SHOT:'+base64.b64encode(small.getvalue()).decode(),flush=True)
+                    small=io.BytesIO();whole.convert('RGB').save(small,'JPEG',quality=75)
+                    data=base64.b64encode(small.getvalue()).decode()
+                    for i in range(0,len(data),6000):print(f'EDGE_SHOT {i//6000:03d} '+data[i:i+6000],flush=True)
                 self.assertGreater(colours,40)
                 root.attributes('-topmost',False)
                 until(lambda:'도구 선택부터 표시까지' in state()['marks'],10,root.update)
