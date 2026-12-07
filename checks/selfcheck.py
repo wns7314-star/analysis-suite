@@ -237,11 +237,16 @@ class Acceptance(unittest.TestCase):
                     until(answer.exists,timeout+10,root.update)
                     return json.loads(answer.read_text('utf-8'))['value']
                 # 이 시료에 적용: the pasted table reaches the sample; a second paste asks inside the page first.
-                r=page('compare_apply',text='O\t53.26\nSi\t46.74')
-                self.assertEqual([e.split(' ')[0] for e in r['elements']],['O','Si'],r)
-                r=page('compare_apply',text='Si\t40\nO\t60')
-                self.assertEqual(r['question'],'정상부의 원소 표를 바꿀까요?',r)
-                self.assertEqual([e.split(' ')[0] for e in r['elements']],['Si','O'],r)
+                def unchanged_others(r,target):
+                    for i,(old,new) in enumerate(zip(r['before'],r['after'])):
+                        if i!=target:self.assertEqual(old,new,r)
+                for target,text,expected,question in ((0,'O\t53.26\nSi\t46.74',[['O','53.26'],['Si','46.74']],None),
+                                                      (1,'Al\t12.5\nO\t47.5\nSi\t40',[['Al','12.5'],['O','47.5'],['Si','40']],None),
+                                                      (0,'Si\t40\nO\t60',[['Si','40'],['O','60']],'정상부의 원소 표를 바꿀까요?')):
+                    r=page('compare_apply',text=text,target=target)
+                    self.assertEqual(r['after'][target]['rows'],expected,r)
+                    self.assertEqual(r['question'],question,r)
+                    unchanged_others(r,target)
                 import base64
                 from PIL import Image,ImageDraw,ImageFont
                 fonts=[r'C:\Windows\Fonts\arial.ttf','/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf']
@@ -251,9 +256,11 @@ class Acceptance(unittest.TestCase):
                     for x,v in zip((20,170,290),row):draw.text((x,y),v,font=font,fill='black')
                 import io
                 buffer=io.BytesIO();table.save(buffer,'PNG')
-                r=page('capture_apply',timeout=200,image='data:image/png;base64,'+base64.b64encode(buffer.getvalue()).decode())
+                r=page('capture_apply',timeout=200,target=1,image='data:image/png;base64,'+base64.b64encode(buffer.getvalue()).decode())
                 self.assertIn('Si\t46.74',r['text'],r)
-                self.assertEqual([e.split(' ')[0] for e in r['elements']],['O','Si'],r)
+                self.assertEqual(r['question'],'불량부 1의 원소 표를 바꿀까요?',r)
+                self.assertEqual(r['after'][1]['rows'],[['O','53.26'],['Si','46.74']],r)
+                unchanged_others(r,1)
                 eds.panel_shown()                                       # refresh goes through the page
                 until(eds.ready_to_reset,10,root.update)                # the page answers once the refresh is done
                 self.assertTrue(eds.ready_to_reset())
@@ -342,6 +349,90 @@ class Acceptance(unittest.TestCase):
                 eds.remember.set(True)
                 eds.save_choice()
                 self.assertTrue(json.loads((prefs/'eds_view.json').read_text('utf-8'))['browser'])
+            finally:
+                with patch('tkinter.messagebox.askyesno',return_value=True):
+                    hub.request_close()
+
+    def test_eds_single_sample_changes_only_after_yes(self):
+        """초기화·CSV·JSON 불러오기: 확인하면 한 번만 바뀌고, 취소·Esc면 아무것도 바뀌지 않음 (잘못된 파일은 묻지 않고 오류만)."""
+        import tkinter as tk
+        import uuid
+        from suite.ui import Hub
+        prefs=self.root/'single-prefs'
+        prefs.mkdir()
+        root=tk.Tk()
+        with patch.dict(os.environ,{'EDS_VIEW_TEST':'1','EDS_VIEW_ENGINE':'qt'}),patch('suite.core.user_dir',return_value=prefs):
+            hub=Hub(root,self.root)
+            try:
+                root.update()
+                hub.tool_tree.selection_set('eds')
+                until(lambda:hub.active and hub.active.tool.id=='eds',10,root.update)
+                eds=hub.active.app
+                until(lambda:eds.loaded,120,root.update)
+                def js(expr):
+                    ident=uuid.uuid4().hex
+                    answer=eds.context.with_suffix(f'.test-{ident}.json')
+                    eds.send({'test_js':expr,'id':ident})
+                    until(answer.exists,20,root.update)
+                    return json.loads(answer.read_text('utf-8'))['value']
+                def wait(expr,timeout=60):
+                    until(lambda:js(expr),timeout,root.update)
+                # The file dialog is not opened in a check: the chosen file is handed to the page directly.
+                js("HTMLInputElement.prototype.click=function(){};window.__toasts=[];const t0=toast;toast=m=>{__toasts.push(m);t0(m)};"
+                   "window.__give=(name,text)=>{const dt=new DataTransfer();dt.items.add(new File([text],name));$('#file').files=dt.files;"
+                   "$('#file').dispatchEvent(new Event('change'))};"
+                   "window.__state=()=>JSON.stringify({rows:readRows().filter(r=>r.element).map(r=>[r.element,r.mass,r.norm_mass,r.norm_atomic]),mode,"
+                   "basis:$('#basis').value,ctx:context(),result:!$('#result-content').hidden,dirty});go('input');true")
+                def setup():
+                    js("populate([{element:'Si',mass:'46.74'},{element:'O',mass:'53.26'}],'simple',{sample:'시료 X',process:'PR-1',note:'메모'});"
+                       "window.__toasts=[];$('#analyze').click();true")
+                    wait("!$('#result-content').hidden")
+                    js("window.__toasts=[];true")
+                    return js("__state()")
+                def answer(how):
+                    wait("$('#ask-dialog')?.open",10)
+                    if how=='yes':js("$('#ask-dialog .ask-yes').click();true")
+                    elif how=='no':js("$('#ask-dialog .ask-no').click();true")
+                    else:js("$('#ask-dialog').dispatchEvent(new Event('cancel',{cancelable:true}));true")   # Esc
+                    wait("!$('#ask-dialog').open",10)
+                    time.sleep(.3)
+                csv='Element,Mass\nAl,40\nO,60\n'
+                saved=json.dumps({'schema':'eds-input-v1','rows':[{'element':'Fe','mass':'','norm_mass':'70','norm_atomic':'40'},
+                                                                   {'element':'O','mass':'','norm_mass':'30','norm_atomic':'60'}],
+                                  'mode':'advanced','basis':'norm_mass','context':{'sample':'불러온 시료','process':'PR-9','note':'파일'}})
+                actions={'clear':"$('#clear').click();true",
+                         'csv':"$('#csv-open').click();__give('a.csv',"+json.dumps(csv)+");true",
+                         'json':"$('#project-open').click();__give('a.json',"+json.dumps(saved)+");true"}
+                for name,action in actions.items():
+                    for how in ('no','esc','yes'):
+                        before=setup()
+                        js(action)
+                        answer(how)
+                        after=json.loads(js("__state()"));toasts=json.loads(js("JSON.stringify(__toasts)"))
+                        if how!='yes':
+                            self.assertEqual(after,json.loads(before),(name,how))
+                            self.assertEqual(toasts,[],(name,how))
+                            continue
+                        if name=='clear':
+                            self.assertEqual(after['rows'],[]);self.assertEqual(after['ctx']['sample'],'')
+                        elif name=='csv':
+                            self.assertEqual([r[:2] for r in after['rows']],[['Al','40'],['O','60']])
+                            self.assertEqual(toasts,['CSV 표를 불러왔습니다.'])
+                        else:
+                            self.assertEqual(after['rows'],[['Fe','','70','40'],['O','','30','60']])
+                            self.assertEqual((after['mode'],after['basis'],after['ctx']['sample'],after['ctx']['note']),
+                                             ('advanced','norm_mass','불러온 시료','파일'))
+                            self.assertEqual(toasts,['입력 파일을 불러왔습니다.'])
+                        self.assertFalse(after['result'])                                     # old result no longer shown
+                        self.assertFalse(js("!!$('#ask-dialog').open"))
+                # A wrong file is refused before any question; the input stays.
+                for name,text in (('bad.json','{"schema":"other"}'),('bad.json','not json'),('bad.csv','hello')):
+                    before=setup()
+                    js(("$('#project-open').click();" if name.endswith('json') else "$('#csv-open').click();")+"__give('"+name+"',"+json.dumps(text)+");true")
+                    wait("!$('#error').hidden",10)
+                    self.assertFalse(js("!!$('#ask-dialog')?.open"))
+                    self.assertEqual(json.loads(js("__state()")),json.loads(before))
+                    self.assertEqual(json.loads(js("JSON.stringify(__toasts)")),[])
             finally:
                 with patch('tkinter.messagebox.askyesno',return_value=True):
                     hub.request_close()
@@ -459,12 +550,29 @@ class Acceptance(unittest.TestCase):
                 wait_js("$('#paste-dialog').open && $('#paste-text').value.includes('Si\t41')")
                 js("$('#paste-dialog').close();true")
                 # 이 시료에 적용 (비교 화면): the table reaches the sample; replacing asks inside the page.
-                for text,expected,question in (('O\\t53.26\\nSi\\t46.74',['O','Si'],None),('Si\\t40\\nO\\t60',['Si','O'],'정상부의 원소 표를 바꿀까요?')):
-                    js("window.__r=null;pageTest({test:'compare_apply',args:{text:'"+text+"'}}).then(v=>window.__r=v,e=>window.__r={error:String(e)});true")
+                # 정상부 → 불량부 → 정상부 교체: 그 시료의 원소·숫자만 바뀌고 다른 시료는 그대로.
+                steps=((0,'O\\t53.26\\nSi\\t46.74',[['O','53.26'],['Si','46.74']],None),
+                       (1,'Al\\t12.5\\nO\\t47.5\\nSi\\t40',[['Al','12.5'],['O','47.5'],['Si','40']],None),
+                       (0,'Si\\t40\\nO\\t60',[['Si','40'],['O','60']],'정상부의 원소 표를 바꿀까요?'),
+                       (1,'Fe\\t70\\nO\\t30',[['Fe','70'],['O','30']],'불량부 1의 원소 표를 바꿀까요?'))
+                for target,text,expected,question in steps:
+                    js("window.__r=null;pageTest({test:'compare_apply',args:{target:"+str(target)+",text:'"+text+"'}}).then(v=>window.__r=v,e=>window.__r={error:String(e)});true")
                     wait_js("!!window.__r")
                     r=json.loads(js("JSON.stringify(window.__r)"))
-                    self.assertEqual([e.split(' ')[0] for e in r['elements']],expected,r)
+                    self.assertEqual(r['after'][target]['rows'],expected,r)
                     self.assertEqual(r['question'],question,r)
+                    for i,(old,new) in enumerate(zip(r['before'],r['after'])):
+                        if i!=target:self.assertEqual(old,new,r)
+                # 캡처 OCR → 불량부에 적용: 읽은 숫자가 불량부에만 들어감.
+                import base64,io
+                buffer=io.BytesIO();table.save(buffer,'PNG')
+                image='data:image/png;base64,'+base64.b64encode(buffer.getvalue()).decode()
+                js("window.__r=null;pageTest({test:'capture_apply',args:{target:1,image:"+json.dumps(image)+"}}).then(v=>window.__r=v,e=>window.__r={error:String(e)});true")
+                wait_js("!!window.__r",200)
+                r=json.loads(js("JSON.stringify(window.__r)"))
+                self.assertEqual(r['question'],'불량부 1의 원소 표를 바꿀까요?',r)
+                self.assertEqual(r['after'][1]['rows'],[['O','53.26'],['Si','46.74']],r)
+                self.assertEqual(r['after'][0],r['before'][0],r)
             finally:
                 with patch('tkinter.messagebox.askyesno',return_value=True):
                     hub.request_close()
