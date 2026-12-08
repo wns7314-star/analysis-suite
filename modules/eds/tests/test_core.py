@@ -8,6 +8,18 @@ from app_server import Application
 
 def rows(comp,key='mass'): return [dict(element=e,**{key:v}) for e,v in comp.items()]
 class CoreTests(unittest.TestCase):
+ def test_table_keeps_empty_last_cells(self):
+  # empty Norm. atomic cells end every row with a tab — also the last row (they were cut off there)
+  head='Element\tMass\tNorm. mass\tNorm. atomic\n'
+  r=parse_table('\n\n'+head+'Si\t14\t14\t\nO\t8\t8\t\nFe\t26\t26\t\nTe\t52\t52\t\n\n')
+  self.assertEqual([(x['element'],x['mass'],x['norm_mass'],x['norm_atomic']) for x in r['rows']],
+                   [('Si',14,14,None),('O',8,8,None),('Fe',26,26,None),('Te',52,52,None)])
+  self.assertEqual(r['mode'],'advanced')
+  # a column read only for some rows is refused with its own reason (not '2열 또는 4열'), nothing is filled in
+  with self.assertRaisesRegex(InputError,'일부만 입력'):
+   parse_table(head+'Si\t14\t14\t14\nO\t8\t8\t\nFe\t26\t26\t\nTe\t52\t52\t')
+  with self.assertRaisesRegex(InputError,'일부만 입력'):
+   parse_table(head+'Si\t14\t14\t21\nO\t8\t8\t21\nFe\t26\t26\t20\nTe\t52\t52\t')
  def test_mass_only_silica(self):
   r=analyze(rows(formula_mass('SiO2')));self.assertEqual(r['candidates'][0]['material']['id'],'SiO2');self.assertEqual(r['candidates'][0]['score'],100);self.assertAlmostEqual(r['input']['atomic']['O'],200/3)
  def test_mass_not100(self):

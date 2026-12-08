@@ -120,8 +120,12 @@ def analyze(rows,context=None,basis='auto',mode='simple',custom=None):
 
 def parse_table(text):
  if not isinstance(text,str) or len(text)>200000: raise InputError('표 크기를 확인하세요.')
- text=text.lstrip('\ufeff').strip()
- if not text: raise InputError('붙여넣을 표가 없습니다.')
+ # empty lines before/after the table go; the tabs that end a row stay (they mark its empty last cells)
+ lines=text.lstrip('\ufeff').replace('\r\n','\n').replace('\r','\n').split('\n')
+ while lines and not lines[0].strip(): lines.pop(0)
+ while lines and not lines[-1].strip(): lines.pop()
+ text='\n'.join(lines)
+ if not text.strip(): raise InputError('붙여넣을 표가 없습니다.')
  records=list(csv.reader(io.StringIO(text),delimiter='\t' if '\t' in text else ','))
  if records and records[0] and records[0][0].strip().lower() in ('element','원소'): records=records[1:]
  rows=[]

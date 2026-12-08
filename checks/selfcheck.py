@@ -346,7 +346,7 @@ class Acceptance(unittest.TestCase):
                         return v
                     origin=lambda:state()['page_rect'][:2]
                     press=lambda name,times=1:ri.key(name.capitalize() if len(name)>1 else name.upper(),times)
-                    Driver.ctrl=lambda _,letter:ri.key(letter.upper(),ctrl=True)
+                    Driver.ctrl=lambda _,letter:ri.key(letter.upper() if len(letter)==1 else letter,ctrl=True)
                     Driver.type=lambda _,text:ri.type_text(text)
                     Driver.key=lambda _,name,times=1:(ri.key(name,times),pump(.05))
                     def click_at(x,y):ri.click(x,y,pause=0.05)
@@ -366,8 +366,11 @@ class Acceptance(unittest.TestCase):
                     origin=lambda:(eds.surface.winfo_rootx(),eds.surface.winfo_rooty())
                     xd=lambda *a:subprocess.run(['xdotool',*a],check=True)
                     names={'Backspace':'BackSpace','Enter':'Return','Escape':'Escape','Tab':'Tab','End':'End','Home':'Home',
-                           'Delete':'Delete','Down':'Down','Up':'Up'}
-                    Driver.ctrl=lambda _,letter:xd('key','ctrl+'+letter)
+                           'Delete':'Delete','Down':'Down','Up':'Up','Right':'Right','Left':'Left'}
+                    Driver.ctrl=lambda _,letter:xd('key','ctrl+'+names.get(letter,letter))
+                    def x_image(_,path):
+                        subprocess.Popen(['xclip','-selection','clipboard','-t','image/png','-i',str(path)]).wait(5)
+                    Driver.set_clipboard_image=x_image
                     Driver.type=lambda _,text:xd('type','--delay','40',text)
                     Driver.key=lambda _,name,times=1:xd('key','--repeat',str(times),'--delay','30',names[name])
                     def click_at(x,y):xd('mousemove','--sync',str(int(x)),str(int(y)),'click','1')
@@ -385,15 +388,27 @@ class Acceptance(unittest.TestCase):
                 page('go',page='compare');pump(.5)
                 flow.compare_page(self,drv,report)
                 flow.detail_keeps_own_sample(self,drv,report)
+                sys.path.insert(0,str(BASE/'modules'/'eds'/'tests'))
+                import test_capture_ocr as tco
+                import base64
+                def png(name,head,rows,widths):
+                    path=self.root/f'{name}.png'
+                    path.write_bytes(base64.b64decode(tco.CaptureOCR().reported(head,rows,widths).split(',',1)[1]))
+                    return path
+                z=[['Si','14','1520','14','14'],['O','8','2210','8','8'],['Fe','26','812','26','26'],['Te','52','410','52','52']]
+                head=['Element','At. No.','Netto','Mass\n[%]','Mass Norm.\n[%]','Atom\n[%]']
+                imgs={'full':png('atom_full',head,[r+[a] for r,a in zip(z,('21','21','20','17'))],[110,70,80,80,110,80]),
+                      'first_only':png('atom_first',head,[r+[a] for r,a in zip(z,('14','','',''))],[110,70,80,80,110,80]),
+                      'last_blank':png('atom_last',head,[r+[a] for r,a in zip(z,('21','21','20',''))],[110,70,80,80,110,80]),
+                      'conflict':png('conflict',['Element','Mass\n[%]','Mass Norm.\n[%]','Atom\n[%]'],
+                                     [[r[0],r[3],r[4],a] for r,a in zip(z,('21','21','20','17'))],[110,80,110,80])}
+                flow.partial_columns(self,drv,report,imgs)
                 if engine=='edge':
                     from PIL import Image
                     pdf=BASE/'checks'/'fixtures'/'eds_report_pdf_capture.png'
                     cut=self.root/'capture_header_cut.png'
                     Image.open(pdf).crop((0,108,875,250)).save(cut)
                     plain=self.root/'capture_plain.png'
-                    sys.path.insert(0,str(BASE/'modules'/'eds'/'tests'))
-                    import test_capture_ocr as tco
-                    import base64
                     url=tco.CaptureOCR().reported(['Element','At. No.','Netto','Mass\n[%]','Mass Norm.\n[%]','Atom\n[%]',
                                                    'abs. error [%]\n(1 sigma)','rel. error [%]\n(1 sigma)'],
                                                   tco.CaptureOCR.ESPRIT,[110,70,80,80,110,80,130,130])

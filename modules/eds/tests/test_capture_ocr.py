@@ -287,7 +287,8 @@ class CaptureOCR(unittest.TestCase):
             x = 20
             for w, v in zip(widths, r):
                 tw = d.textlength(v, font=font)
-                d.text((x + w - tw - 14 if v[0].isdigit() else x + 14, y + rh // 4), v, font=font, fill="black")
+                if v:
+                    d.text((x + w - tw - 14 if v[0].isdigit() else x + 14, y + rh // 4), v, font=font, fill="black")
                 x += w
             y += rh
             d.line((20, y, width - 20, y), fill="#ccc")

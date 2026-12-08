@@ -127,11 +127,13 @@ async function setupProjectFiles() {
  document.querySelector('main').prepend(panel);
 }
 /* Captured image → offline OCR → table text in the paste box (checked by the user before applying). */
-function clipText(ev){return (ev.clipboardData?.getData('text/plain')||'').trim()}
+function clipText(ev){return trimBlankLines(ev.clipboardData?.getData('text/plain')||'')}
 /* Excel copies its cells both as text and as a picture: the text wins, only a capture alone is read by OCR. */
 function captureFile(ev){if(clipText(ev))return null;const items=[...(ev.clipboardData?.items||[])];const it=items.find(i=>i.kind==='file'&&i.type.startsWith('image/'));return it?it.getAsFile():null}
 function fileToDataURL(f){return new Promise((ok,no)=>{const r=new FileReader();r.onload=()=>ok(r.result);r.onerror=()=>no(Error('이미지를 읽지 못했습니다.'));r.readAsDataURL(f)})}
 async function shrinkImage(url){const img=new Image();await new Promise((ok,no)=>{img.onload=ok;img.onerror=()=>no(Error('이미지를 열 수 없습니다. 캡처 도구로 다시 캡처해 주세요.'));img.src=url});const s=Math.min(1,3000/Math.max(img.width,img.height));if(s===1&&url.length<11e6)return url;const c=document.createElement('canvas');c.width=Math.round(img.width*s);c.height=Math.round(img.height*s);const g=c.getContext('2d');g.fillStyle='#fff';g.fillRect(0,0,c.width,c.height);g.drawImage(img,0,0,c.width,c.height);return c.toDataURL('image/png')}
+/* Empty lines around a pasted table go; the tabs at the end of a row stay (they are its empty last cells). */
+function trimBlankLines(t){const ls=String(t||'').replace(/\r\n?/g,'\n').split('\n');while(ls.length&&!ls[0].trim())ls.shift();while(ls.length&&!ls[ls.length-1].trim())ls.pop();return ls.join('\n')}
 function setupCapture(dialogSel,textSel){
  const dialog=$(dialogSel),text=$(textSel);if(!dialog||dialog.querySelector('.capture-box'))return;
  const box=document.createElement('div');box.className='capture-box';box.tabIndex=0;
@@ -144,31 +146,61 @@ function setupCapture(dialogSel,textSel){
   info.innerHTML=`<b>${d.rows.length}개 원소를 읽었습니다.</b> 아래 표를 캡처 원본과 비교해 확인·수정한 뒤 적용하세요.`+(d.warnings.length?'<ul>'+d.warnings.map(w=>`<li>${esc(w)}</li>`).join('')+'</ul>':'');
   showColumns(d);text.focus()}
  /* Which number column of the capture is which concentration: named from the header, or chosen here.
-    A column that could not be told stays out until the user decides (never filled by its order). */
+    A column that could not be told stays out until the user decides (never filled by its order).
+    The box below the panel is the preview: the user may correct or fill values there; choosing columns
+    keeps those corrections where the same column still feeds the cell, and asks before losing any. */
  const map=document.createElement('div');map.className='capture-columns';map.hidden=true;info.after(map);
- const apply=dialog.querySelector('.dialog-actions .primary'),LABEL={mass:'Mass',norm_mass:'Norm. mass',norm_atomic:'Norm. atomic'};
- let cap=null,roles=[],confirmed=true;
- function block(why){if(apply){apply.disabled=!!why;apply.title=why||''}const m=map.querySelector('.map-msg');if(m)m.textContent=why||''}
- function rebuild(){
-  const used=roles.filter(Boolean),dup=used.find((f,i)=>used.indexOf(f)!==i);
-  const fs=['mass','norm_mass','norm_atomic'].filter(f=>used.includes(f)),adv=fs.some(f=>f!=='mass');
-  const cell=v=>v==null?'':String(v);
-  const rows=cap.elements.map((e,i)=>{const r={mass:null,norm_mass:null,norm_atomic:null};cap.columns.forEach((c,k)=>{if(roles[k]&&c.values[i]!=null)r[roles[k]]=c.values[i]});return [e,r]});
-  text.value=!fs.length?'':adv?'Element\tMass\tNorm. mass\tNorm. atomic\n'+rows.map(([e,r])=>[e,cell(r.mass),cell(r.norm_mass),cell(r.norm_atomic)].join('\t')).join('\n')
-   :'Element\tMass\n'+rows.map(([e,r])=>e+'\t'+cell(r.mass)).join('\n');
-  block(dup?`${LABEL[dup]} 열이 두 번 지정되었습니다. 한 열만 고르세요.`:!fs.length?'적용할 농도 열을 하나 이상 지정하세요.':!confirmed?'머리글을 확인하지 못한 열이 있습니다. 열 지정을 확인한 뒤 적용하세요.':'')}
- function showColumns(d){cap=d.columns?.length?d:null;map.hidden=!cap;if(!cap){block('');return}
+ const apply=dialog.querySelector('.dialog-actions .primary'),LABEL={mass:'Mass',norm_mass:'Norm. mass',norm_atomic:'Norm. atomic'},FS=['mass','norm_mass','norm_atomic'];
+ let cap=null,roles=[],confirmed=true,base=null;
+ const fmtv=v=>v==null?'':String(v);
+ const sourceOf=(rs,f)=>rs.indexOf(f);                 // which capture column feeds field f (-1: none)
+ function layout(rs){const fs=FS.filter(f=>rs.includes(f));return {fs,adv:fs.some(f=>f!=='mass')}}
+ function grid(t){const ls=String(t||'').split('\n');if(ls.length&&/^\s*element\b/i.test(ls[0]))ls.shift();
+  const head=String(t||'').split('\n')[0]||'',adv=head.split('\t').length>=4||/norm/i.test(head);
+  return ls.filter(l=>l.trim()).map(l=>{const c=l.split('\t');return adv?{element:c[0]||'',mass:c[1]??'',norm_mass:c[2]??'',norm_atomic:c[3]??''}:{element:c[0]||'',mass:c[1]??'',norm_mass:'',norm_atomic:''}})}
+ function render(cells,rs){const {fs,adv}=layout(rs);if(!fs.length)return '';
+  return adv?'Element\tMass\tNorm. mass\tNorm. atomic\n'+cells.map(r=>[r.element,r.mass,r.norm_mass,r.norm_atomic].join('\t')).join('\n')
+   :'Element\tMass\n'+cells.map(r=>r.element+'\t'+r.mass).join('\n')}
+ function fresh(rs){return cap.elements.map((e,i)=>{const r={element:e,mass:'',norm_mass:'',norm_atomic:''};FS.forEach(f=>{const k=sourceOf(rs,f);if(k>=0)r[f]=fmtv(cap.columns[k].values[i])});return r})}
+ /* the table for new column choices, keeping what the user typed where the same column still feeds it */
+ function remake(rs){const now=grid(text.value),old=base,fresh2=fresh(rs),lost=[];
+  if(!old||now.length!==old.length){if(old&&text.value.trim()&&text.value!==render(old,roles))lost.push('행을 더하거나 지운 수정');return {cells:fresh2,lost}}
+  const cells=fresh2.map((r,i)=>{const out={...r};if(now[i].element!==old[i].element)out.element=now[i].element;
+   FS.forEach(f=>{const edited=(now[i][f]??'')!==(old[i][f]??'');if(!edited)return;
+    if(sourceOf(rs,f)===sourceOf(roles,f)&&sourceOf(rs,f)>=0)out[f]=now[i][f];
+    else lost.push(`${now[i].element||(i+1)+'행'} ${LABEL[f]} ${now[i][f]||'(빈칸)'}`)});return out});
+  return {cells,lost}}
+ function block(why){if(apply){apply.disabled=!!why;apply.title=why||''}const m=map.querySelector('.map-msg');if(m)m.textContent=why||'';
+  const c=map.querySelector('.map-confirm');if(c)c.hidden=confirmed}
+ /* checked on every change of the choices or of the preview box */
+ function validate(){if(!cap){block('');return}
+  const used=roles.filter(Boolean),dup=used.find((f,i)=>used.indexOf(f)!==i),cells=grid(text.value),gaps=[],bad=[];
+  for(const f of FS.filter(f=>used.includes(f))){const miss=cells.filter(r=>!String(r[f]).trim()).map(r=>r.element||'?');if(miss.length)gaps.push(`${LABEL[f]}: ${miss.join(', ')}`);
+   const wrong=cells.filter(r=>String(r[f]).trim()&&!/^[+-]?(\d+([.,]\d*)?|[.,]\d+)$/.test(String(r[f]).trim())).map(r=>r.element);if(wrong.length)bad.push(`${LABEL[f]}: ${wrong.join(', ')}`)}
+  map.querySelectorAll('[data-gap]').forEach(x=>{const f=roles[+x.dataset.gap],miss=f?cells.filter(r=>!String(r[f]).trim()).map(r=>r.element||'?'):[];x.textContent=miss.length?'빈 값: '+miss.join(', '):'';x.hidden=!miss.length});
+  block(dup?`${LABEL[dup]} 열이 두 번 지정되었습니다. 한 열만 고르세요.`
+   :!used.length?'적용할 농도 열을 하나 이상 지정하세요.'
+   :gaps.length?`빈 값이 있습니다 (${gaps.join(' · ')}). 캡처 원본을 보고 아래 표에 채우거나 그 열을 ‘넣지 않음’으로 지정하세요. 빈칸을 0으로 넣지 않습니다.`
+   :bad.length?`숫자가 아닌 값이 있습니다 (${bad.join(' · ')}).`
+   :!confirmed?'열 지정을 확인해야 적용할 수 있습니다. 캡처 원본과 비교한 뒤 ‘이 열 지정으로 확인’을 누르세요.':'')}
+ function showColumns(d){cap=d.columns?.length?d:null;map.hidden=!cap;base=null;if(!cap){block('');return}
   roles=cap.columns.map(c=>LABEL[c.role]?c.role:'');confirmed=!cap.unresolved;
-  map.innerHTML=`<div class="map-head"><b>캡처한 숫자 열 확인</b><span>머리글로 어느 농도인지 정했습니다. 확인하지 못한 열은 비워 두었으니 필요하면 고르세요.</span></div>
-   <table><thead><tr><th>캡처 원본 열 (머리글)</th><th>읽은 값</th><th>넣을 칸</th></tr></thead><tbody>${cap.columns.map((c,k)=>`<tr class="${c.role===null||c.check?'unsure':''}"><td>${esc(c.header||'머리글 없음')}${c.note?` <small>(${esc(c.note)})</small>`:''}${c.role===null||c.check?' <small class="need">확인 필요</small>':''}</td><td>${c.values.slice(0,4).map(v=>v==null?'–':esc(String(v))).join(' · ')}${c.values.length>4?' …':''}</td><td><select data-col="${k}" aria-label="${esc(c.header||'머리글 없음')} 열을 넣을 칸"><option value="">넣지 않음</option>${Object.entries(LABEL).map(([f,t])=>`<option value="${f}" ${roles[k]===f?'selected':''}>${t}</option>`).join('')}</select></td></tr>`).join('')}</tbody></table>
-   <div class="map-actions">${cap.unresolved?'<button type="button" class="map-confirm">이 열 지정으로 확인</button>':''}<span class="map-msg"></span><span class="map-again">값이 이상하면 머리글까지 포함해 다시 캡처하세요.</span></div>`;
-  rebuild()}
- map.addEventListener('change',ev=>{const k=ev.target.dataset?.col;if(k==null||!cap)return;roles[+k]=ev.target.value;confirmed=true;rebuild()});
- map.addEventListener('click',ev=>{if(ev.target.classList.contains('map-confirm')&&cap){confirmed=true;ev.target.remove();rebuild()}});
- dialog.captureState=()=>cap&&{roles:[...roles],confirmed,blocked:!!apply?.disabled,why:apply?.title||'',columns:cap.columns.map(c=>({header:c.header,role:c.role}))};
+  map.innerHTML=`<div class="map-head"><b>캡처한 숫자 열 확인</b><span>머리글로 어느 농도인지 정했습니다. 확인하지 못한 열은 비워 두었으니 필요하면 고르세요. 값은 아래 표에서 직접 고칠 수 있습니다.</span></div>
+   <table><thead><tr><th>캡처 원본 열 (머리글)</th><th>읽은 값</th><th>넣을 칸</th></tr></thead><tbody>${cap.columns.map((c,k)=>`<tr class="${c.role===null||c.check?'unsure':''}"><td>${esc(c.header||'머리글 없음')}${c.note?` <small>(${esc(c.note)})</small>`:''}${c.role===null||c.check?' <small class="need">확인 필요</small>':''}<small class="gap" data-gap="${k}" hidden></small></td><td>${c.values.map((v,i)=>`${esc(cap.elements[i])} ${v==null?'<b class="blank">빈칸</b>':esc(String(v))}`).slice(0,6).join(' · ')}${c.values.length>6?' …':''}</td><td><select data-col="${k}" aria-label="${esc(c.header||'머리글 없음')} 열을 넣을 칸"><option value="">넣지 않음</option>${Object.entries(LABEL).map(([f,t])=>`<option value="${f}" ${roles[k]===f?'selected':''}>${t}</option>`).join('')}</select></td></tr>`).join('')}</tbody></table>
+   <div class="map-actions"><button type="button" class="map-confirm" ${confirmed?'hidden':''}>이 열 지정으로 확인</button><span class="map-msg"></span><span class="map-again">값이 이상하면 머리글까지 포함해 다시 캡처하세요.</span></div>`;
+  base=fresh(roles);text.value=render(base,roles);validate()}
+ map.addEventListener('change',safe(async ev=>{const k=ev.target.dataset?.col;if(k==null||!cap)return;
+  const next=[...roles];next[+k]=ev.target.value;const {cells,lost}=remake(next);
+  if(lost.length&&!(await ask(`직접 고친 값이 열 지정 변경으로 바뀝니다: ${lost.join(', ')}. 계속할까요?`,'바꾸기'))){ev.target.value=roles[+k];return}
+  roles=next;confirmed=false;base=fresh(roles);           // a changed mapping is checked again
+  // cells the user typed and that keep their source stay as typed
+  text.value=render(cells,roles);validate()}));
+ map.addEventListener('click',ev=>{if(ev.target.classList.contains('map-confirm')&&cap){confirmed=true;validate()}});   // keeps the box as it is
+ text.addEventListener('input',()=>{if(cap)validate()});
+ dialog.captureState=()=>cap&&{roles:[...roles],confirmed,blocked:!!apply?.disabled,why:apply?.title||'',columns:cap.columns.map(c=>({header:c.header,role:c.role,check:!!c.check}))};
  function note(kind,message){info.hidden=false;info.className='capture-info '+kind;info.textContent=message}
  dialog.capture=read;watchPasteBox(dialog);
- dialog.putText=t=>{showColumns({});text.value=t.replace(/\r\n/g,'\n').trim();preview.hidden=true;note('good','표를 붙여넣었습니다. 확인한 뒤 적용하세요.');text.focus()};
+ dialog.putText=t=>{showColumns({});text.value=trimBlankLines(t);preview.hidden=true;note('good','표를 붙여넣었습니다. 확인한 뒤 적용하세요.');text.focus()};
  dialog.note=note;
  dialog.addEventListener('paste',safe(async ev=>{const f=captureFile(ev);if(f){ev.preventDefault();await read(f);return}
   const t=clipText(ev);if(t&&ev.target!==text){ev.preventDefault();dialog.putText(t)}}));

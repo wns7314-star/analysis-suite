@@ -294,3 +294,165 @@ def captures(tc, drv, report, pdf_png, plain_png, cut_png):
     tc.assertEqual(normal, [c for c in before if c['role'] == 'normal'][0])
     tc.assertEqual([r[:4] for r in defect['rows'][:3]], ESPRIT_ROWS, defect)
     report['compare_capture'] = defect['rows'][:3]
+
+
+# ---------------------------------------------------------------- partly read columns, checks, own corrections
+SIOFETE = ['Si · 규소(실리콘) / Silicon', 'O · 산소 / Oxygen', 'Fe · 철 / Iron', 'Te · 텔루륨 / Tellurium']
+PLACES = {'input': ('#paste-btn', '#paste-dialog', '#paste-text', '#paste-apply', 'paste'),
+          'normal': ('#cmp-normal [data-action="paste"]', '#cmp-paste-dialog', '#cmp-paste-text', '#cmp-paste-apply', 'cmpPaste'),
+          'defect': ('#cmp-defect [data-action="paste"]', '#cmp-paste-dialog', '#cmp-paste-text', '#cmp-paste-apply', 'cmpPaste')}
+
+
+def read_capture(drv, where, image):
+    opener, dialog, _, _, key = PLACES[where]
+    drv.click(opener); drv.settle(.5)
+    drv.set_clipboard_image(image)
+    drv.click(dialog + ' .capture-box'); drv.ctrl('v')
+    return wait_capture(drv, key)
+
+
+def state(drv, where):
+    return drv.page('inspect')[PLACES[where][4]]
+
+
+def edit_cell(drv, where, line, column, value, old):
+    """Change one cell of the preview box with the keyboard: line 1 = first element (line 0 is the header)."""
+    text = PLACES[where][2]
+    drv.click(text)
+    drv.ctrl('Home')
+    if line:
+        drv.key('Down', line)
+    drv.key('Home')
+    cells = old.split('\n')[line].split('\t')
+    drv.key('Right', sum(len(c) + 1 for c in cells[:column]) + len(cells[column]))
+    if cells[column]:
+        drv.key('Backspace', len(cells[column]))
+    if value:
+        drv.type(value)
+    drv.settle(.3)
+
+
+def choose(drv, where, col, option):
+    """Pick ‘넣지 않음’ (0) / Mass (1) / Norm. mass (2) / Norm. atomic (3) in a column's box with mouse and keys."""
+    drv.click(f'{PLACES[where][1]} select[data-col="{col}"]'); drv.settle(.3)
+    drv.key('Home')
+    if option:
+        drv.key('Down', option)
+    drv.key('Enter'); drv.settle(.4)
+
+
+def apply_and_read(tc, drv, where):
+    drv.click(PLACES[where][3]); drv.settle(.6)
+    if drv.page('inspect')['ask']:
+        drv.click('#ask-dialog .ask-yes'); drv.settle(.8)
+    v = drv.page('inspect')
+    tc.assertFalse(v[PLACES[where][4]]['open'], v[PLACES[where][4]])
+    tc.assertIsNone(v['error'], v['error'])
+    if where == 'input':
+        return [r[:4] for r in v['rows'] if r[0]]
+    return [r[:4] for r in [c for c in v['cmp'] if c['role'] == where][0]['rows'] if r[0]]
+
+
+def partial_columns(tc, drv, report, img):
+    """인식 → 미리보기 → 빈 값 채우기 또는 열 제외 → 확인 → 표 적용 (개별·정상부·불량부)."""
+    out = report.setdefault('partial', {})
+    import os
+    if os.environ.get('EDS_FLOW_ONLY') == 'D':     # diagnosis on older code: run only part D
+        return conflict_part(tc, drv, out, img)
+    # A. every Atom read: applies as is
+    drv.page('setup_input', rows=[{'element': 'Fe', 'mass': '12.5'}], mode='simple')
+    v = read_capture(drv, 'input', img['full'])
+    tc.assertFalse(v['applyDisabled'], v)
+    rows = apply_and_read(tc, drv, 'input')
+    tc.assertEqual(rows, [[e, m, m, a] for e, m, a in zip(SIOFETE, ('14', '8', '26', '52'), ('21', '21', '20', '17'))], rows)
+    out['atom_complete'] = rows
+    # B. Atom read only for Si (the reported table): blank O·Fe·Te are named, apply is held
+    drv.page('setup_input', rows=[{'element': 'Fe', 'mass': '12.5'}], mode='simple')
+    v = read_capture(drv, 'input', img['first_only'])
+    tc.assertTrue(v['applyDisabled'], v)
+    tc.assertIn('Norm. atomic: O, Fe, Te', v['state']['why'], v)
+    out['first_only_held'] = v['state']['why']
+    #    B1. fill the three blanks by hand from the picture → apply
+    text = v['text']
+    for line, value in ((2, '21'), (3, '20'), (4, '17')):
+        edit_cell(drv, 'input', line, 3, value, text)
+        text = state(drv, 'input')['text']
+    v = state(drv, 'input')
+    tc.assertFalse(v['applyDisabled'], v)
+    rows = apply_and_read(tc, drv, 'input')
+    tc.assertEqual([r[3] for r in rows], ['14', '21', '20', '17'], rows)
+    out['first_only_filled'] = rows
+    #    B2. or leave the Atom column out: the checked Mass·Norm. mass go in
+    drv.page('setup_input', rows=[{'element': 'Fe', 'mass': '12.5'}], mode='simple')
+    v = read_capture(drv, 'input', img['first_only'])
+    atom = [i for i, c in enumerate(v['state']['columns']) if c['role'] == 'norm_atomic'][0]
+    choose(drv, 'input', atom, 0)
+    v = state(drv, 'input')
+    tc.assertTrue(v['applyDisabled'], v)                              # a changed mapping is checked again
+    tc.assertIn('확인', v['state']['why'])
+    drv.click('#paste-dialog .map-confirm'); drv.settle(.3)
+    v = state(drv, 'input')
+    tc.assertFalse(v['applyDisabled'], v)
+    rows = apply_and_read(tc, drv, 'input')
+    tc.assertEqual(rows, [[e, m, m, ''] for e, m in zip(SIOFETE, ('14', '8', '26', '52'))], rows)
+    out['atom_left_out'] = rows
+    # C. only the last row's Atom missing: Te is named; filled → applied
+    drv.page('setup_input', rows=[{'element': 'Fe', 'mass': '12.5'}], mode='simple')
+    v = read_capture(drv, 'input', img['last_blank'])
+    tc.assertTrue(v['applyDisabled'], v)
+    tc.assertIn('Norm. atomic: Te', v['state']['why'], v)
+    edit_cell(drv, 'input', 4, 3, '17', v['text'])
+    rows = apply_and_read(tc, drv, 'input')
+    tc.assertEqual([r[3] for r in rows], ['21', '21', '20', '17'], rows)
+    out['last_row_filled'] = rows
+    conflict_part(tc, drv, out, img)
+    compare_part(tc, drv, out, img)
+
+
+def conflict_part(tc, drv, out, img):
+    # D. header/number conflict (no At. No. column): own correction 52→53 survives ‘확인’ and a remap;
+    #    leaving Atom out does not count as checking Mass·Norm. mass
+    drv.page('setup_input', rows=[{'element': 'Fe', 'mass': '12.5'}], mode='simple')
+    v = read_capture(drv, 'input', img['conflict'])
+    tc.assertTrue(v['applyDisabled'], v)
+    if any('check' in c for c in v['state']['columns']):
+        tc.assertEqual([c['check'] for c in v['state']['columns']], [True, True, False], v)
+    edit_cell(drv, 'input', 4, 1, '53', v['text'])
+    tc.assertIn('Te\t53\t52\t17', state(drv, 'input')['text'])
+    drv.click('#paste-dialog .map-confirm'); drv.settle(.3)
+    v = state(drv, 'input')
+    tc.assertIn('Te\t53\t52\t17', v['text'], v)                      # ‘확인’ keeps the box as it is
+    choose(drv, 'input', 2, 0)                                         # Atom → 넣지 않음
+    v = state(drv, 'input')
+    tc.assertIn('Te\t53\t52\t', v['text'], v)                          # the other column's correction stays
+    tc.assertTrue(v['applyDisabled'], v)                               # and Mass·Norm. mass still need the check
+    drv.click('#paste-dialog .map-confirm'); drv.settle(.3)
+    rows = apply_and_read(tc, drv, 'input')
+    tc.assertEqual(rows[3], [SIOFETE[3], '53', '52', ''], rows)
+    out['own_value_kept'] = rows[3]
+
+
+def compare_part(tc, drv, out, img):
+    # E. normal: leave Atom out · defect: fill the blanks — each sample gets only its own numbers
+    drv.page('go', page='compare')
+    drv.page('compare_apply', text='Si\t46.74\nO\t53.26', target=0)
+    drv.page('compare_apply', text='Si\t40\nO\t60', target=1)
+    v = read_capture(drv, 'normal', img['first_only'])
+    atom = [i for i, c in enumerate(v['state']['columns']) if c['role'] == 'norm_atomic'][0]
+    choose(drv, 'normal', atom, 0)
+    drv.click('#cmp-paste-dialog .map-confirm'); drv.settle(.3)
+    normal = apply_and_read(tc, drv, 'normal')
+    tc.assertEqual([r[:3] for r in normal], [[e, m, m] for e, m in zip(SIOFETE, ('14', '8', '26', '52'))], normal)
+    defect_before = [c for c in drv.page('inspect')['cmp'] if c['role'] == 'defect'][0]['rows']
+    tc.assertEqual([r[:2] for r in defect_before if r[0]][:2], [['Si · 규소(실리콘) / Silicon', '40'], ['O · 산소 / Oxygen', '60']])
+    v = read_capture(drv, 'defect', img['first_only'])
+    text = v['text']
+    for line, value in ((2, '21'), (3, '20'), (4, '17')):
+        edit_cell(drv, 'defect', line, 3, value, text)
+        text = state(drv, 'defect')['text']
+    defect = apply_and_read(tc, drv, 'defect')
+    tc.assertEqual([r[3] for r in defect], ['14', '21', '20', '17'], defect)
+    tc.assertEqual([r[:3] for r in [c for c in drv.page('inspect')['cmp'] if c['role'] == 'normal'][0]['rows'] if r[0]],
+                   [r[:3] for r in normal])
+    out['compare'] = {'normal': normal, 'defect': defect}
+    drv.page('go', page='input')
