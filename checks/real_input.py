@@ -54,7 +54,8 @@ except AttributeError:
     pass
 
 VK = {'Backspace': 0x08, 'Tab': 0x09, 'Enter': 0x0D, 'Shift': 0x10, 'Control': 0x11, 'Escape': 0x1B,
-      'End': 0x23, 'Home': 0x24, 'Left': 0x25, 'Up': 0x26, 'Right': 0x27, 'Down': 0x28, 'Delete': 0x2E, 'A': 0x41, 'V': 0x56}
+      'End': 0x23, 'Home': 0x24, 'Left': 0x25, 'Up': 0x26, 'Right': 0x27, 'Down': 0x28, 'Delete': 0x2E, 'A': 0x41, 'V': 0x56,
+      'C': 0x43, 'X': 0x58}
 
 
 class physical:
@@ -87,16 +88,18 @@ def click(x, y, pause=0.25):
     time.sleep(pause)
 
 
-def key(name, times=1, pause=0.06, ctrl=False):
+EXTENDED = {'End', 'Home', 'Left', 'Up', 'Right', 'Down', 'Delete'}
+
+
+def key(name, times=1, pause=0.06, ctrl=False, shift=False):
     vk = VK[name]
+    ext = 0x0001 if name in EXTENDED else 0      # KEYEVENTF_EXTENDEDKEY: arrows etc. stay arrows with Shift
+    mods = ([VK['Control']] if ctrl else []) + ([VK['Shift']] if shift else [])
     for _ in range(times):
-        seq = []
-        if ctrl:
-            seq.append(INPUT(INPUT_KEYBOARD, _U(ki=KEYBDINPUT(VK['Control'], 0, 0, 0, 0))))
-        seq += [INPUT(INPUT_KEYBOARD, _U(ki=KEYBDINPUT(vk, 0, 0, 0, 0))),
-                INPUT(INPUT_KEYBOARD, _U(ki=KEYBDINPUT(vk, 0, KEYEVENTF_KEYUP, 0, 0)))]
-        if ctrl:
-            seq.append(INPUT(INPUT_KEYBOARD, _U(ki=KEYBDINPUT(VK['Control'], 0, KEYEVENTF_KEYUP, 0, 0))))
+        seq = [INPUT(INPUT_KEYBOARD, _U(ki=KEYBDINPUT(m, 0, 0, 0, 0))) for m in mods]
+        seq += [INPUT(INPUT_KEYBOARD, _U(ki=KEYBDINPUT(vk, 0, ext, 0, 0))),
+                INPUT(INPUT_KEYBOARD, _U(ki=KEYBDINPUT(vk, 0, ext | KEYEVENTF_KEYUP, 0, 0)))]
+        seq += [INPUT(INPUT_KEYBOARD, _U(ki=KEYBDINPUT(m, 0, KEYEVENTF_KEYUP, 0, 0))) for m in reversed(mods)]
         _send(*seq)
         time.sleep(pause)
 

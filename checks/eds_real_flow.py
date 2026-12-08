@@ -456,3 +456,128 @@ def compare_part(tc, drv, out, img):
                    [r[:3] for r in normal])
     out['compare'] = {'normal': normal, 'defect': defect}
     drv.page('go', page='input')
+
+
+# ---------------------------------------------------------------- moved / added / renamed preview rows
+SWAP_WANT = {'O': ('8', '8', '34'), 'Si': ('14', '14', '27'), 'Fe': ('26', '26', '31'), 'Te': ('52', '52', '8')}
+
+
+def move_line_down(drv, where, line):
+    """Cut preview line `line` (1 = first element) and put it one line lower: Shift+Down, Ctrl+X, Down, Ctrl+V."""
+    drv.click(PLACES[where][2])
+    drv.ctrl('Home')
+    drv.key('Down', line); drv.key('Home')
+    drv.shift('Down'); drv.ctrl('x'); drv.settle(.2)
+    drv.key('Down'); drv.key('Home'); drv.ctrl('v'); drv.settle(.4)
+
+
+def columns_of(v):
+    cols = v['state']['columns']
+    atom = [i for i, c in enumerate(cols) if c['role'] == 'norm_atomic'][0]
+    extra = [i for i, c in enumerate(cols) if c['role'] is None][0]
+    return atom, extra
+
+
+def symbols(rows):
+    return [r[0].split(' ')[0] for r in rows]
+
+
+def swapped_rows(tc, drv, report, img):
+    """Si·O 행을 바꾼 뒤 Atom → 넣지 않음, 별도 열 → Norm. atomic: 값은 원소를 따라감 (개별·정상부·불량부)."""
+    out = report.setdefault('swapped', {})
+    for where in ('input', 'normal', 'defect'):
+        if where == 'input':
+            drv.page('go', page='input')
+            drv.page('setup_input', rows=[{'element': 'Fe', 'mass': '12.5'}], mode='simple')
+        else:
+            drv.page('go', page='compare')
+            drv.page('compare_apply', text='Si\t46.74\nO\t53.26', target=0)
+            drv.page('compare_apply', text='Si\t40\nO\t60', target=1)
+        v = read_capture(drv, where, img)
+        tc.assertEqual(v['text'].split('\n')[1:], ['Si\t14\t14\t25', 'O\t8\t8\t25', 'Fe\t26\t26\t25', 'Te\t52\t52\t25'], v)
+        move_line_down(drv, where, 1)                              # Si below O
+        v = state(drv, where)
+        tc.assertEqual(v['text'].split('\n')[1:3], ['O\t8\t8\t25', 'Si\t14\t14\t25'], v)
+        atom, extra = columns_of(v)
+        choose(drv, where, atom, 0)
+        choose(drv, where, extra, 3)
+        v = state(drv, where)
+        tc.assertEqual(v['text'].split('\n')[1:], ['O\t8\t8\t34', 'Si\t14\t14\t27', 'Fe\t26\t26\t31', 'Te\t52\t52\t8'], v)
+        tc.assertTrue(v['applyDisabled'])                         # changed mapping: checked again first
+        drv.click(PLACES[where][1] + ' .map-confirm'); drv.settle(.3)
+        rows = apply_and_read(tc, drv, where)
+        tc.assertEqual(symbols(rows), ['O', 'Si', 'Fe', 'Te'], rows)
+        tc.assertEqual({r[0].split(' ')[0]: tuple(r[1:4]) for r in rows}, SWAP_WANT, rows)
+        out[where] = rows
+    drv.page('go', page='input')
+
+
+def unclear_rows(tc, drv, report, img):
+    """원소명 변경·행 삭제·중복 행 추가·취소: 연결이 불확실한 값은 추정하지 않고 적용을 막음."""
+    out = report.setdefault('unclear', {})
+    def fresh():
+        drv.page('setup_input', rows=[{'element': 'Fe', 'mass': '12.5'}], mode='simple', context={'sample': '내 시료'})
+        return read_capture(drv, 'input', img)
+    # renamed element: no value is guessed for it, applying waits; typed value then goes in
+    v = fresh()
+    edit_cell(drv, 'input', 1, 0, 'Al', v['text'])
+    atom, extra = columns_of(v)
+    choose(drv, 'input', atom, 0)
+    asked = drv.page('inspect')['ask'] or ''
+    tc.assertIn('Al Norm. atomic 25(캡처 원본 행과 연결 안 됨)', asked)          # nothing unlinked goes silently
+    drv.click('#ask-dialog .ask-yes'); drv.settle(.4)
+    choose(drv, 'input', extra, 3)
+    v = state(drv, 'input')
+    tc.assertEqual(v['text'].split('\n')[1:], ['Al\t14\t14\t', 'O\t8\t8\t34', 'Fe\t26\t26\t31', 'Te\t52\t52\t8'], v)
+    drv.click('#paste-dialog .map-confirm'); drv.settle(.3)
+    v = state(drv, 'input')
+    tc.assertTrue(v['applyDisabled'], v)
+    tc.assertIn('Al Norm. atomic', v['state']['why'], v)
+    edit_cell(drv, 'input', 1, 3, '27', v['text'])
+    v = state(drv, 'input')
+    tc.assertFalse(v['applyDisabled'], v)
+    rows = apply_and_read(tc, drv, 'input')
+    tc.assertEqual([r[:4] for r in rows][0][1:], ['14', '14', '27'])
+    tc.assertEqual(symbols(rows), ['Al', 'O', 'Fe', 'Te'])
+    out['renamed'] = rows
+    # deleted line: the others keep their own values
+    v = fresh()
+    drv.click('#paste-text'); drv.ctrl('Home'); drv.key('Down', 3); drv.key('Home'); drv.shift('Down'); drv.key('Delete'); drv.settle(.3)
+    tc.assertEqual(state(drv, 'input')['text'].split('\n')[1:], ['Si\t14\t14\t25', 'O\t8\t8\t25', 'Te\t52\t52\t25'])
+    atom, extra = columns_of(v)
+    choose(drv, 'input', atom, 0); choose(drv, 'input', extra, 3)
+    drv.click('#paste-dialog .map-confirm'); drv.settle(.3)
+    rows = apply_and_read(tc, drv, 'input')
+    tc.assertEqual({r[0].split(' ')[0]: tuple(r[1:4]) for r in rows},
+                   {'Si': ('14', '14', '27'), 'O': ('8', '8', '34'), 'Te': ('52', '52', '8')}, rows)
+    out['deleted'] = rows
+    # a copied (added) line: the element is there twice → neither copy is filled, applying waits
+    v = fresh()
+    drv.click('#paste-text'); drv.ctrl('Home'); drv.key('Down', 4); drv.key('Home'); drv.shift('End'); drv.ctrl('c')
+    drv.key('End'); drv.key('Enter'); drv.ctrl('v'); drv.settle(.3)
+    tc.assertEqual(state(drv, 'input')['text'].split('\n')[4:], ['Te\t52\t52\t25', 'Te\t52\t52\t25'])
+    choose(drv, 'input', atom, 0)
+    tc.assertIn('Te Norm. atomic 25(캡처 원본 행과 연결 안 됨)', drv.page('inspect')['ask'] or '')
+    drv.click('#ask-dialog .ask-yes'); drv.settle(.4)
+    choose(drv, 'input', extra, 3)
+    drv.click('#paste-dialog .map-confirm'); drv.settle(.3)
+    v = state(drv, 'input')
+    tc.assertEqual(v['text'].split('\n')[1:], ['Si\t14\t14\t27', 'O\t8\t8\t34', 'Fe\t26\t26\t31', 'Te\t52\t52\t', 'Te\t52\t52\t'], v)
+    tc.assertTrue(v['applyDisabled'], v)
+    out['duplicate_held'] = v['state']['why']
+    drv.key('Escape'); drv.settle(.4)
+    after = drv.page('inspect')
+    tc.assertEqual(after['rows'][0][:2], ['Fe · 철 / Iron', '12.5'])            # the sample was not touched
+    # 취소 of a change that would replace a typed value: preview and choices stay
+    v = fresh()
+    edit_cell(drv, 'input', 2, 3, '26', v['text'])                              # O Atom 25 → 26 by hand
+    before = state(drv, 'input')
+    atom, extra = columns_of(v)
+    choose(drv, 'input', atom, 0)
+    tc.assertIn('O Norm. atomic 26', drv.page('inspect')['ask'] or '', 'the typed value is named before it goes')
+    drv.key('Escape'); drv.settle(.4)
+    v = state(drv, 'input')
+    tc.assertEqual((v['text'], v['state']['roles'], v['state']['confirmed']),
+                   (before['text'], before['state']['roles'], before['state']['confirmed']))
+    out['cancel_kept'] = True
+    drv.key('Escape'); drv.settle(.3)

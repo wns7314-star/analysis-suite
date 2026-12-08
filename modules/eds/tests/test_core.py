@@ -20,6 +20,13 @@ class CoreTests(unittest.TestCase):
    parse_table(head+'Si\t14\t14\t14\nO\t8\t8\t\nFe\t26\t26\t\nTe\t52\t52\t')
   with self.assertRaisesRegex(InputError,'일부만 입력'):
    parse_table(head+'Si\t14\t14\t21\nO\t8\t8\t21\nFe\t26\t26\t20\nTe\t52\t52\t')
+ def test_blank_optional_cells_keep_simple_mode(self):
+  # only spaces in the Norm. cells (a CSV saved with empty columns): still Element + Mass
+  for t in ('Element,Mass,Norm. mass,Norm. atomic\nSi,46.74, , \nO,53.26, , ',
+            'Element\tMass\tNorm. mass\tNorm. atomic\nSi\t46.74\t \t \nO\t53.26\t \t '):
+   r=parse_table(t)
+   self.assertEqual(r['mode'],'simple')
+   self.assertEqual([(x['element'],x['mass']) for x in r['rows']],[('Si',46.74),('O',53.26)])
  def test_mass_only_silica(self):
   r=analyze(rows(formula_mass('SiO2')));self.assertEqual(r['candidates'][0]['material']['id'],'SiO2');self.assertEqual(r['candidates'][0]['score'],100);self.assertAlmostEqual(r['input']['atomic']['O'],200/3)
  def test_mass_not100(self):

@@ -133,7 +133,7 @@ def parse_table(text):
   if not any(v.strip() for v in values): continue
   if len(values) not in (2,4): raise InputError(f'{i}행: Element+Mass 2열 또는 전체 4열을 붙여넣으세요.')
   rows.append(dict(zip(('element',*FIELDS),values+['']*(4-len(values)))))
- mode='advanced' if any(r['norm_mass'] or r['norm_atomic'] for r in rows) else 'simple'
+ mode='advanced' if any(str(r['norm_mass'] or '').strip() or str(r['norm_atomic'] or '').strip() for r in rows) else 'simple'
  p=prepare(rows,mode=mode)
  return dict(rows=p['rows'],mode=mode)
 

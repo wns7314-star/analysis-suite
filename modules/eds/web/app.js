@@ -151,7 +151,7 @@ function setupCapture(dialogSel,textSel){
     keeps those corrections where the same column still feeds the cell, and asks before losing any. */
  const map=document.createElement('div');map.className='capture-columns';map.hidden=true;info.after(map);
  const apply=dialog.querySelector('.dialog-actions .primary'),LABEL={mass:'Mass',norm_mass:'Norm. mass',norm_atomic:'Norm. atomic'},FS=['mass','norm_mass','norm_atomic'];
- let cap=null,roles=[],confirmed=true,base=null;
+ let cap=null,roles=[],confirmed=true,base=null,unlinked=[];
  const fmtv=v=>v==null?'':String(v);
  const sourceOf=(rs,f)=>rs.indexOf(f);                 // which capture column feeds field f (-1: none)
  function layout(rs){const fs=FS.filter(f=>rs.includes(f));return {fs,adv:fs.some(f=>f!=='mass')}}
@@ -163,13 +163,25 @@ function setupCapture(dialogSel,textSel){
    :'Element\tMass\n'+cells.map(r=>r.element+'\t'+r.mass).join('\n')}
  function fresh(rs){return cap.elements.map((e,i)=>{const r={element:e,mass:'',norm_mass:'',norm_atomic:''};FS.forEach(f=>{const k=sourceOf(rs,f);if(k>=0)r[f]=fmtv(cap.columns[k].values[i])});return r})}
  /* the table for new column choices, keeping what the user typed where the same column still feeds it */
- function remake(rs){const now=grid(text.value),old=base,fresh2=fresh(rs),lost=[];
-  if(!old||now.length!==old.length){if(old&&text.value.trim()&&text.value!==render(old,roles))lost.push('행을 더하거나 지운 수정');return {cells:fresh2,lost}}
-  const cells=fresh2.map((r,i)=>{const out={...r};if(now[i].element!==old[i].element)out.element=now[i].element;
-   FS.forEach(f=>{const edited=(now[i][f]??'')!==(old[i][f]??'');if(!edited)return;
-    if(sourceOf(rs,f)===sourceOf(roles,f)&&sourceOf(rs,f)>=0)out[f]=now[i][f];
-    else lost.push(`${now[i].element||(i+1)+'행'} ${LABEL[f]} ${now[i][f]||'(빈칸)'}`)});return out});
-  return {cells,lost}}
+ /* Which capture row a preview row is: by its element, never by its line number (the user may move,
+    add or delete lines).  An element that is not in the capture, or appears twice, is not linked. */
+ const symbolOf=e=>{const t=String(e||'').trim();return getElement(t)?.symbol||t};
+ function links(cells){const count={};cells.forEach(r=>{const k=symbolOf(r.element);count[k]=(count[k]||0)+1});
+  const where={};cap.elements.forEach((e,i)=>{where[e]=where[e]==null?i:-2});
+  return cells.map(r=>{const k=symbolOf(r.element);return count[k]===1&&where[k]>=0?where[k]:-1})}
+ /* the table for new column choices: every cell stays with its own element; a column whose source
+    changes gets that element's value from the capture.  A row that cannot be linked gets nothing guessed
+    (the cell is left empty and applying waits until the user fills it); a value the user typed that
+    would be replaced is listed so the user can say no. */
+ function remake(rs){const now=grid(text.value),link=links(now),lost=[],guessless=[];
+  const cells=now.map((r,i)=>{const out={...r},k=link[i];
+   FS.forEach(f=>{const from=sourceOf(roles,f),to=sourceOf(rs,f);if(from===to)return;     // same source: kept as it is
+    const was=k>=0&&base?base[k][f]:'',typed=String(r[f]??'').trim()!==''&&r[f]!==was;
+    if(typed)lost.push(`${r.element||(i+1)+'행'} ${LABEL[f]} ${r[f]}${k<0?'(캡처 원본 행과 연결 안 됨)':''}`);
+    if(to<0){out[f]='';return}
+    if(k<0){out[f]='';guessless.push({el:r.element||'',f});return}
+    out[f]=fmtv(cap.columns[to].values[k])});return out});
+  return {cells,lost,guessless}}
  function block(why){if(apply){apply.disabled=!!why;apply.title=why||''}const m=map.querySelector('.map-msg');if(m)m.textContent=why||'';
   const c=map.querySelector('.map-confirm');if(c)c.hidden=confirmed}
  /* checked on every change of the choices or of the preview box */
@@ -178,22 +190,25 @@ function setupCapture(dialogSel,textSel){
   for(const f of FS.filter(f=>used.includes(f))){const miss=cells.filter(r=>!String(r[f]).trim()).map(r=>r.element||'?');if(miss.length)gaps.push(`${LABEL[f]}: ${miss.join(', ')}`);
    const wrong=cells.filter(r=>String(r[f]).trim()&&!/^[+-]?(\d+([.,]\d*)?|[.,]\d+)$/.test(String(r[f]).trim())).map(r=>r.element);if(wrong.length)bad.push(`${LABEL[f]}: ${wrong.join(', ')}`)}
   map.querySelectorAll('[data-gap]').forEach(x=>{const f=roles[+x.dataset.gap],miss=f?cells.filter(r=>!String(r[f]).trim()).map(r=>r.element||'?'):[];x.textContent=miss.length?'빈 값: '+miss.join(', '):'';x.hidden=!miss.length});
+  const open=unlinked.filter(({el,f})=>{const row=cells.find(r=>(r.element||'')===el);return row&&!String(row[f]??'').trim()}).map(({el,f})=>`${el||'원소 없는 행'} ${LABEL[f]}`);
   block(dup?`${LABEL[dup]} 열이 두 번 지정되었습니다. 한 열만 고르세요.`
+   :open.length?`캡처 원본 행과 연결할 수 없는 행이 있어 값을 넣지 않았습니다 (${open.join(' · ')}: 원소 이름을 바꿨거나 같은 원소가 두 번이거나 새로 더한 행). 아래 표에 직접 입력하거나 원소 이름·행을 정리한 뒤 열을 다시 지정하세요.`
    :!used.length?'적용할 농도 열을 하나 이상 지정하세요.'
    :gaps.length?`빈 값이 있습니다 (${gaps.join(' · ')}). 캡처 원본을 보고 아래 표에 채우거나 그 열을 ‘넣지 않음’으로 지정하세요. 빈칸을 0으로 넣지 않습니다.`
    :bad.length?`숫자가 아닌 값이 있습니다 (${bad.join(' · ')}).`
    :!confirmed?'열 지정을 확인해야 적용할 수 있습니다. 캡처 원본과 비교한 뒤 ‘이 열 지정으로 확인’을 누르세요.':'')}
  function showColumns(d){cap=d.columns?.length?d:null;map.hidden=!cap;base=null;if(!cap){block('');return}
-  roles=cap.columns.map(c=>LABEL[c.role]?c.role:'');confirmed=!cap.unresolved;
+  roles=cap.columns.map(c=>LABEL[c.role]?c.role:'');confirmed=!cap.unresolved;unlinked=[];
   map.innerHTML=`<div class="map-head"><b>캡처한 숫자 열 확인</b><span>머리글로 어느 농도인지 정했습니다. 확인하지 못한 열은 비워 두었으니 필요하면 고르세요. 값은 아래 표에서 직접 고칠 수 있습니다.</span></div>
    <table><thead><tr><th>캡처 원본 열 (머리글)</th><th>읽은 값</th><th>넣을 칸</th></tr></thead><tbody>${cap.columns.map((c,k)=>`<tr class="${c.role===null||c.check?'unsure':''}"><td>${esc(c.header||'머리글 없음')}${c.note?` <small>(${esc(c.note)})</small>`:''}${c.role===null||c.check?' <small class="need">확인 필요</small>':''}<small class="gap" data-gap="${k}" hidden></small></td><td>${c.values.map((v,i)=>`${esc(cap.elements[i])} ${v==null?'<b class="blank">빈칸</b>':esc(String(v))}`).slice(0,6).join(' · ')}${c.values.length>6?' …':''}</td><td><select data-col="${k}" aria-label="${esc(c.header||'머리글 없음')} 열을 넣을 칸"><option value="">넣지 않음</option>${Object.entries(LABEL).map(([f,t])=>`<option value="${f}" ${roles[k]===f?'selected':''}>${t}</option>`).join('')}</select></td></tr>`).join('')}</tbody></table>
    <div class="map-actions"><button type="button" class="map-confirm" ${confirmed?'hidden':''}>이 열 지정으로 확인</button><span class="map-msg"></span><span class="map-again">값이 이상하면 머리글까지 포함해 다시 캡처하세요.</span></div>`;
   base=fresh(roles);text.value=render(base,roles);validate()}
  map.addEventListener('change',safe(async ev=>{const k=ev.target.dataset?.col;if(k==null||!cap)return;
-  const next=[...roles];next[+k]=ev.target.value;const {cells,lost}=remake(next);
+  const next=[...roles];next[+k]=ev.target.value;const {cells,lost,guessless}=remake(next);
+  // 취소: the preview and the column choices stay exactly as they were
   if(lost.length&&!(await ask(`직접 고친 값이 열 지정 변경으로 바뀝니다: ${lost.join(', ')}. 계속할까요?`,'바꾸기'))){ev.target.value=roles[+k];return}
   roles=next;confirmed=false;base=fresh(roles);           // a changed mapping is checked again
-  // cells the user typed and that keep their source stay as typed
+  unlinked=guessless;
   text.value=render(cells,roles);validate()}));
  map.addEventListener('click',ev=>{if(ev.target.classList.contains('map-confirm')&&cap){confirmed=true;validate()}});   // keeps the box as it is
  text.addEventListener('input',()=>{if(cap)validate()});

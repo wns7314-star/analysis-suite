@@ -347,6 +347,7 @@ class Acceptance(unittest.TestCase):
                     origin=lambda:state()['page_rect'][:2]
                     press=lambda name,times=1:ri.key(name.capitalize() if len(name)>1 else name.upper(),times)
                     Driver.ctrl=lambda _,letter:ri.key(letter.upper() if len(letter)==1 else letter,ctrl=True)
+                    Driver.shift=lambda _,name,times=1:(ri.key(name,times,shift=True),pump(.05))
                     Driver.type=lambda _,text:ri.type_text(text)
                     Driver.key=lambda _,name,times=1:(ri.key(name,times),pump(.05))
                     def click_at(x,y):ri.click(x,y,pause=0.05)
@@ -368,6 +369,7 @@ class Acceptance(unittest.TestCase):
                     names={'Backspace':'BackSpace','Enter':'Return','Escape':'Escape','Tab':'Tab','End':'End','Home':'Home',
                            'Delete':'Delete','Down':'Down','Up':'Up','Right':'Right','Left':'Left'}
                     Driver.ctrl=lambda _,letter:xd('key','ctrl+'+names.get(letter,letter))
+                    Driver.shift=lambda _,name,times=1:xd('key','--repeat',str(times),'--delay','30','shift+'+names[name])
                     def x_image(_,path):
                         subprocess.Popen(['xclip','-selection','clipboard','-t','image/png','-i',str(path)]).wait(5)
                     Driver.set_clipboard_image=x_image
@@ -384,6 +386,16 @@ class Acceptance(unittest.TestCase):
                 Driver.click=click
                 drv=Driver()
                 root.lift();root.focus_force();pump(.5)
+                only=os.environ.get('EDS_FLOW_ONLY')   # diagnosis on older code: one part only
+                if only=='SWAP':
+                    sys.path.insert(0,str(BASE/'modules'/'eds'/'tests'))
+                    import test_capture_ocr as tco,base64
+                    z=[['Si','14','1520','14','14'],['O','8','2210','8','8'],['Fe','26','812','26','26'],['Te','52','410','52','52']]
+                    swap=self.root/'swap.png'
+                    swap.write_bytes(base64.b64decode(tco.CaptureOCR().reported(['Element','At. No.','Netto','Mass\n[%]','Mass Norm.\n[%]','Atom\n[%]','Ref.\n[%]'],
+                        [r+['25',x] for r,x in zip(z,('27','34','31','8'))],[110,70,80,80,110,80,80]).split(',',1)[1]))
+                    flow.swapped_rows(self,drv,report,swap)
+                    return
                 flow.individual(self,drv,report)
                 page('go',page='compare');pump(.5)
                 flow.compare_page(self,drv,report)
@@ -403,6 +415,10 @@ class Acceptance(unittest.TestCase):
                       'conflict':png('conflict',['Element','Mass\n[%]','Mass Norm.\n[%]','Atom\n[%]'],
                                      [[r[0],r[3],r[4],a] for r,a in zip(z,('21','21','20','17'))],[110,80,110,80])}
                 flow.partial_columns(self,drv,report,imgs)
+                swap=png('swap',['Element','At. No.','Netto','Mass\n[%]','Mass Norm.\n[%]','Atom\n[%]','Ref.\n[%]'],
+                         [r+['25',x] for r,x in zip(z,('27','34','31','8'))],[110,70,80,80,110,80,80])
+                flow.swapped_rows(self,drv,report,swap)
+                flow.unclear_rows(self,drv,report,swap)
                 if engine=='edge':
                     from PIL import Image
                     pdf=BASE/'checks'/'fixtures'/'eds_report_pdf_capture.png'
