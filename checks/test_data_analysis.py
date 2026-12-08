@@ -56,7 +56,9 @@ def run(t, mode=DIST, ys=("Y",), **options):
     return analyze(t, config)
 
 
-def paired():
+def paired(**extra):
+    """The paired example with the Δ a user set (±5 nm); paired(delta="") leaves Δ to the suggestion."""
+    extra.setdefault("delta", "5")
     return run(
         read_table(SAMPLES / "paired.csv", ["데이터"]),
         PAIR,
@@ -66,6 +68,7 @@ def paired():
         x="구분",
         unit="nm",
         LSL="90",
+        **extra,
     )
 
 
@@ -520,7 +523,7 @@ class MeasurementPanel(unittest.TestCase):
                 define = app.frames[0][2].get("1.0", "end")
                 self.assertIn("원본 파일 · paired.csv", define)
                 self.assertNotIn("{", define)  # plain Korean, not the raw record
-                self.assertEqual(app.badge.cget("text"), "차이 있음")
+                self.assertEqual(app.badge.cget("text"), "Δ 확인 필요")   # a suggested Δ: estimate only
                 self.assertIn("20 nm", app.headline.cget("text"))
                 self.assertEqual(app.question.get(), "자동 추천")
                 self.assertEqual(app.simple_y.get(), "CD (nm)")

@@ -16,6 +16,7 @@ except ImportError:  # the tool started on its own
     import sys as _sys
     _sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
     from suite.safe_output import check_output
+from suite import inference as inf  # noqa: E402
 from data_stats import fmt, GROUP, PAIR, CROSS, MATRIX, STAGES
 from data_charts import WHY
 from data_verdict import verdict
@@ -212,14 +213,22 @@ def export(project, r, png, kind):
         ]
         t2 = r.get("test") or {}
         design = [("분석 단위", f"{t2.get('unit') or '행'}" + (f" ({t2['n_units']}개)" if t2.get("n_units") else "")),
-                  ("짝지음", "대응(같은 시료의 두 조건)" if t2.get("paired") else "독립 표본"),
+                  ("짝지음·독립성", "대응(같은 시료의 두 조건)" if t2.get("paired") else
+                   "독립 단위 (사용자 확인)" if (t2.get("design") or {}).get("independent") else
+                   "독립성 미확정 · 행 단위 기술통계만 (추론 없음)"),
+                  ("분석 상태", t2.get("state") or "-"),
+                  ("짝이 빠진 단위", (", ".join((t2.get("design") or {}).get("incomplete") or []) or "없음")
+                   + " (추론은 완전한 쌍만 사용)" if t2.get("paired") else "해당 없음"),
                   ("검정과 선택 이유", f"{t2.get('method') or r['method']} · {t2.get('reason') or '-'}"),
                   ("추정", f"{t2.get('estimate') or '-'}"
                    + (f" {fmt(r.get('effect'))} (95% CI {fmt(t2['ci95'][0])} ~ {fmt(t2['ci95'][1])})" if t2.get("ci95") else "")),
-                  ("다중 비교 보정", t2.get("correction") or "-"),
-                  ("실무 임계값 Δ", (f"±{fmt(t2['delta'])} · {t2.get('delta_note') or ''}" if t2.get("delta") else "미설정")
+                  ("다중 비교 보정", (t2.get("correction") or "-")
+                   + (f" · 보정 p {fmt(t2['p_adj'])}" if t2.get("p_adj") is not None else "")),
+                  ("실무 임계값 Δ", (f"±{fmt(t2['delta'])} · {t2.get('delta_note') or ''}"
+                                    + ("" if t2.get("delta_confirmed") else " · 미확인(판정에 쓰지 않음)")
+                                    if t2.get("delta") else "미설정")
                    + (f" → {t2['verdict']}" if t2.get("verdict") else "")),
-                  ("판정 규칙", "차이의 90% CI가 ±Δ 안=실무적으로 동등 · 밖=차이 있음 · 걸침=판단 불가 (유의하지 않음 ≠ 같음)"),
+                  ("판정 규칙", inf.RULE_TEXT),
                   ("부트스트랩", (f"{t2['bootstrap']['B']}회 · 시드 {t2['bootstrap']['seed']} · {t2['bootstrap']['interval']}"
                                 if t2.get("bootstrap") else "사용 안 함")),
                   ("도구 버전", t2.get("version") or "-"),

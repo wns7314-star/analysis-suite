@@ -745,18 +745,22 @@ class GroupComparison(unittest.TestCase):
             names={items[0]['id']:'CD',items[1]['id']:'Depth',items[2]['id']:'Taper'}
             results,c=gc.analyze(entries,items,values,names,{})
             by={r['name']:r for r in results}
+            self.assertEqual(by['Depth']['level'],'pending')         # a suggested Δ: estimate only, no verdict
+            self.assertTrue(c['headline'].startswith('Δ 확인 필요'),c['headline'])
+            results,c=gc.analyze(entries,items,values,names,{},{items[0]['id']:8.0,items[1]['id']:10.0,items[2]['id']:1.0})
+            by={r['name']:r for r in results}
             self.assertEqual(by['Depth']['level'],'diff')
             self.assertLess(by['Depth']['p'],0.01)
             self.assertAlmostEqual(by['Depth']['percent'],(341.8667-301.0333)/301.0333*100,places=2)
             self.assertEqual(by['Depth']['method'],'웰치 t')
             lo,hi=by['Depth']['ci95'];self.assertTrue(30<lo<by['Depth']['difference']<hi<52,(lo,hi))
             self.assertLess(by['Depth']['p_adj'],0.05)               # Holm over the 3 tested items
-            self.assertEqual((by['CD']['level'],by['CD']['delta']),('equiv',8.0))   # 90% CI inside ±Δ (suggested 5%)
+            self.assertEqual((by['CD']['level'],by['CD']['delta']),('equiv',8.0))   # 90% CI inside ±Δ (confirmed)
             self.assertEqual((by['Taper']['level'],by['Taper']['delta']),('equiv',1.0))
             self.assertIsNone(by['Taper']['percent'])          # angles: difference in degrees only
             self.assertEqual(c['level'],'diff')
             self.assertTrue(c['headline'].startswith('차이 있음 — Depth 평균 +40.8 nm (95% CI 33.164 ~ 48.502 nm)'),c['headline'])
-            for part in ('웰치 t','보정 후 p','Δ ±20 nm(제안값) 기준 차이 있음','3개 항목: 차이 있음 1 · 실무적으로 동등 2 · 판단 불가 0'):
+            for part in ('웰치 t','보정 후 p','Δ ±10 nm 기준 차이 있음','3개 항목: 차이 있음 1 · 실무적으로 동등 2 · 판단 불가 0'):
                 self.assertIn(part,c['headline'])
             self.assertTrue(any('분석 단위: 이미지 1장' in n and 'Holm' in n for n in c['notes']))
             extra=next(r for r in results if r['name'] not in names.values())
@@ -804,7 +808,7 @@ class GroupComparison(unittest.TestCase):
         self.assertLess(r['p'],0.001);self.assertEqual(r['level'],'equiv')
         # 6. no Δ given and no suggestion possible (no unit) → no equivalence verdict at all
         r=gc.compare_item('X','',[1,2,3],[2,3,4],(),None,'')
-        self.assertEqual(r['verdict'],inf.NO_DELTA);self.assertEqual(r['level'],'hold')
+        self.assertEqual(r['verdict'],inf.NO_DELTA);self.assertEqual(r['level'],'nodelta')
         # 7. one side without values; both sides constant
         r,c=one([100,101,99],[],2)
         self.assertEqual(r['level'],'na');self.assertEqual(c['level'],'na')
@@ -831,7 +835,9 @@ class GroupComparison(unittest.TestCase):
             r=results[0]
             self.assertEqual(r['defect']['n'],3)
             self.assertNotIn(180.0,r['defect_values'])
-            self.assertEqual(r['level'],'equiv')                    # 100.33 vs 100.0, ±5 nm suggested: inside
+            self.assertEqual(r['level'],'pending')                  # ±5 nm only suggested: no verdict yet
+            r=gc.analyze(entries,items,values,{items[0]['id']:'CD'},{},{items[0]['id']:5.0})[0][0]
+            self.assertEqual(r['level'],'equiv')                    # 100.33 vs 100.0, ±5 nm confirmed: inside
             self.assertEqual([(x['file'],x['value'],x['reason']) for x in r['excluded']],[('불량_3.png',180.0,'판독 확인 전')])
             self.assertTrue(any('확인되지 않은 판독값 1개는 비교에서 뺐습니다' in n and '불량_3.png' in n for n in c['notes']))
             # The user checks the picture and confirms the same value → included, recalculated.
@@ -855,7 +861,7 @@ class GroupComparison(unittest.TestCase):
             entries+=[entry('defect',f'불량_{i}.png',[(v,'nm',400,120)],t) for i,v in enumerate((100.0,110.0,120.0,300.0))]
             entries[-1]['detections'][0]['review']=True
             items,values,ref=gc.align(entries)
-            folder,results,c=gc.save_report(project,entries,items,values,{items[0]['id']:'CD'},{},ref)
+            folder,results,c=gc.save_report(project,entries,items,values,{items[0]['id']:'CD'},{},ref,{items[0]['id']:5.0})
             book=load_workbook(folder/'정상불량_측정값_비교.xlsx')
             self.assertEqual(book['결론']['A3'].value,c['headline'])
             sheet=book['항목별 비교']
@@ -996,6 +1002,14 @@ class GroupComparisonScreen(unittest.TestCase):
                     bbox=g.item_tree.bbox(depth,'name')
                     g.rename(type('E',(),{'y':bbox[1]+2})())
                 self.assertEqual(g.item_tree.set(depth,'name'),'Depth')
+                self.assertEqual(g.item_tree.set(depth,'verdict'),'Δ 확인 필요')   # suggested Δ: no verdict yet
+                with patch('tkinter.simpledialog.askstring',return_value='10'):
+                    bbox=g.item_tree.bbox(depth,'name')
+                    g.set_delta(type('E',(),{'y':bbox[1]+2})())
+                deadline=time.monotonic()+60
+                while g.busy():
+                    root.update();time.sleep(.05);self.assertLess(time.monotonic(),deadline)
+                root.update()
                 self.assertEqual(g.item_tree.set(depth,'verdict'),'차이 있음')
                 self.assertEqual((g.item_tree.set(depth,'normal')[-3:],g.item_tree.set(depth,'defect')[-3:]),('(3)','(3)'))
                 self.assertIn('Depth',g.headline.get())

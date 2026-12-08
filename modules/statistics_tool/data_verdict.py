@@ -101,12 +101,19 @@ def verdict(r: dict) -> dict:
 
     t2 = test or {}
     d, dnote = t2.get("delta"), t2.get("delta_note") or ""
-    proposed = "" if dnote == "사용자 지정" else "(제안값)"
+    confirmed = t2.get("delta_confirmed", dnote == "사용자 지정")
+    proposed = "" if confirmed else "(제안값·미확인)"
     def ci_text(ci):
         return f"95% CI {num(ci[0], 3)} ~ {num(ci[1], 3)}{u}" if ci else "신뢰구간 없음"
     def verdict3(v):
         return {"차이 있음": (CLEAR, "차이 있음"), "실무적으로 동등": (CALM, "실무적으로 동등"),
-                "판단 불가": (HOLD, "판단 불가"), "Δ 미설정": (INFO, "Δ 미설정")}.get(v, (HOLD, "판단 보류"))
+                "판단 불가": (HOLD, "판단 불가"), "Δ 미설정": (INFO, "Δ 미설정"),
+                "Δ 확인 필요": (INFO, "Δ 확인 필요")}.get(v, (HOLD, "판단 보류"))
+    def ptexts(x):
+        adj = x.get("p_adj")
+        fam = x.get("family") or 1
+        return ptext(x.get("p")) + (f" · 보정 후 {ptext(adj)} (비교 {fam}개)" if adj is not None and fam > 1 else "")
+    rank_word = " 순위 검정" if t2.get("test_kind") == "순위" else ""
     if mode in (PAIR, GROUP) and len(tables) == 2 and effect is not None:
         a, b = tables[0][0], tables[1][0]
         ma, mb = tables[0][2], tables[1][2]
@@ -123,11 +130,18 @@ def verdict(r: dict) -> dict:
             nxt = "독립 시료(패널·Lot)를 추가해 다시 분석하세요."
         else:
             level, label = verdict3(t2.get("verdict"))
-            judged = (f"Δ ±{num(d)}{u}{proposed} 기준 {label}" if d else "Δ를 정하면 동등·차이를 판정합니다")
-            headline = f"{diff} · {t2.get('method') or ''} {ptext(p)} · {judged}"
+            if label == "Δ 확인 필요":
+                judged = f"Δ 제안값 ±{num(d)}{u} 확인 필요 → 확인 전에는 동등·차이를 판정하지 않음"
+            elif d and label != "Δ 미설정":
+                judged = f"Δ ±{num(d)}{u} 기준 {label}"
+            else:
+                judged = "Δ를 정하면 동등·차이를 판정합니다"
+            headline = f"{diff} · {t2.get('method') or ''}{rank_word} {ptexts(t2) if t2 else ptext(p)} · {judged}"
             nxt = {"차이 있음": "다음 Lot 또는 다른 독립 시료에서 같은 차이가 재현되는지 확인하세요.",
                    "실무적으로 동등": "Δ가 공정 규격·측정 반복성에 맞는지 확인하세요.",
-                   "판단 불가": "신뢰구간이 Δ에 걸칩니다. 독립 시료를 늘려 다시 확인하세요."}.get(label, "실무 임계값 Δ를 정하세요.")
+                   "판단 불가": "신뢰구간이 Δ에 걸칩니다. 독립 시료를 늘려 다시 확인하세요.",
+                   "Δ 확인 필요": "설정의 실무 임계값 Δ에 공정 규격·측정 반복성에 맞는 값을 넣고 다시 분석하세요."}.get(
+                label, "실무 임계값 Δ를 정하세요.")
     elif mode == GROUP and len(tables) > 2:
         ranked = sorted((row for row in tables if row[2] is not None), key=lambda row: row[2])
         if ranked:
@@ -142,15 +156,20 @@ def verdict(r: dict) -> dict:
             level, label, headline = HOLD, "판단 보류", "조건 간 차이를 판단할 근거가 부족함"
             nxt = "조건마다 독립 시료를 추가해 다시 분석하세요."
         else:
-            counts = {k: sum(1 for x in pairs if x.get("verdict") == k) for k in ("차이 있음", "실무적으로 동등", "판단 불가")}
+            counts = {k: sum(1 for x in pairs if x.get("verdict") == k)
+                      for k in ("차이 있음", "실무적으로 동등", "판단 불가", "Δ 확인 필요", "판단 보류")}
             top = max(pairs, key=lambda x: abs(x.get("effect") or 0))
             sentence = (f"{top['b']} − {top['a']} {top['estimate']} {top['effect']:+.3g}{u} ({ci_text(top.get('ci95'))}, "
-                        f"보정 {ptext(top.get('p'))})")
-            judged = f"Δ ±{num(d)}{u}{proposed} 기준" if d else "Δ 미설정"
+                        f"{ptexts(top)})")
+            judged = (f"Δ ±{num(d)}{u} 기준" if d and confirmed else
+                      f"Δ 제안값 ±{num(d)}{u} 확인 필요 · 판정 전 추정만" if d else "Δ 미설정")
             summary = (f"조건 쌍 {len(pairs)}개 ({judged}): 차이 있음 {counts['차이 있음']} · 실무적으로 동등 "
-                       f"{counts['실무적으로 동등']} · 판단 불가 {counts['판단 불가']}")
+                       f"{counts['실무적으로 동등']} · 판단 불가 {counts['판단 불가']}"
+                       + (f" · 판단 보류 {counts['판단 보류']}" if counts['판단 보류'] else ""))
             if not d:
                 level, label = INFO, "Δ 미설정"
+            elif not confirmed:
+                level, label = INFO, "Δ 확인 필요"
             elif counts["차이 있음"]:
                 level, label = CLEAR, "차이 있음"
             elif counts["판단 불가"]:
@@ -174,10 +193,15 @@ def verdict(r: dict) -> dict:
         else:
             level, label, headline = CALM, "관계 불명확", f"{josa(x, '와과')} {y} 사이 관계가 뚜렷하지 않음 ({ptext(p)})"
     elif mode == CROSS and p is not None:
-        if p < ALPHA:
-            level, label, headline = CLEAR, "차이 있음", f"범주에 따라 비율이 다름 ({ptext(p)})"
+        # rates: only the observed proportions and the test of association — no equivalence verdict is made
+        if hold:
+            level, label, headline = HOLD, "판단 보류", f"범주별 비율의 관찰값만 제시 (독립 단위 미확정) · 연관성 검정 {ptext(p)}"
+        elif p < ALPHA:
+            level, label, headline = CLEAR, "연관 있음", (f"범주에 따라 비율이 다름 (연관성 검정 {ptext(p)}) · "
+                                                         "비율 차이의 크기는 세부 근거의 관찰값·신뢰구간 참고")
         else:
-            level, label, headline = CALM, "차이 불명확", f"범주 간 비율 차이가 뚜렷하지 않음 ({ptext(p)})"
+            level, label, headline = CALM, "차이 불명확", (f"범주 간 비율 차이가 뚜렷하지 않음 (연관성 검정 {ptext(p)}) · "
+                                                          "같다는 뜻은 아님")
 
     spec = _spec(m)
     if spec:
