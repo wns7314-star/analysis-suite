@@ -172,3 +172,27 @@ def clear_clipboard():
         user.EmptyClipboard()
     finally:
         user.CloseClipboard()
+
+
+def set_clipboard_text(text):
+    k = ctypes.WinDLL('kernel32')
+    k.GlobalAlloc.restype = wintypes.HGLOBAL
+    k.GlobalAlloc.argtypes = [wintypes.UINT, ctypes.c_size_t]
+    k.GlobalLock.restype = ctypes.c_void_p
+    k.GlobalLock.argtypes = [wintypes.HGLOBAL]
+    k.GlobalUnlock.argtypes = [wintypes.HGLOBAL]
+    user.SetClipboardData.argtypes = [wintypes.UINT, wintypes.HANDLE]
+    user.SetClipboardData.restype = wintypes.HANDLE
+    data = (text + '\0').encode('utf-16-le')
+    for _ in range(50):
+        if user.OpenClipboard(None):
+            break
+        time.sleep(0.1)
+    try:
+        user.EmptyClipboard()
+        h = k.GlobalAlloc(0x2, len(data))
+        ctypes.memmove(k.GlobalLock(h), data, len(data))
+        k.GlobalUnlock(h)
+        user.SetClipboardData(13, h)
+    finally:
+        user.CloseClipboard()

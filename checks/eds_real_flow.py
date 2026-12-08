@@ -734,3 +734,69 @@ def late_answers(tc, drv, report, image_url):
         out[f'{where}_clipboard'] = 'Si 41 / O 59'
     drv.page('clip_script', answers=[])
     drv.page('go', page='input')
+
+
+# ---------------------------------------------------------------- same box: a pending Ctrl+V, an unchecked table
+def same_box(tc, drv, report, conflict_png):
+    """같은 창: Ctrl+V 대체 처리 전에 직접 입력하면 그 입력이 남음 · 미확인 캡처 표에 줄바꿈만 더해도 확인 요구가 남음."""
+    out = report.setdefault('same_box', {})
+    import os
+    from_part3 = os.environ.get('EDS_SAMEBOX_FROM') == '3'      # diagnosis on older code
+    for where in ('input', 'normal', 'defect'):
+      if not from_part3:
+        # 1) Ctrl+V the page never receives, then typing before its fallback runs
+        prepare(drv, where)
+        drv.page('clip_script', answers=[{'delay': 0, 'kind': 'text', 'text': OLD_TABLE}])
+        drv.clear_clipboard()
+        open_box(drv, where)
+        drv.click(PLACES[where][2]); drv.ctrl('a'); drv.key('Backspace'); drv.settle(.2)
+        drv.ctrl('v')
+        drv.type('Si,41'); drv.key('Enter'); drv.type('O,59')
+        drv.settle(2)
+        check_untouched_then_apply(tc, drv, where, 'typing before the Ctrl+V fallback')
+        out[f'{where}_fallback_then_typing'] = 'Si 41 / O 59'
+        # 2) an ordinary Ctrl+V of a table goes in once
+        prepare(drv, where)
+        drv.page('clip_script', answers=[])
+        drv.set_clipboard_text('Si\t41\nO\t59')
+        open_box(drv, where)
+        drv.click(PLACES[where][2]); drv.ctrl('a'); drv.key('Backspace'); drv.ctrl('v'); drv.settle(1.5)
+        v = drv.page('inspect')[PLACES[where][4]]
+        tc.assertEqual(v['text'], 'Si\t41\nO\t59', v)
+        rows = apply_and_read(tc, drv, where)
+        tc.assertEqual([r[:2] for r in rows], WANT_41, rows)
+        out[f'{where}_ctrlv_once'] = 'Si 41 / O 59'
+      if True:
+        # 3) unchecked capture + a slow clipboard request + only a new line typed: still unchecked
+        prepare(drv, where)
+        drv.page('clip_script', answers=[{'delay': 4, 'kind': 'text', 'text': OLD_TABLE}])
+        v = read_capture(drv, where, conflict_png)
+        tc.assertTrue(v['applyDisabled'], v)
+        table = v['text']
+        drv.click(PLACES[where][1] + ' .capture-clip'); drv.settle(.3)
+        drv.click(PLACES[where][2]); drv.ctrl('End'); drv.key('Enter'); drv.settle(5)   # the old answer arrives meanwhile
+        v = drv.page('inspect')[PLACES[where][4]]
+        tc.assertEqual(v['text'], table + '\n', v)
+        tc.assertIsNotNone(v['state'], v)
+        tc.assertTrue(v['applyDisabled'], v)                     # columns and checks are still asked for
+        tc.assertFalse(v['state']['confirmed'])
+        drv.click(PLACES[where][3]); drv.settle(.5)               # clicking the locked button does nothing
+        tc.assertTrue(drv.page('inspect')[PLACES[where][4]]['open'])
+        # checking the columns, then applying: the capture's own numbers
+        drv.click(PLACES[where][1] + ' .map-confirm'); drv.settle(.3)
+        rows = apply_and_read(tc, drv, where)
+        tc.assertEqual([r[:4] for r in rows],
+                       [[e, m, m, a] for e, m, a in zip(SIOFETE, ('14', '8', '26', '52'), ('21', '21', '20', '17'))], rows)
+        out[f'{where}_newline_keeps_check'] = rows
+        # 4) replacing the capture table by a typed one is an explicit button
+        prepare(drv, where)
+        read_capture(drv, where, conflict_png)
+        drv.click(PLACES[where][1] + ' .map-discard'); drv.settle(.3)
+        v = drv.page('inspect')[PLACES[where][4]]
+        tc.assertEqual((v['text'], v['state']), ('', None), v)
+        type_new_table(drv, where)
+        rows = apply_and_read(tc, drv, where)
+        tc.assertEqual([r[:2] for r in rows], WANT_41, rows)
+        out[f'{where}_discard_then_typed'] = 'Si 41 / O 59'
+    drv.page('clip_script', answers=[])
+    drv.page('go', page='input')

@@ -213,7 +213,7 @@ function setupCapture(dialogSel,textSel){
   roles=cap.columns.map(c=>LABEL[c.role]?c.role:'');confirmed=!cap.unresolved;unlinked=[];
   map.innerHTML=`<div class="map-head"><b>캡처한 숫자 열 확인</b><span>머리글로 어느 농도인지 정했습니다. 확인하지 못한 열은 비워 두었으니 필요하면 고르세요. 값은 아래 표에서 직접 고칠 수 있습니다.</span></div>
    <table><thead><tr><th>캡처 원본 열 (머리글)</th><th>읽은 값</th><th>넣을 칸</th></tr></thead><tbody>${cap.columns.map((c,k)=>`<tr class="${c.role===null||c.check?'unsure':''}"><td>${esc(c.header||'머리글 없음')}${c.note?` <small>(${esc(c.note)})</small>`:''}${c.role===null||c.check?' <small class="need">확인 필요</small>':''}<small class="gap" data-gap="${k}" hidden></small></td><td>${c.values.map((v,i)=>`${esc(cap.elements[i])} ${v==null?'<b class="blank">빈칸</b>':esc(String(v))}`).slice(0,6).join(' · ')}${c.values.length>6?' …':''}</td><td><select data-col="${k}" aria-label="${esc(c.header||'머리글 없음')} 열을 넣을 칸"><option value="">넣지 않음</option>${Object.entries(LABEL).map(([f,t])=>`<option value="${f}" ${roles[k]===f?'selected':''}>${t}</option>`).join('')}</select></td></tr>`).join('')}</tbody></table>
-   <div class="map-actions"><button type="button" class="map-confirm" ${confirmed?'hidden':''}>이 열 지정으로 확인</button><span class="map-msg"></span><span class="map-again">값이 이상하면 머리글까지 포함해 다시 캡처하세요.</span></div>`;
+   <div class="map-actions"><button type="button" class="map-confirm" ${confirmed?'hidden':''}>이 열 지정으로 확인</button><span class="map-msg"></span><span class="map-again">값이 이상하면 머리글까지 포함해 다시 캡처하세요.</span><button type="button" class="map-discard">캡처 표 버리고 직접 입력</button></div>`;
   base=fresh(roles);text.value=render(base,roles);validate()}
  map.addEventListener('change',safe(async ev=>{const k=ev.target.dataset?.col;if(k==null||!cap)return;
   const next=[...roles];next[+k]=ev.target.value;const {cells,lost,guessless}=remake(next);
@@ -224,10 +224,17 @@ function setupCapture(dialogSel,textSel){
   text.value=render(cells,roles);validate()}));
  map.addEventListener('click',ev=>{if(ev.target.classList.contains('map-confirm')&&cap){confirmed=true;validate()}});   // keeps the box as it is
  text.addEventListener('input',ev=>{
-  // typing while a capture is being read or the clipboard is being fetched: the user's typing wins
-  if(busy&&ev.isTrusted!==false){dialog.newWork();captured=false;preview.hidden=true;showColumns({});
-   note('warn','직접 입력을 시작해 가져오던 캡처·클립보드 내용을 취소했습니다.');return}
+  // typing while something is still coming (a reading, a clipboard answer): that is cancelled, the typing wins.
+  // Cancelling is all it does: a capture table already shown keeps its columns and checks (editing it
+  // does not turn it into a checked hand-made table); a capture still being read had no table yet.
+  if(busy&&ev.isTrusted!==false){dialog.newWork();
+   if(!cap){captured=false;preview.hidden=true}
+   note('warn','직접 입력을 시작해 가져오던 캡처·클립보드 내용을 취소했습니다.');if(cap)validate();return}
   if(cap)validate()});
+ /* Replacing a capture table by a hand-made one is a choice of its own (a button), never a side effect. */
+ map.addEventListener('click',ev=>{if(!ev.target.classList.contains('map-discard'))return;
+  dialog.newWork();captured=false;preview.hidden=true;showColumns({});text.value='';
+  note('good','캡처 표를 버렸습니다. 아래 칸에 표를 직접 입력하거나 붙여넣으세요.');text.focus()});
  dialog.captureState=()=>cap&&{roles:[...roles],confirmed,blocked:!!apply?.disabled,why:apply?.title||'',columns:cap.columns.map(c=>({header:c.header,role:c.role,check:!!c.check}))};
  function note(kind,message){info.hidden=false;info.className='capture-info '+kind;info.textContent=message}
  dialog.capture=read;watchPasteBox(dialog);
@@ -337,13 +344,16 @@ const elementPicker=(()=>{
  document.addEventListener('scroll',ev=>{if(box&&!box.hidden&&input&&!box.contains(ev.target))place()},true);
  return {close,open:el=>open(el,'')};
 })();
-let lastPaste=0;
+let lastPaste=0,inputSerial=0;
+/* any change the user makes in a box (typing, deleting, a real paste) after Ctrl+V was pressed means the
+   delayed fallback for that Ctrl+V is no longer wanted */
+document.addEventListener('input',ev=>{if(ev.isTrusted!==false)inputSerial++},true);
 document.addEventListener('paste',ev=>{if(ev.clipboardData?.types?.length)lastPaste=Date.now()},true);  // an empty paste (blocked clipboard) still falls back
 document.addEventListener('keydown',ev=>{
  if(!(ev.ctrlKey||ev.metaKey)||ev.altKey||ev.shiftKey||(ev.code!=='KeyV'&&ev.key.toLowerCase()!=='v'))return;
  const pressed=Date.now(),target=document.activeElement,dialog=target?.closest?.('dialog[open]')||$('dialog[open]');
- const ticket=dialog?.workToken?.(),page=document.body.dataset.page;
- setTimeout(()=>{if(lastPaste>=pressed)return;
+ const ticket=dialog?.workToken?.(),page=document.body.dataset.page,serial=inputSerial;
+ setTimeout(()=>{if(lastPaste>=pressed||inputSerial!==serial)return;
   // the box was closed/reopened or got other input, or the page moved on: this Ctrl+V is over
   if(dialog?.isCurrent?(!dialog.isCurrent(ticket)):(dialog&&!dialog.open))return;
   if(!dialog&&($('dialog[open]')||document.body.dataset.page!==page||document.activeElement!==target))return;

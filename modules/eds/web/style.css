@@ -19,3 +19,4 @@
 .capture-columns .need{color:var(--ax-warn-ink,#8a5a00);font-weight:600}
 .capture-columns .map-actions{display:flex;gap:10px;align-items:center;margin-top:6px;flex-wrap:wrap}
 .capture-columns .map-msg{color:var(--ax-warn-ink,#8a5a00);font-weight:600}
+.capture-columns .map-discard{margin-left:auto}

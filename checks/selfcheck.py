@@ -353,6 +353,7 @@ class Acceptance(unittest.TestCase):
                     def click_at(x,y):ri.click(x,y,pause=0.05)
                     Driver.set_clipboard_image=lambda _,path:ri.set_clipboard_image(path)
                     Driver.clear_clipboard=lambda _:ri.clear_clipboard()
+                    Driver.set_clipboard_text=lambda _,t:ri.set_clipboard_text(t)
                 else:
                     import subprocess
                     def js(expr):
@@ -374,7 +375,9 @@ class Acceptance(unittest.TestCase):
                     def x_image(_,path):
                         subprocess.Popen(['xclip','-selection','clipboard','-t','image/png','-i',str(path)]).wait(5)
                     Driver.set_clipboard_image=x_image
-                    Driver.clear_clipboard=lambda _:subprocess.run(['xclip','-selection','clipboard','-i','/dev/null'])
+                    # no program holds the clipboard any more: a Ctrl+V then brings nothing (as when it is not delivered)
+                    Driver.clear_clipboard=lambda _:subprocess.run(['pkill','-x','xclip'])
+                    Driver.set_clipboard_text=lambda _,t:subprocess.run(['xclip','-selection','clipboard'],input=t.encode())
                     Driver.type=lambda _,text:xd('type','--delay','40',text)
                     Driver.key=lambda _,name,times=1:xd('key','--repeat',str(times),'--delay','30',names[name])
                     def click_at(x,y):xd('mousemove','--sync',str(int(x)),str(int(y)),'click','1')
@@ -405,7 +408,9 @@ class Acceptance(unittest.TestCase):
                     z=[['Si','14','14','21'],['O','8','8','21'],['Fe','26','26','20'],['Te','52','52','17']]
                     conflict.write_bytes(base64.b64decode(tco.CaptureOCR().reported(['Element','Mass\n[%]','Mass Norm.\n[%]','Atom\n[%]'],
                         z,[110,80,110,80]).split(',',1)[1]))
-                    if os.environ.get('EDS_FLOW_LATE')=='1':
+                    if os.environ.get('EDS_FLOW_LATE')=='2':
+                        flow.same_box(self,drv,report,conflict)
+                    elif os.environ.get('EDS_FLOW_LATE')=='1':
                         flow.late_answers(self,drv,report,'data:image/png;base64,'+base64.b64encode(conflict.read_bytes()).decode())
                     else:
                         flow.reopen_unconfirmed(self,drv,report,conflict)
@@ -435,6 +440,7 @@ class Acceptance(unittest.TestCase):
                 flow.unclear_rows(self,drv,report,swap)
                 flow.reopen_unconfirmed(self,drv,report,imgs['conflict'])
                 flow.late_answers(self,drv,report,'data:image/png;base64,'+base64.b64encode(imgs['conflict'].read_bytes()).decode())
+                flow.same_box(self,drv,report,imgs['conflict'])
                 if engine=='edge':
                     from PIL import Image
                     pdf=BASE/'checks'/'fixtures'/'eds_report_pdf_capture.png'
