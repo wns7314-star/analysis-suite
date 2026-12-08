@@ -116,8 +116,9 @@ class Verdicts(unittest.TestCase):
 
         v = verdict(paired())
         self.assertEqual((v["level"], v["label"]), (CLEAR, "차이 있음"))
-        self.assertIn("20 nm", v["headline"])
-        self.assertIn("낮음", v["headline"])
+        self.assertIn("-20 nm (95% CI", v["headline"])
+        self.assertIn("대응 t", v["headline"])
+        self.assertIn("기준 차이 있음", v["headline"])
         same = run(dataset(["설비", "Y"], [("A", 100), ("A", 104), ("A", 99), ("B", 101), ("B", 99), ("B", 103)]),
                    GROUP, ["Y"], x="설비", independent=True)
         self.assertEqual(verdict(same)["level"], CALM)

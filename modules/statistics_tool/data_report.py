@@ -210,6 +210,23 @@ def export(project, r, png, kind):
             + ("<p>다음 확인 · " + html.escape(v["next"]) + "</p>" if v["next"] else "")
             + "</section>"
         ]
+        t2 = r.get("test") or {}
+        design = [("분석 단위", f"{t2.get('unit') or '행'}" + (f" ({t2['n_units']}개)" if t2.get("n_units") else "")),
+                  ("짝지음", "대응(같은 시료의 두 조건)" if t2.get("paired") else "독립 표본"),
+                  ("검정과 선택 이유", f"{t2.get('method') or r['method']} · {t2.get('reason') or '-'}"),
+                  ("추정", f"{t2.get('estimate') or '-'}"
+                   + (f" {fmt(r.get('effect'))} (95% CI {fmt(t2['ci95'][0])} ~ {fmt(t2['ci95'][1])})" if t2.get("ci95") else "")),
+                  ("다중 비교 보정", t2.get("correction") or "-"),
+                  ("실무 임계값 Δ", (f"±{fmt(t2['delta'])} · {t2.get('delta_note') or ''}" if t2.get("delta") else "미설정")
+                   + (f" → {t2['verdict']}" if t2.get("verdict") else "")),
+                  ("판정 규칙", "차이의 90% CI가 ±Δ 안=실무적으로 동등 · 밖=차이 있음 · 걸침=판단 불가 (유의하지 않음 ≠ 같음)"),
+                  ("부트스트랩", (f"{t2['bootstrap']['B']}회 · 시드 {t2['bootstrap']['seed']} · {t2['bootstrap']['interval']}"
+                                if t2.get("bootstrap") else "사용 안 함")),
+                  ("도구 버전", t2.get("version") or "-"),
+                  ("입력 파일 SHA-256", str(r.get("source", {}).get("sha256", "-")))]
+        sections.append('<section><h2>분석 설계·재현 정보</h2><table>'
+                        + "".join(f"<tr><td>{html.escape(k)}</td><td>{html.escape(str(v))}</td></tr>" for k, v in design)
+                        + "</table></section>")
         for title, lines, detail in zip(STAGES, stage_text(r), details):
             graphic = (
                 plot

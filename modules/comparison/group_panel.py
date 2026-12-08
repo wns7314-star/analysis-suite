@@ -95,11 +95,12 @@ class GroupPanel:
 
         items = ttk.LabelFrame(right, text='측정 항목 (순번별 정상부 vs 불량부) · 이름·Δ 칸을 두 번 눌러 바꾸기 (예: CD, ±2 nm)', padding=3)
         items.pack(fill='both', expand=True, pady=4)
-        cols = ('name', 'unit', 'normal', 'defect', 'diff', 'ci', 'p', 'delta', 'verdict', 'left')
+        cols = ('name', 'verdict', 'diff', 'ci', 'delta', 'p', 'normal', 'defect', 'unit', 'left')   # the verdict first
         self.item_tree = ttk.Treeview(items, columns=cols, height=5, selectmode='browse')
-        for c, text, w in (('#0', '순번', 40), ('name', '항목', 80), ('unit', '단위', 38), ('normal', '정상 평균±편차 (n)', 118),
-                           ('defect', '불량 평균±편차 (n)', 118), ('diff', '차이(불량−정상)', 80), ('ci', '95% CI', 104),
-                           ('p', 'p (보정 후)', 72), ('delta', 'Δ', 62), ('verdict', '판정', 100), ('left', '뺀 값', 40)):
+        for c, text, w in (('#0', '순번', 34), ('name', '항목', 64), ('verdict', '판정', 96), ('diff', '차이(불량−정상)', 84),
+                           ('ci', '95% CI', 100), ('delta', 'Δ', 66), ('p', 'p (보정 후)', 84),
+                           ('normal', '정상 평균±편차 (n)', 112), ('defect', '불량 평균±편차 (n)', 112), ('unit', '단위', 36),
+                           ('left', '뺀 값', 36)):
             self.item_tree.heading(c, text=text)
             self.item_tree.column(c, width=w, anchor='w' if c in ('name', 'verdict') else 'center', stretch=c == 'name')
         self.item_tree.pack(fill='both', expand=True)
@@ -325,13 +326,13 @@ class GroupPanel:
         for r in self.results:
             ci = r.get('ci95')
             tree.insert('', 'end', iid=r['key'], text=str(r['order']),
-                        values=(r['name'], r['unit'], stat(r['normal']), stat(r['defect']),
+                        values=(r['name'], gc.LEVEL_LABEL[r['level']],
                                 '-' if r['difference'] is None else f"{r['difference']:+.3g}",
                                 '-' if not ci else f"{gc.num(ci[0], 2)} ~ {gc.num(ci[1], 2)}",
-                                pv(r['p']) + ('' if r.get('p_adj') is None or r.get('p_adj') == r['p'] else f" ({pv(r['p_adj'])})"),
                                 '-' if r.get('delta') is None else f"±{gc.num(r['delta'], 3)}"
                                 + ('' if r.get('delta_note') == '사용자 지정' else ' 제안'),
-                                gc.LEVEL_LABEL[r['level']], len(r.get('excluded') or []) or ''),
+                                pv(r['p']) + ('' if r.get('p_adj') is None or r.get('p_adj') == r['p'] else f" ({pv(r['p_adj'])})"),
+                                stat(r['normal']), stat(r['defect']), r['unit'], len(r.get('excluded') or []) or ''),
                         tags=(LEVEL_TAG[r['level']],))
 
     def fill_values(self):
@@ -381,7 +382,7 @@ class GroupPanel:
 
     # ------------------------------------------------------------------ user corrections
     def item_double(self, event):
-        if self.item_tree.identify_column(event.x) == '#8':   # the Δ column
+        if self.item_tree.column(self.item_tree.identify_column(event.x), 'id') == 'delta':
             self.set_delta(event)
         else:
             self.rename(event)

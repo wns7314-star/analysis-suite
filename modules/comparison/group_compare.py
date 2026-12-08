@@ -405,7 +405,12 @@ def analyze(entries, items, values, names=None, edits=None, deltas=None):
     failed = [Path(e['path']).name for e in entries if e.get('status') == 'failed']
     if failed:
         notes.append(f'읽지 못한 이미지 {len(failed)}장: ' + ', '.join(failed[:3]))
-    # several items compared at once: Holm over the family; a difference needs the corrected p as well
+    correct(results)
+    return results, conclude(results, notes)
+
+
+def correct(results):
+    """Several items compared at once: Holm over the family; a difference needs the corrected p as well."""
     from suite import inference as inf
     tested = [r for r in results if r['p'] is not None]
     for r, p in zip(tested, inf.adjust([r['p'] for r in tested], 'holm')):
@@ -413,7 +418,7 @@ def analyze(entries, items, values, names=None, edits=None, deltas=None):
         if len(tested) > 1 and r['level'] == 'diff' and p >= ALPHA:
             r['level'] = 'unclear'
             r['basis'] += f' · Holm 보정 후 {inf.ptext(p)}: 여러 항목을 함께 보면 판단 불가'
-    return results, conclude(results, notes)
+    return results
 
 
 def reading_id(entry, j):
