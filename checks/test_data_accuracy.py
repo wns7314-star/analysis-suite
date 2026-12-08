@@ -227,5 +227,78 @@ class EDSColumnsAndReports(unittest.TestCase):
             self.assertIn("가장 큰 변화 Si +40.00%p (불량부 D5)", str(book["EDS"]["A2"].value))
 
 
+class StatisticsInput(unittest.TestCase):
+    """통계: 열마다 고유 ID · 소수점 쉼표·모호한 숫자는 묻기 · Lot 배정 조건은 Lot 단위 · 순위 검정은 순위로 보고."""
+
+    def test_decimal_comma_and_duplicate_headings(self):
+        from data_input import read_table, AmbiguousNumbers
+        with tempfile.TemporaryDirectory() as d:
+            f = Path(d) / "측정.csv"
+            f.write_text("Panel;CD;CD;Depth\nP1;12,5;13,0;101,25\nP2;12,75;13,25;99,5\nP3;12,0;12,5;100,0\n", "utf-8")
+            t = read_table(f, ["데이터"])
+            self.assertEqual(t.columns, ["Panel", "CD [B열]", "CD [C열]", "Depth"])
+            self.assertEqual(t.ids, ["A", "B", "C", "D"])
+            self.assertEqual([r["CD [B열]"] for r in t.rows], ["12.5", "12.75", "12.0"])
+            self.assertEqual([r["CD [C열]"] for r in t.rows], ["13.0", "13.25", "12.5"])
+            self.assertEqual(t.source["열 ID"]["CD [C열]"], "C")
+            g = Path(d) / "모호.csv"
+            g.write_text("Panel,Y\nP1,\"1,234\"\nP2,\"2,345\"\n", "utf-8")
+            with self.assertRaises(AmbiguousNumbers):
+                read_table(g, ["데이터"])
+            self.assertEqual([r["Y"] for r in read_table(g, ["데이터"], decimal=",").rows], ["1.234", "2.345"])
+            self.assertEqual([r["Y"] for r in read_table(g, ["데이터"], decimal=".").rows], ["1,234", "2,345"])
+            from data_input import splitnum
+            self.assertEqual(splitnum("1,234")[0], 1234.0)
+            self.assertIsNone(splitnum("12,5")[0])          # never 12 with ',5' left over
+
+    def lots(self):
+        from test_data_analysis import dataset
+        rows, level = [], {"L1": 100, "L2": 104, "L3": 101, "L4": 105}
+        for lot, cond in (("L1", "A"), ("L2", "A"), ("L3", "B"), ("L4", "B")):
+            for p in range(5):
+                rows.append((f"{lot}-P{p}", lot, cond, level[lot] + (p - 2) * 0.2 + (1 if cond == "B" else 0)))
+        return dataset(["패널", "Lot", "설비", "Y"], rows)
+
+    def test_condition_assigned_per_lot_is_compared_per_lot(self):
+        from test_data_analysis import run
+        from data_stats import GROUP
+        from data_verdict import verdict
+        r = run(self.lots(), GROUP, ["Y"], x="설비", id="패널", lot="Lot", independent=True)
+        self.assertEqual(r["test"]["unit"], "Lot")
+        self.assertEqual(r["test"]["n_units"], 4)
+        self.assertEqual(dict(r["metrics"])["독립 단위 수"], 4)
+        self.assertEqual(sorted(len(v) for v in r["chart"]["groups"].values()), [2, 2])
+        self.assertTrue(any("Lot 단위로 배정" in n for n in r["notes"]))
+        v = verdict(r)
+        self.assertTrue(any("분석 단위 Lot 4개" in e for e in v["evidence"]), v["evidence"])
+
+    def test_rank_test_on_equal_means_is_worded_as_ranks(self):
+        from test_data_analysis import dataset, run
+        from data_stats import GROUP
+        from data_verdict import verdict
+        groups = {"A": [1] * 9 + [91], "B": [10] * 10, "C": [5] * 5 + [15] * 5}
+        for vs in groups.values():
+            self.assertEqual(sum(vs) / len(vs), 10)            # the same mean in all three
+        t = dataset(["ID", "조건", "Y"], [(f"{g}{i}", g, v) for g, vs in groups.items() for i, v in enumerate(vs)])
+        r = run(t, GROUP, ["Y"], x="조건", id="ID", independent=True)
+        self.assertEqual(r["test"]["compares"], "순위·분포")
+        self.assertLess(r["p"], 0.05)
+        v = verdict(r)
+        self.assertNotIn("평균이 다름", v["headline"])
+        self.assertIn("순위(분포)", v["headline"])
+        self.assertTrue(any("평균 차이를 검정하지 않습니다" in e for e in v["evidence"]))
+        with tempfile.TemporaryDirectory() as d:
+            from data_charts import choices, render
+            from data_report import export
+            case = Project.create(d, "순위")
+            kind = choices(r)[0]
+            folder = export(case, r, render(r, kind), kind)
+            html = (folder / "분석보고서.html").read_text("utf-8")
+            self.assertIn("순위(분포)", html)
+            self.assertNotIn("평균이 다름", html)
+            record = json.loads((folder / "재현기록.json").read_text("utf-8"))
+            self.assertEqual(record.get("test", {}).get("compares"), "순위·분포")
+
+
 if __name__ == "__main__":
     unittest.main(verbosity=2)

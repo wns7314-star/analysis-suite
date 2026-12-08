@@ -327,7 +327,29 @@ def analyze(t, c, check=lambda: None):
         groups[a].append(b)
         levels[k].add(a)
         clusters[a].add(l)
-    independent = bool(uid or c.get("independent"))
+    # The unit a condition was assigned to is the unit that is compared.  When every Lot got one condition and holds
+    # several panels, the panels of a Lot are not independent repeats of the condition: the Lot means are compared
+    # (n = number of Lots), and the result says so.
+    assigned = uid or "행"
+    if lot and mode == GROUP:
+        lot_conditions, lot_units = defaultdict(set), defaultdict(set)
+        for a, b, k, l, p, h in obs:
+            if l:
+                lot_conditions[l].add(a)
+                lot_units[l].add(k)
+        if (lot_conditions and all(len(v) == 1 for v in lot_conditions.values())
+                and any(len(v) > 1 for v in lot_units.values())
+                and all(l for a, b, k, l, p, h in obs)):
+            per_lot = defaultdict(list)
+            for a, b, k, l, p, h in obs:
+                per_lot[(a, l)].append(b)
+            groups = defaultdict(list)
+            for (a, l), v in per_lot.items():
+                groups[a].append(mean(v))
+            assigned = lot
+            notes.append(f"조건이 {lot} 단위로 배정되어 {lot} 평균끼리 비교했습니다 ({lot} {len(lot_conditions)}개 · "
+                         f"같은 {lot} 안의 시료는 조건의 독립 반복이 아님).")
+    independent = bool(uid or c.get("independent") or assigned == lot)
     eligible = independent
     if not independent:
         notes.append("독립 관측 단위가 미확정입니다. 행 단위 기술통계만 제공합니다.")
@@ -388,7 +410,9 @@ def analyze(t, c, check=lambda: None):
     for k in dict.fromkeys([lot, uid]):
         if k:
             add(k + " 고유값 수", len({r[k] for r, o in rows if r[k]}))
-    add("독립 단위 수", len({v[2] for v in obs}) if eligible and mode != CROSS else "판단 보류")
+    add("독립 단위 수", (sum(map(len, groups.values())) if assigned == lot and lot else len({v[2] for v in obs}))
+        if eligible and mode != CROSS else "판단 보류")
+    add("조건 배정 단위", assigned)
     tables = []
     lower = upper = None
     if nums and mode != MATRIX:
@@ -707,7 +731,14 @@ def analyze(t, c, check=lambda: None):
             for r, o in rows
             if r.get(x) and r.get(y) and (not uid or all(r.get(k) for k in (uid, lot) if k))
         ]
+    # what was tested, on what: the report words the result from this, never from a guess
+    kind = ("순위·분포" if "Kruskal" in method or "Mann" in method or "Spearman" in method
+            else "평균" if any(w in method for w in ("Welch", "ANOVA", "대응 t")) else
+            "상관" if mode == CORR else "")
+    test = dict(name=method, compares=kind, unit=assigned, n_units=(sum(map(len, groups.values()))
+                if mode == GROUP and groups else None), p=pval)
     return dict(
+        test=test,
         trace=trace,
         metrics=metrics,
         tables=tables,

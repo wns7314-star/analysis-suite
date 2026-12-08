@@ -91,6 +91,13 @@ def verdict(r: dict) -> dict:
     elif n is not None:
         evidence.append(f"유효 측정값 {n}개 (독립 시료 미확정)")
     level, label, headline, nxt = INFO, "요약", f"{y} 기술 요약", ""
+    test = r.get("test") or {}
+    rank_test = test.get("compares") == "순위·분포" or "Kruskal" in str(r.get("method", ""))
+    if test.get("name") and test.get("name") != "기술통계":
+        evidence.append(f"검정 {test['name']} · 비교 대상 {test.get('compares') or '-'} · 분석 단위 {test.get('unit') or '-'}"
+                        + (f" {test['n_units']}개" if test.get("n_units") else ""))
+    if rank_test:
+        evidence.append("순위 검정은 평균 차이를 검정하지 않습니다 (평균이 같아도 분포·순위가 다르면 차이로 나옴).")
 
     if mode in (PAIR, GROUP) and len(tables) == 2 and effect is not None:
         a, b = tables[0][0], tables[1][0]
@@ -124,10 +131,13 @@ def verdict(r: dict) -> dict:
             level, label, headline = HOLD, "판단 보류", "조건 간 차이를 판단할 근거가 부족함"
             nxt = "조건마다 독립 시료를 추가해 다시 분석하세요."
         elif p < ALPHA:
-            level, label, headline = CLEAR, "차이 있음", f"조건에 따라 {y} 평균이 다름 ({ptext(p)})"
+            what = "값의 순위(분포)" if rank_test else "평균"
+            level, label, headline = CLEAR, "차이 있음", f"조건에 따라 {y} {what}가 다름 ({ptext(p)})" if rank_test \
+                else f"조건에 따라 {y} 평균이 다름 ({ptext(p)})"
             nxt = "어느 조건끼리 다른지는 상세 결과(Verify)의 쌍별 비교를 확인하세요."
         else:
-            level, label, headline = CALM, "차이 불명확", f"조건 간 {y} 평균 차이가 뚜렷하지 않음 ({ptext(p)})"
+            level, label, headline = CALM, "차이 불명확", (f"조건 간 {y} 값의 순위(분포) 차이가 뚜렷하지 않음 ({ptext(p)})"
+                                                         if rank_test else f"조건 간 {y} 평균 차이가 뚜렷하지 않음 ({ptext(p)})")
             nxt = "차이가 중요하다면 시료 수를 늘려 다시 확인하세요."
     elif mode == CORR and effect is not None:
         size = abs(effect)

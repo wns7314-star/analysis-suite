@@ -40,7 +40,7 @@ NUM = re.compile(
 
 def splitnum(v):
     m = NUM.fullmatch(str(v).strip())
-    if not m or ((m[2] or "").strip().startswith(("-", "+", "/", ":", "."))):
+    if not m or ((m[2] or "").strip().startswith(("-", "+", "/", ":", ".", ","))):   # 12,5 is never 12
         return None, ""
     try:
         n = float(m[1].replace(",", ""))
@@ -141,6 +141,69 @@ class Table:
     origins: list
     source: dict
     log: list
+    ids: list = None   # one ID per physical column (its letter in the sheet), whatever its heading says
+
+
+class AmbiguousNumbers(ValueError):
+    """Numbers whose decimal mark cannot be told (1,234 = 1234 or 1.234?): the user chooses."""
+
+
+DECIMAL_COMMA = re.compile(r"^\s*[+-]?\d+,\d+(?:\s*[^\d\s,.].*)?$")      # 12,5  ·  0,125 nm
+GROUPED = re.compile(r"^\s*[+-]?\d{1,3}(?:,\d{3})+(?:\.\d+)?(?:\s*[^\d\s,.].*)?$")  # 1,234 · 12,500.5
+POINT = re.compile(r"^\s*[+-]?(?:\d+\.\d*|\.\d+)(?:[eE][+-]?\d+)?(?:\s*[^\d\s,.].*)?$")
+
+
+def column_letter(index):
+    out = ""
+    index += 1
+    while index:
+        index, rem = divmod(index - 1, 26)
+        out = chr(65 + rem) + out
+    return out
+
+
+def decimal_marks(columns, rows, decimal=None):
+    """Per column: '.', ',' or None (no decimals) — or AmbiguousNumbers when it cannot be told.
+
+    decimal: the user's choice for the file ('.' or ','), else it is read from the column itself:
+    12,5 means 12.5 only when that column has no point decimals and its commas are never thousands groups;
+    a column with only 1,234-like values (thousands or decimal?) or with both 12,5 and 12.5 is asked."""
+    marks, unclear = {}, []
+    for k in columns:
+        vals = [str(r.get(k, "")).strip() for r in rows if str(r.get(k, "")).strip()]
+        comma = [v for v in vals if DECIMAL_COMMA.match(v) and not GROUPED.match(v)]
+        grouped = [v for v in vals if GROUPED.match(v)]
+        point = [v for v in vals if POINT.match(v)]
+        plain = [v for v in vals if re.match(r"^\s*[+-]?\d+(?:\s*[^\d\s,.].*)?$", v)]
+        if len(comma) + len(grouped) + len(point) + len(plain) < 0.8 * len(vals):
+            marks[k] = None          # not a number column (names, IDs, notes): left as written
+            continue
+        if decimal in (".", ","):
+            marks[k] = decimal if (comma or grouped or point) else None
+            continue
+        if comma and (point or grouped):
+            unclear.append(f"{k}: {comma[0]} 와 {(point or grouped)[0]}")
+        elif grouped and not point and not comma:
+            unclear.append(f"{k}: {grouped[0]}")
+        elif comma:
+            marks[k] = ","
+        else:
+            marks[k] = "." if (point or grouped) else None
+    if unclear:
+        raise AmbiguousNumbers("소수점 기호를 알 수 없는 열이 있습니다 (" + "; ".join(unclear[:3])
+                               + "). ‘소수점’에서 . 또는 , 를 골라 다시 읽으세요. 추정해서 읽지 않습니다.")
+    return marks
+
+
+def apply_decimal(value, mark):
+    """A cell written with a decimal comma (12,5 · 1.234,5) as the point form the analysis reads."""
+    if mark != "," or not value:
+        return value
+    m = re.match(r"^(\s*[+-]?[\d.]*\d)(,\d+)?(.*)$", value)
+    if not m or not (m[2] or "." in m[1]):
+        return value
+    whole = m[1].replace(".", "")          # 1.234,5: the points group thousands
+    return whole + ("." + m[2][1:] if m[2] else "") + m[3]
 
 
 def sheets(path):
@@ -216,7 +279,7 @@ def digest(path):
         return hashlib.file_digest(f, "sha256").hexdigest()
 
 
-def read_table(path, names, header=0, depth=1, start=0, end=0):
+def read_table(path, names, header=0, depth=1, start=0, end=0, decimal=None):
     ident = digest(path)
     allrows = []
     origins = []
@@ -258,13 +321,12 @@ def read_table(path, names, header=0, depth=1, start=0, end=0):
                     for j, n in enumerate(names0)
                 ]
                 first += 1
-        seen = Counter()
-
-        def unique(k):
-            seen[k] += 1
-            return k if seen[k] == 1 else f"{k} #{seen[k]}"
-
-        names0 = list(map(unique, names0))
+        # Two columns with the same heading stay two columns: each keeps its own place (its column letter).
+        counts = Counter(names0)
+        names0 = [n if counts[n] == 1 else f"{n} [{column_letter(j)}열]" for j, n in enumerate(names0)]
+        while len(set(names0)) < len(names0):   # a heading that happens to read like that: still apart
+            again = Counter(names0)
+            names0 = [n if again[n] == 1 else f"{n} [{column_letter(j)}열 #{j + 1}]" for j, n in enumerate(names0)]
         if cols is not None and names0 != cols:
             raise ValueError("시트의 열 이름·단위·순서가 다릅니다. 시트를 개별 선택하세요.")
         cols = names0
@@ -285,7 +347,15 @@ def read_table(path, names, header=0, depth=1, start=0, end=0):
         raise ValueError("읽는 중 파일이 변경되었습니다.")
     if not allrows:
         raise ValueError("분석할 데이터 행이 없습니다.")
-    return Table(cols, allrows, origins, {"file": str(path), "sha256": ident, "시트범위": layouts}, logs)
+    marks = decimal_marks(cols, allrows, decimal)
+    if any(m == "," for m in marks.values()):
+        for row in allrows:
+            for k, m in marks.items():
+                row[k] = apply_decimal(row[k], m)
+    ids = [column_letter(j) for j in range(len(cols))]
+    return Table(cols, allrows, origins, {"file": str(path), "sha256": ident, "시트범위": layouts,
+                                          "열 ID": dict(zip(cols, ids)),
+                                          "소수점": {k: m for k, m in marks.items() if m}}, logs, ids)
 
 
 def json_records(paths):
