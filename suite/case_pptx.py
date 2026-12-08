@@ -387,7 +387,7 @@ def build_pptx(project, titles=None, purpose=None):
                 _picture(s, str(chart), MARGIN, BODY_TOP, int(BODY_W), int(BODY_H - table_h - Inches(0.25)))
             _table(s, MARGIN, SLIDE_H - Inches(0.45) - table_h, BODY_W,
                    cr.GROUP_HEAD, chunk,
-                   widths=[0.55, 1.4, 0.55, 2.1, 2.1, 1.0, 0.85, 0.75, 1.3, 0.6], size=10)
+                   widths=[0.5, 1.2, 0.5, 1.75, 1.75, 1.75, 1.0, 1.0, 1.55, 0.45], size=9)
         excluded = cr.group_excluded_rows(rec)
         pages = math.ceil(len(excluded) / 10)
         for page, chunk in _chunks(excluded, 10) if excluded else ():
