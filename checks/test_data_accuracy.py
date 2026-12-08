@@ -278,11 +278,11 @@ class StatisticsInput(unittest.TestCase):
             f = Path(d) / "측정.csv"
             f.write_text("Panel;CD;CD;Depth\nP1;12,5;13,0;101,25\nP2;12,75;13,25;99,5\nP3;12,0;12,5;100,0\n", "utf-8")
             t = read_table(f, ["데이터"])
-            self.assertEqual(t.columns, ["Panel", "CD [B열]", "CD [C열]", "Depth"])
+            self.assertEqual(t.columns, ["Panel", "CD · B열", "CD · C열", "Depth"])
             self.assertEqual(t.ids, ["A", "B", "C", "D"])
-            self.assertEqual([r["CD [B열]"] for r in t.rows], ["12.5", "12.75", "12.0"])
-            self.assertEqual([r["CD [C열]"] for r in t.rows], ["13.0", "13.25", "12.5"])
-            self.assertEqual(t.source["열 ID"]["CD [C열]"], "C")
+            self.assertEqual([r["CD · B열"] for r in t.rows], ["12.5", "12.75", "12.0"])
+            self.assertEqual([r["CD · C열"] for r in t.rows], ["13.0", "13.25", "12.5"])
+            self.assertEqual(t.source["열 ID"]["CD · C열"], "C")
             g = Path(d) / "모호.csv"
             g.write_text("Panel,Y\nP1,\"1,234\"\nP2,\"2,345\"\n", "utf-8")
             with self.assertRaises(AmbiguousNumbers):
@@ -468,8 +468,8 @@ class StandaloneOCRExcel(unittest.TestCase):
             first, second = [i for i, h in enumerate(heads) if h and h.endswith("(nm)")][:2]
             moved = rows["단면_3.png"]
             self.assertEqual((moved[first], moved[second]), (11.5, 102))             # order kept
-            self.assertTrue(all(det.review_required for det in rs[3].included_detections))   # and marked 미확정
-            self.assertTrue(all("순서 확인" in det.note for det in rs[3].included_detections))
+            # one unique shift, residual 0, order kept: placed, and the move is written beside it
+            self.assertTrue(all("함께 이동" in det.note for det in rs[3].included_detections))
 
     def test_changed_original_gets_neither_new_picture_nor_old_values(self):
         from measurement_ocr_v2 import export_excel
@@ -494,6 +494,166 @@ class StandaloneOCRExcel(unittest.TestCase):
             self.assertIn(450.0, average)                             # a's old value is not in the average
             ident = {r[2]: r[6] for r in book["원본 식별"].iter_rows(min_row=2, values_only=True)}
             self.assertIn("재확인 필요", ident["a.png"])
+            # the same without pictures: the original check alone keeps the old value out
+            plain = d / "그림없음.xlsx"
+            export_excel(rs, plain)
+            sheet = load_workbook(plain, data_only=True)["측정 데이터"]
+            rows = list(sheet.iter_rows(min_row=2, values_only=True))
+            self.assertIn("재확인 필요", next(r for r in rows if "a.png" in r))
+            self.assertIn(450.0, next(r for r in rows if r[0] == "평균"))
+
+
+def scan(path, values, w=1000, h=600, names=None):
+    """An OCR result of one original: values [(value, x, y[, unit])], recorded with its SHA-256 when read."""
+    from measurement_ocr_v2 import MeasurementDetection, ImageScanResult, Box, file_sha256
+    dets = []
+    for k, item in enumerate(values, 1):
+        v, x, y, *unit = item
+        dets.append(MeasurementDetection(f"{path.stem}-{k}", Box(x - 40, y - 10, 80, 20), w, h, order=k,
+                                         value_text=str(v), unit=(unit or ["nm"])[0], confidence=.99,
+                                         point_name=(names or {}).get(k, "")))
+    return ImageScanResult(path, path.stem, 1, w, h, detections=dets, source_sha256=file_sha256(path))
+
+
+def table(path):
+    """{file name: row} of 측정 데이터, the average row and the value headings, from the saved XLSX."""
+    from openpyxl import load_workbook
+    book = load_workbook(path, data_only=True)
+    sheet = book["측정 데이터"]
+    heads = [c.value for c in sheet[1]]
+    rows = [r for r in sheet.iter_rows(min_row=2, values_only=True)]
+    name = heads.index("파일명" if "파일명" in heads else "데이터 이미지")
+    by = {r[name]: dict(zip(heads, r)) for r in rows if r[0] != "평균"}
+    avg = dict(zip(heads, next(r for r in rows if r[0] == "평균")))
+    return book, by, avg, [h for h in heads if h and h.endswith(")") and " (" in h]
+
+
+class ReadingStates(unittest.TestCase):
+    """판독: 원본 검증 → 후보 매칭 → 승인 또는 재확인/미매칭 → 보고.  어떤 파일에서도 미확인 상태가 빠지지 않음."""
+
+    def test_near_dimensions_keep_their_order(self):
+        from measurement_ocr_v2 import export_excel
+        with tempfile.TemporaryDirectory() as d:
+            d = Path(d)
+            a, b = picture(d / "A.png", 50), picture(d / "B.png", 70)
+            rs = [scan(a, [(10, 200, 300), (100, 230, 300)]), scan(b, [(11, 218, 300), (101, 248, 300)])]
+            export_excel(rs, d / "근접.xlsx")
+            book, by, avg, cols = table(d / "근접.xlsx")
+            first, second = cols[:2]
+            self.assertEqual((by["A.png"][first], by["B.png"][first]), (10, 11))
+            self.assertEqual((by["A.png"][second], by["B.png"][second]), (100, 101))
+            self.assertAlmostEqual(avg[first], 10.5)
+            self.assertAlmostEqual(avg[second], 100.5)
+
+    def test_two_equally_good_placements_hold_the_average(self):
+        from measurement_ocr_v2 import export_excel
+        with tempfile.TemporaryDirectory() as d:
+            d = Path(d)
+            a, b = picture(d / "A.png", 50), picture(d / "B.png", 70)
+            # B's two marks fit A's 1st+2nd and A's 2nd+3rd equally well after a shift: not decided by position
+            rs = [scan(a, [(10, 200, 300), (100, 230, 300), (50, 260, 300)]), scan(b, [(11, 218, 300), (101, 248, 300)])]
+            export_excel(rs, d / "모호.xlsx")
+            book, by, avg, cols = table(d / "모호.xlsx")
+            self.assertTrue(all(det.review_required for det in rs[1].included_detections))
+            held = [avg[c] for c in cols if any(by["B.png"][c] == v for v in (11, 101))]
+            self.assertTrue(held and all(isinstance(x, str) for x in held), (avg, by))
+            states = [r[5] for r in book["판독 상태"].iter_rows(min_row=2, values_only=True) if "B.png" in r[2]]
+            self.assertEqual(states, ["재확인", "재확인"])
+
+    def test_exact_names_win_over_a_position_shift(self):
+        from measurement_ocr_v2 import export_excel, MeasurementTemplate, TemplatePoint
+        with tempfile.TemporaryDirectory() as d:
+            d = Path(d)
+            a, b = picture(d / "A.png", 50), picture(d / "B.png", 70)
+            template = MeasurementTemplate("A.png", 1000, 600, [
+                TemplatePoint("P1", 1, 0.3, 0.5, "nm", "H1", "H1", "length"),
+                TemplatePoint("P2", 2, 0.6, 0.5, "nm", "H2", "H2", "length")])
+            rs = [scan(a, [(10, 300, 300), (20, 600, 300)], names={1: "H1", 2: "H2"}),
+                  # B: H1 and H2 trade places and the whole picture moves by (20, 30) px
+                  scan(b, [(11, 620, 330), (21, 320, 330)], names={1: "H1", 2: "H2"})]
+            export_excel(rs, d / "이름.xlsx", template=template)
+            book, by, avg, cols = table(d / "이름.xlsx")
+            h1 = next(c for c in cols if c.startswith("H1"))
+            h2 = next(c for c in cols if c.startswith("H2"))
+            self.assertEqual((by["B.png"][h1], by["B.png"][h2]), (11, 21))
+
+    def test_changed_original_has_one_state_in_every_sheet_and_does_not_block_units(self):
+        from measurement_ocr_v2 import export_excel
+        with tempfile.TemporaryDirectory() as d:
+            d = Path(d)
+            a, b, c = picture(d / "a.png", 60), picture(d / "b.png", 80), picture(d / "c.png", 90)
+            rs = [scan(a, [(0.51, 200, 300, "µm")]), scan(b, [(510, 200, 300)]), scan(c, [(512, 200, 300)])]
+            picture(a, 200)                                   # replaced after it was read
+            out = d / "교체.xlsx"
+            export_excel(rs, out, compact=False, image_cell=(18, 60))
+            book, by, avg, cols = table(out)
+            self.assertEqual(cols, [cols[0]])
+            self.assertTrue(cols[0].endswith("(nm)"))         # the replaced µm row does not mix the unit
+            self.assertAlmostEqual(avg[cols[0]], 511)           # and does not hold the 510 nm average
+            self.assertEqual(by["a.png"][cols[0]], "재확인 필요")
+            detail = [r for r in book["전체 검출 목록"].iter_rows(min_row=2, values_only=True) if r[2] == "a.png"]
+            self.assertTrue(detail and all(r[10] == "재확인 필요 (원본 변경)" and str(r[20]).startswith("재확인")
+                                           for r in detail), detail)
+            review = [r for r in book["검토 필요"].iter_rows(min_row=2, values_only=True) if r[2] == "a.png"]
+            self.assertTrue(review and all(r[8] == "재확인" and "원본" in r[9] for r in review), review)
+            states = {r[2].split("|")[0]: r[5] for r in book["판독 상태"].iter_rows(min_row=2, values_only=True)}
+            self.assertEqual(states[str(a.resolve())], "재확인")
+            self.assertEqual(states[str(b.resolve())], "승인")
+            info = {r[0]: r[1] for r in book["설정 정보"].iter_rows(min_row=2, values_only=True)}
+            self.assertEqual(info["원본 변경으로 재확인할 행"], "1")
+            ident = {r[2]: r[6] for r in book["원본 식별"].iter_rows(min_row=2, values_only=True)}
+            self.assertIn("재확인", ident["a.png"])
+
+    def test_integrated_excel_and_slides_use_only_approved_readings(self):
+        from measurement_ocr_v2 import export_excel
+        from openpyxl import load_workbook
+        from suite.case_pptx import build_pptx
+        with tempfile.TemporaryDirectory() as d:
+            d = Path(d)
+            case = Project.create(d, "판독 상태")
+            shots = [picture(d / f"단면_{i}.png", 40 + 20 * i) for i in range(4)]
+            case.add_inputs(shots)
+            rs = [scan(shots[0], [(11.4, 200, 300), (100.0, 230, 300), (50, 260, 300)]),
+                  scan(shots[1], [(11.5, 200, 300), (100.2, 230, 300), (51, 260, 300)]),
+                  scan(shots[2], [(11.5, 201, 300), (100.3, 231, 300), (52, 261, 300)]),
+                  # moved, and fits two places equally: 재확인, never an approved value
+                  scan(shots[3], [(11.5, 218, 300), (102, 248, 300)])]
+            export_excel(rs, case.output_dir("ocr") / "측정값.xlsx")
+            book = load_workbook(cr.build_report(case), data_only=True)
+            heads, rows, average = ledger(book)
+            first, second = [h for h in heads if h and h.endswith("(nm)")][:2]
+            self.assertAlmostEqual(average[first], (11.4 + 11.5 + 11.5) / 3)        # not 11.475
+            self.assertAlmostEqual(average[second], (100.0 + 100.2 + 100.3) / 3)    # not 100.625
+            moved = rows["단면_3.png"][0]
+            self.assertIn(cr.RECHECK, moved["값 연결"])
+            self.assertFalse(any(isinstance(moved[h], (int, float)) for h in (first, second)))
+            ocr = book["측정값 (OCR)"]
+            avg_row = next(r for r in ocr.iter_rows(min_row=3, values_only=True) if r[1] == "평균")
+            self.assertAlmostEqual(avg_row[2], (11.4 + 11.5 + 11.5) / 3)
+            self.assertAlmostEqual(avg_row[3], (100.0 + 100.2 + 100.3) / 3)
+            texts = " ".join(slide_texts(build_pptx(case)))
+            self.assertNotIn("11.475", texts)
+            self.assertNotIn("100.625", texts)
+            self.assertIn("승인 전 판독 2개는 평균에서 뺌", texts)
+
+    def test_several_records_gathered_into_one_file_are_not_picked(self):
+        from test_user_flow import fake_ocr_workbook
+        with tempfile.TemporaryDirectory() as d:
+            d = Path(d)
+            case = Project.create(d, "해시 모호")
+            a = picture(d / "old" / "a.png", 60)
+            b = d / "old" / "b.png"
+            b.write_bytes(a.read_bytes())                          # same bytes under two names
+            fake_ocr_workbook(case.output_dir("ocr") / "측정값.xlsx",
+                              [("A", "a.png", 125.0, None), ("B", "b.png", 450.0, None)], [a, b])
+            moved = d / "new" / "c.png"
+            moved.parent.mkdir()
+            moved.write_bytes(a.read_bytes())
+            a.unlink(); b.unlink()
+            case.add_inputs([moved])
+            headers, values = cr.measurement_map(case)
+            self.assertNotIn(cr.image_key(moved), values)          # neither 125 nor 450 is chosen
+            self.assertTrue(any("모름" in t for t in values.issues[cr.image_key(moved)]))
 
 
 class GroupReadingsAccounted(unittest.TestCase):
@@ -539,12 +699,52 @@ class StatisticsDecimals(unittest.TestCase):
             ws.append(["P2", 1.75, 2.5, "13,0"])
             wb.save(f)
             t = read_table(f, ["데이터"], decimal=",")
-            self.assertEqual(t.columns, ["Panel", "CD [B열] (nm)", "CD [C열] (nm)", "비고"])
+            self.assertEqual(t.columns, ["Panel", "CD · B열 (nm)", "CD · C열 (nm)", "비고"])
             self.assertEqual(t.units, ["", "nm", "nm", ""])
             self.assertEqual(len(t.columns), 4)
-            self.assertEqual([r["CD [B열] (nm)"] for r in t.rows], ["1.5", "1.75"])   # workbook numbers as they are
+            self.assertEqual([r["CD · B열 (nm)"] for r in t.rows], ["1.5", "1.75"])   # workbook numbers as they are
             self.assertEqual([r["비고"] for r in t.rows], ["12.5", "13.0"])           # text decimals by the choice
             self.assertEqual([c["unit"] for c in t.source["열"]], ["", "nm", "nm", ""])
+
+
+    def test_nd_does_not_skip_the_check_and_a_leading_zero_is_a_decimal(self):
+        from data_input import read_table, AmbiguousNumbers
+        with tempfile.TemporaryDirectory() as d:
+            x = Path(d) / "x.csv"
+            x.write_text('ID;X\nA;"0,125"\nB;2.6\n', "utf-8")
+            for choice in (None, ",", "."):
+                with self.assertRaises(AmbiguousNumbers):          # 0,125 is never 125, 2.6 never 26
+                    read_table(x, ["데이터"], decimal=choice)
+            y = Path(d) / "y.csv"
+            y.write_text('ID;Y\nA;"1,234"\nB;"2,500"\nC;"3,125"\nD;ND\nE;ND\n', "utf-8")
+            with self.assertRaises(AmbiguousNumbers):              # ND rows do not let 1,234 pass unasked
+                read_table(y, ["데이터"])
+            self.assertEqual([r["Y"] for r in read_table(y, ["데이터"], decimal=",").rows],
+                             ["1.234", "2.500", "3.125", "ND", "ND"])
+            self.assertEqual([r["Y"] for r in read_table(y, ["데이터"], decimal=".").rows],
+                             ["1,234", "2,500", "3,125", "ND", "ND"])      # thousands, read by the analysis as such
+
+    def test_units_come_from_the_heading_as_written(self):
+        from data_input import read_table, heading_unit
+        from openpyxl import Workbook
+        cases = {("CD (nm)", "CD (nm)"): ["nm", "nm"], ("CD [nm]", "CD [nm]"): ["nm", "nm"], ("CD", "CD"): ["", ""]}
+        with tempfile.TemporaryDirectory() as d:
+            for k, (heads, units) in enumerate(cases.items()):
+                f = Path(d) / f"단위{k}.xlsx"
+                wb = Workbook()
+                ws = wb.active
+                ws.title = "데이터"
+                ws.append(["Panel", *heads, "비고"])
+                ws.append(["P1", 1.5, 0.125, "ND"])
+                ws.append(["P2", 1234.5, 2.5, "ND"])
+                wb.save(f)
+                t = read_table(f, ["데이터"])
+                self.assertEqual(t.units[1:3], units, heads)
+                self.assertEqual([heading_unit(n) for n in t.columns[1:3]], units, t.columns)   # the shown name too
+                self.assertEqual(t.ids[1:3], ["B", "C"])
+                self.assertEqual(len(set(t.columns)), 4)
+                self.assertEqual([r[t.columns[1]] for r in t.rows], ["1.5", "1234.5"])   # workbook numbers stay
+                self.assertEqual([r[t.columns[2]] for r in t.rows], ["0.125", "2.5"])
 
 
 if __name__ == "__main__":

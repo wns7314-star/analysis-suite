@@ -6,7 +6,7 @@ import math
 import re
 import numpy as np
 from scipy import stats
-from data_input import UNITS, heading_unit, splitnum
+from data_input import UNITS, heading_unit as _heading_unit, splitnum
 
 DIST, GROUP, PAIR, CORR, TIME, MAP, CROSS, MATRIX = (
     "분포",
@@ -121,6 +121,11 @@ def suggest(table, roles, question=""):
 
 
 def analyze(t, c, check=lambda: None):
+    # the unit of each column comes from its own heading as written (Table.units), never from the shown name
+    own_units = dict(zip(t.columns, t.units)) if getattr(t, "units", None) else {}
+
+    def heading_unit(k):
+        return own_units[k] if k in own_units else _heading_unit(k)
     check()
     mode = c["mode"]
     ys = c["ys"]

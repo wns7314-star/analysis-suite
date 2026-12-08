@@ -39,44 +39,60 @@ jobs:
           Copy-Item -Recurse dist/AnalysisSuite/runtime runtime
           ./runtime/python.exe -X utf8 tools/test_modules.py
 
-      - name: Mutation checks (each known data error must be caught)
+      - name: Mutation checks (unchanged copy passes first, then each known data error must be caught)
+        timeout-minutes: 30
         shell: pwsh
-        run: ./runtime/python.exe -X utf8 checks/mutations.py
+        env:
+          MUTATION_BUDGET_S: "1500"
+        run: |
+          $t = [Diagnostics.Stopwatch]::StartNew()
+          ./runtime/python.exe -X utf8 checks/mutations.py
+          $code = $LASTEXITCODE
+          Write-Output ("MUTATION_STEP_SECONDS {0:N0} (step limit 30 min, runner budget 1500 s)" -f $t.Elapsed.TotalSeconds)
+          exit $code
 
-      - name: Final ZIP (required files by name and content) and its examples, from the unpacked AnalysisSuite.exe
-        timeout-minutes: 10
+      - name: Final ZIP (whole-ZIP integrity, then examples and launcher from a new folder)
+        id: zip
+        timeout-minutes: 15
         shell: pwsh
         run: |
           $zip = Join-Path $env:RUNNER_TEMP "AnalysisSuite_Windows_x64.zip"
           python tools/build_windows.py --output dist/AnalysisSuite --zip $zip
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $sha = (Get-FileHash -Algorithm SHA256 $zip).Hash.ToLower()
+          "$sha  AnalysisSuite_Windows_x64.zip" | Set-Content -Encoding ascii (Join-Path $env:RUNNER_TEMP "AnalysisSuite_Windows_x64.zip.sha256")
+          Write-Output "ZIP_SHA256 $sha"
           $unpacked = Join-Path $env:RUNNER_TEMP ("unzipped_" + [guid]::NewGuid().ToString("N"))
           Expand-Archive -Path $zip -DestinationPath $unpacked
-          $exe = Join-Path $unpacked "AnalysisSuite/AnalysisSuite.exe"
+          $app = Join-Path $unpacked "AnalysisSuite"
           $out = Join-Path $env:RUNNER_TEMP "examples.json"
-          $p = Start-Process -FilePath $exe -ArgumentList @("--check-examples", $out) -Wait -PassThru
+          $p = Start-Process -FilePath (Join-Path $app "AnalysisSuite.exe") -ArgumentList @("--check-examples", $out) -Wait -PassThru
           Get-Content $out -Encoding utf8
           if ($p.ExitCode -ne 0) { exit $p.ExitCode }
           $r = Get-Content $out -Encoding utf8 | ConvertFrom-Json
+          if ($r.first.case_id -eq $r.second.case_id) { throw "the two projects are the same project" }
           foreach ($k in "first","second") {
-            if ($r.$k.rows -lt 1) { throw "$k case: no example table" }
-            if (-not $r.$k.file.StartsWith($unpacked)) { throw "$k case: example not read from the unpacked package: $($r.$k.file)" }
+            if ($r.$k.rows -ne 24 -or $r.$k.columns.Count -ne 5) { throw "$k case: example table is $($r.$k.rows) x $($r.$k.columns.Count), not 24 x 5" }
+            if ($r.$k.active_case -ne $r.$k.case_id) { throw "$k case: the hub showed another project" }
+            if (-not $r.$k.file.StartsWith($app)) { throw "$k case: example not read from the unpacked package: $($r.$k.file)" }
           }
-          Write-Output "EXAMPLES_FROM_ZIP ok · first $($r.first.rows) rows · second $($r.second.rows) rows · $($r.first.file)"
+          Write-Output "EXAMPLES_FROM_ZIP ok · $($r.first.case_id) $($r.first.rows)x$($r.first.columns.Count) · $($r.second.case_id) $($r.second.rows)x$($r.second.columns.Count) · $($r.first.file)"
+          $lo = Join-Path $env:RUNNER_TEMP "launcher.json"
+          $q = Start-Process -FilePath (Join-Path $app "runtime/python.exe") `
+               -ArgumentList @("-X","utf8",(Join-Path $app "start.py"),"--check-launcher",$lo) -Wait -PassThru -NoNewWindow
+          if ($q.ExitCode -ne 0) { exit $q.ExitCode }
+          Get-Content $lo -Encoding utf8
+          Write-Output "LAUNCHER_FROM_ZIP ok"
+          if ((Get-FileHash -Algorithm SHA256 $zip).Hash.ToLower() -ne $sha) { throw "the ZIP changed after it was checked" }
 
-      - name: Launcher check
-        shell: pwsh
-        run: |
-          $out = Join-Path $env:RUNNER_TEMP "launcher.json"
-          $p = Start-Process -FilePath dist/AnalysisSuite/runtime/python.exe `
-               -ArgumentList @("-X","utf8","dist/AnalysisSuite/start.py","--check-launcher",$out) `
-               -Wait -PassThru -NoNewWindow
-          if ($p.ExitCode -ne 0) { exit $p.ExitCode }
-          Get-Content $out
-
-      - uses: actions/upload-artifact@v4
+      - name: Upload the very ZIP that was checked (with its SHA-256)
+        uses: actions/upload-artifact@v4
         with:
           name: AnalysisSuite_Windows_x64
-          path: dist/AnalysisSuite
+          path: |
+            ${{ runner.temp }}/AnalysisSuite_Windows_x64.zip
+            ${{ runner.temp }}/AnalysisSuite_Windows_x64.zip.sha256
+          if-no-files-found: error
           retention-days: 30
 
       - uses: actions/upload-artifact@v4

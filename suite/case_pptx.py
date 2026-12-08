@@ -282,8 +282,11 @@ def build_pptx(project, titles=None, purpose=None):
             nums = [r["values"][h][0] for r in ocr_rows if h in r["values"]]
             fmt = next((r["values"][h][1] for r in ocr_rows if h in r["values"]), "0.000")
             avg.append(_value_text(sum(nums) / len(nums), fmt) if nums else "")
-        body = [[r["sample"], r["file"], *[_value_text(*r["values"][h]) if h in r["values"] else "" for h in ocr_headers]]
+        body = [[r["sample"], r["file"], *[_value_text(*r["values"][h]) if h in r["values"] else
+                                          (f"{cr.RECHECK} ({r['review'][h][0]:g})" if h in r.get("review", {}) else "")
+                                          for h in ocr_headers]]
                 for r in ocr_rows]
+        waiting = sum(len(r.get("review", {})) for r in ocr_rows)
         key = " · ".join(f"평균 {_header_unit(h)[0]} {a} {_header_unit(h)[1]}" for h, a in zip(ocr_headers, avg) if a)
         pages = (len(body) - 1) // TABLE_ROWS + 1
         for page, rows in _chunks(body, TABLE_ROWS):
@@ -291,7 +294,8 @@ def build_pptx(project, titles=None, purpose=None):
                 rows = rows + [["평균", "", *avg]]
             s = deck.slide("측정값 (자동 읽기)" + (f" ({page + 1}/{pages})" if pages > 1 else ""),
                            "사진에 표시된 치수·각도를 자동 판독해 시료별로 정리",
-                           f"이미지 {len(ocr_rows)}장 · 측정 항목 {len(ocr_headers)}개" + (f" · {key}" if key else ""))
+                           f"이미지 {len(ocr_rows)}장 · 측정 항목 {len(ocr_headers)}개" + (f" · {key}" if key else "")
+                           + (f" · 승인 전 판독 {waiting}개는 평균에서 뺌" if waiting else ""))
             _table(s, MARGIN, BODY_TOP, BODY_W, ["시료", "파일명", *ocr_headers], rows,
                    widths=[1.2, 2.6, *([1.6] * len(ocr_headers))], left_cols=(0, 1))
 

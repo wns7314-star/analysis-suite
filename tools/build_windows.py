@@ -93,19 +93,57 @@ def verify_package(output, root=ROOT, ship=None):
         raise PackagingError("배포본 검증 실패:\n  " + "\n  ".join(problems))
 
 
-def verify_zip(archive, root=ROOT, prefix="AnalysisSuite/"):
-    """The final ZIP holds every REQUIRED file under its real (UTF-8) name with the same bytes."""
+RUNTIME_REQUIRED = (
+    "AnalysisSuite.exe", "runtime/python.exe", "runtime/pythonw.exe", "runtime/python312.dll",
+    "runtime/python312.zip", "runtime/python312._pth", "runtime/_tkinter.pyd", "runtime/tcl86t.dll",
+    "runtime/tk86t.dll", "checks/release_files.json",
+)
+PTH = "python312.zip\n.\nLib\npackages\n..\n"     # the runtime's import path, as built (never changed here)
+
+
+def verify_zip(archive, root=ROOT, prefix="AnalysisSuite/", listing=None):
+    """The final ZIP, checked as a whole before it is unpacked or uploaded:
+      - every file the package's own manifest (checks/release_files.json) lists, with that SHA-256;
+      - every file SOURCE_FILES.txt declares for shipping (web pages, examples, code), with the repository's bytes;
+      - the runtime and launcher files it cannot start without, and the runtime's ._pth exactly as built.
+    Returns a short summary; raises PackagingError naming every problem."""
+    ship, _ = plan(root, listing)
     problems = []
     with ZipFile(archive) as z:
         names = {n.replace("\\", "/"): n for n in z.namelist()}
-        for name in REQUIRED:
+
+        def read(name):
             entry = names.get(prefix + name)
-            if entry is None:
+            return None if entry is None else z.read(entry)
+
+        manifest = read("checks/release_files.json")
+        listed = json.loads(manifest) if manifest else {}
+        if manifest is None:
+            problems.append("checks/release_files.json: ZIP에 없음 (배포 목록 없음)")
+        for name, sha in listed.items():
+            data = read(name)
+            if data is None:
                 problems.append(f"{name}: ZIP에 없음")
-            elif z.read(entry) != (root / name).read_bytes():
+            elif hashlib.sha256(data).hexdigest() != sha:
+                problems.append(f"{name}: 내용이 배포 목록의 SHA-256과 다름")
+        for name in ship:
+            data = read(name)
+            if data is None:
+                problems.append(f"{name}: 선언된 배포 파일이 ZIP에 없음")
+            elif data != (root / name).read_bytes():
                 problems.append(f"{name}: ZIP 내용이 원본과 다름")
+        for name in RUNTIME_REQUIRED:
+            data = read(name)
+            if data is None:
+                problems.append(f"{name}: 런타임·런처 파일이 ZIP에 없음")
+            elif name != "checks/release_files.json" and name not in listed:
+                problems.append(f"{name}: 배포 목록(release_files.json)에 없음")
+        pth = read("runtime/python312._pth")
+        if pth is not None and pth.decode("ascii", "replace") != PTH:
+            problems.append("runtime/python312._pth: 빌드 때와 다름")
     if problems:
         raise PackagingError("최종 ZIP 검증 실패:\n  " + "\n  ".join(problems))
+    return dict(manifest=len(listed), declared=len(ship), runtime=len(RUNTIME_REQUIRED), sha256=digest(Path(archive)))
 
 
 def make_zip(folder, archive):
@@ -178,7 +216,7 @@ def build(destination, embed):
         with ZipFile(embed) as archive:
             archive.extractall(runtime)
         copy_tk(runtime)
-        (runtime / "python312._pth").write_text("python312.zip\n.\nLib\npackages\n..\n", "ascii")
+        (runtime / "python312._pth").write_text(PTH, "ascii")
         packages = runtime / "packages"
         pip("install", "--ignore-installed", "--only-binary=:all:", "--no-compile",
             "--target", packages, "-r", ROOT / "requirements.txt")
@@ -225,7 +263,8 @@ if __name__ == "__main__":
         print(f"배포 목록 정상 · 배포 {len(ship)}개 · 의도적 제외 {len(excluded)}개")
     elif args.zip:
         make_zip(args.output.resolve(), args.zip.resolve())
-        verify_zip(args.zip.resolve())
-        print(f"최종 ZIP 검증 통과 · {args.zip}")
+        summary = verify_zip(args.zip.resolve())
+        print(f"최종 ZIP 검증 통과 · 배포 목록 {summary['manifest']}개 · 선언 파일 {summary['declared']}개 · "
+              f"런타임·런처 {summary['runtime']}개 · SHA-256 {summary['sha256']} · {args.zip}")
     else:
         build(args.output.resolve(), args.embed)

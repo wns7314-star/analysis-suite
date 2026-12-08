@@ -33,9 +33,10 @@ def wait(condition, root, timeout=20):
     raise AssertionError("작업 대기시간 초과")
 
 
-def fake_ocr_workbook(path, rows, sources=None):
-    """Same layout as the OCR tool's compact export (측정 데이터 sheet, and 원본 식별 when sources are given:
-    name -> the original read, recorded with its SHA-256 as the OCR tool does)."""
+def fake_ocr_workbook(path, rows, sources=None, states=None):
+    """Same layout as the OCR tool's compact export (측정 데이터 sheet, 판독 상태 — every reading 승인 unless
+    states {(row index, header): (state, reason)} says otherwise, states=False for an export without it — and
+    원본 식별 when sources are given: name -> the original read, recorded with its SHA-256 as the OCR tool does)."""
     import hashlib
     import xlsxwriter
 
@@ -53,6 +54,24 @@ def fake_ocr_workbook(path, rows, sources=None):
             if top is not None:
                 sheet.write_number(r, 3, top, two)
         sheet.write(len(rows) + 1, 0, "평균")
+        if states is not False:
+            marks = book.add_worksheet("판독 상태")
+            for col, name in enumerate(["측정 데이터 행", "열 머리글", "판독 ID", "수치", "단위", "상태", "사유"]):
+                marks.write(0, col, name)
+            line = 1
+            for r, (sample, name, h1, top) in enumerate(rows, 1):
+                for header, value, unit in (("H1 (nm)", h1, "nm"), ("Top-W (µm)", top, "µm")):
+                    if value is None:
+                        continue
+                    state, why = (states or {}).get((r - 1, header), ("승인", ""))
+                    marks.write_number(line, 0, r + 1)
+                    marks.write(line, 1, header)
+                    marks.write(line, 2, f"{name}|d{line}")
+                    marks.write_number(line, 3, value)
+                    marks.write(line, 4, unit)
+                    marks.write(line, 5, state)
+                    marks.write(line, 6, why)
+                    line += 1
         if sources:
             ident = book.add_worksheet("원본 식별")
             for col, name in enumerate(["측정 데이터 행", "시료번호", "파일명", "원본 경로", "원본 SHA-256(판독 시점)", "프레임"]):

@@ -39,11 +39,13 @@ def check_examples(root,out):
                 root.update()
                 time.sleep(.05)
             table=app.table
-            found[key]=dict(case=name,source=app.source.get(),status=app.status.get(),
+            found[key]=dict(case=name,case_id=case.id,
+                            active_case=getattr(hub.project,'id',None),source=app.source.get(),status=app.status.get(),
                             columns=list(table.columns) if table else [],rows=len(table.rows) if table else 0,
                             file=(table.source or {}).get('file','') if table else '')
         root.destroy()
-    ok=all(v['rows']>0 and v['source'].startswith('예제 · ') for v in found.values())
+    ok=(all(v['rows']>0 and v['source'].startswith('예제 · ') and v['active_case']==v['case_id'] for v in found.values())
+        and found['first']['case_id']!=found['second']['case_id'])
     write_json(out,dict(ok=ok,**found))
     if not ok:
         raise SystemExit(1)

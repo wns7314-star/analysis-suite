@@ -150,14 +150,16 @@ class AmbiguousNumbers(ValueError):
 
 
 DECIMAL_COMMA = re.compile(r"^\s*[+-]?\d+,\d+(?:\s*[^\d\s,.].*)?$")      # 12,5  ·  0,125 nm
-GROUPED = re.compile(r"^\s*[+-]?\d{1,3}(?:,\d{3})+(?:\.\d+)?(?:\s*[^\d\s,.].*)?$")  # 1,234 · 12,500.5
+GROUPED = re.compile(r"^\s*[+-]?[1-9]\d{0,2}(?:,\d{3})+(?:\.\d+)?(?:\s*[^\d\s,.].*)?$")  # 1,234 · 12,500.5 (never 0,125)
+MISSING = {"nd", "n.d.", "n/a", "na", "-", "—", "없음", "미측정", "fail", "실패", "error"}   # not numbers, not text either
 EURO = re.compile(r"^\s*[+-]?[1-9]\d{0,2}(?:\.\d{3})+(?:,\d+)?(?:\s*[^\d\s,.].*)?$")   # 1.234,5
 POINT = re.compile(r"^\s*[+-]?(?:\d+\.\d*|\.\d+)(?:[eE][+-]?\d+)?(?:\s*[^\d\s,.].*)?$")
 
 
 def tagged(name, tag):
-    m = re.search(r"\s*\([^()]+\)\s*$", name)
-    return f"{name[:m.start()]} {tag}{name[m.start():]}" if m else f"{name} {tag}"
+    """A place tag that never reads as a unit: 'CD · B열 (nm)', 'CD · C열 [nm]', 'CD · B열'."""
+    m = re.search(r"\s*[\[(][^()\[\]]+[\])]\s*$", name)
+    return f"{name[:m.start()]} · {tag}{name[m.start():]}" if m else f"{name} · {tag}"
 
 
 def column_letter(index):
@@ -180,7 +182,8 @@ def decimal_marks(columns, rows, decimal=None, numeric=frozenset()):
     '.') is asked too: never turned into another number."""
     marks, unclear = {}, []
     for j, k in enumerate(columns):
-        vals = [str(r.get(k, "")).strip() for n, r in enumerate(rows) if (n, j) not in numeric and str(r.get(k, "")).strip()]
+        vals = [str(r.get(k, "")).strip() for n, r in enumerate(rows) if (n, j) not in numeric and str(r.get(k, "")).strip()
+                and str(r.get(k, "")).strip().casefold() not in MISSING]   # ND and blanks do not excuse the rest
         comma = [v for v in vals if DECIMAL_COMMA.match(v) and not GROUPED.match(v)]
         grouped = [v for v in vals if GROUPED.match(v)]
         point = [v for v in vals if POINT.match(v)]
@@ -206,8 +209,8 @@ def decimal_marks(columns, rows, decimal=None, numeric=frozenset()):
             unclear.append(f"{k}: {comma[0]} 와 {(point or grouped)[0]}")
         elif dotted and (point or grouped):
             unclear.append(f"{k}: {dotted[0]} 와 {(point or grouped)[0]}")
-        elif grouped and not point and not comma:
-            unclear.append(f"{k}: {grouped[0]}")
+        elif grouped and not comma:
+            unclear.append(f"{k}: {grouped[0]} (천 단위 쉼표인지 소수점인지)")
         elif comma or dotted:
             marks[k] = ","
         else:
@@ -354,12 +357,13 @@ def read_table(path, names, header=0, depth=1, start=0, end=0, decimal=None):
                 ]
                 first += 1
         # Two columns with the same heading stay two columns: each keeps its own place (its column letter).
-        # The unit a heading gives stays at its end ('CD [B열] (nm)'): the place tag goes before it.
+        # The unit a heading gives stays at its end ('CD · B열 (nm)'): the place tag goes before it.
         counts = Counter(names0)
-        names0 = [n if counts[n] == 1 else tagged(n, f"[{column_letter(j)}열]") for j, n in enumerate(names0)]
+        heading_units = [heading_unit(n) for n in names0]    # the unit from the heading as written, first
+        names0 = [n if counts[n] == 1 else tagged(n, f"{column_letter(j)}열") for j, n in enumerate(names0)]
         while len(set(names0)) < len(names0):   # a heading that happens to read like that: still apart
             again = Counter(names0)
-            names0 = [n if again[n] == 1 else tagged(n, f"[{column_letter(j)}열 #{j + 1}]") for j, n in enumerate(names0)]
+            names0 = [n if again[n] == 1 else tagged(n, f"{column_letter(j)}열 #{j + 1}") for j, n in enumerate(names0)]
         if cols is not None and names0 != cols:
             raise ValueError("시트의 열 이름·단위·순서가 다릅니다. 시트를 개별 선택하세요.")
         cols = names0
@@ -389,7 +393,7 @@ def read_table(path, names, header=0, depth=1, start=0, end=0, decimal=None):
                 if (n, j) not in numeric:          # a workbook number is a number already
                     row[k] = apply_decimal(row[k], m)
     ids = [column_letter(j) for j in range(len(cols))]
-    units = [heading_unit(k) for k in cols]
+    units = heading_units
     return Table(cols, allrows, origins, {"file": str(path), "sha256": ident, "시트범위": layouts,
                                           "열 ID": dict(zip(cols, ids)),
                                           "열": [dict(id=i, name=k, unit=u) for i, k, u in zip(ids, cols, units)],
