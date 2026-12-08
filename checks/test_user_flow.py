@@ -33,10 +33,11 @@ def wait(condition, root, timeout=20):
     raise AssertionError("작업 대기시간 초과")
 
 
-def fake_ocr_workbook(path, rows, sources=None, states=None):
+def fake_ocr_workbook(path, rows, sources=None, states=None, row_ids=True):
     """Same layout as the OCR tool's compact export (측정 데이터 sheet, 판독 상태 — every reading 승인 unless
     states {(row index, header): (state, reason)} says otherwise, states=False for an export without it — and
-    원본 식별 when sources are given: name -> the original read, recorded with its SHA-256 as the OCR tool does)."""
+    원본 식별 when sources are given: name -> the original read, recorded with its SHA-256 as the OCR tool does;
+    a 행 ID in every row as the OCR tool writes it, row_ids=False for an export from before row IDs)."""
     import hashlib
     import xlsxwriter
 
@@ -44,11 +45,13 @@ def fake_ocr_workbook(path, rows, sources=None, states=None):
         sheet = book.add_worksheet("측정 데이터")
         one = book.add_format({"num_format": "0.0"})
         two = book.add_format({"num_format": "0.00"})
-        for col, name in enumerate(["시료번호", "파일명", "H1 (nm)", "Top-W (µm)"]):
+        for col, name in enumerate(["시료번호", "파일명", "H1 (nm)", "Top-W (µm)"] + (["행 ID"] if row_ids else [])):
             sheet.write(0, col, name)
         for r, (sample, name, h1, top) in enumerate(rows, 1):
             sheet.write(r, 0, sample)
             sheet.write(r, 1, name)
+            if row_ids:
+                sheet.write(r, 4, f"R{r:04d}-fake")
             if h1 is not None:
                 sheet.write_number(r, 2, h1, one)
             if top is not None:
@@ -56,7 +59,8 @@ def fake_ocr_workbook(path, rows, sources=None, states=None):
         sheet.write(len(rows) + 1, 0, "평균")
         if states is not False:
             marks = book.add_worksheet("판독 상태")
-            for col, name in enumerate(["측정 데이터 행", "열 머리글", "판독 ID", "수치", "단위", "상태", "사유"]):
+            for col, name in enumerate(["측정 데이터 행", "열 머리글", "판독 ID", "수치", "단위", "상태", "사유"]
+                                       + (["행 ID"] if row_ids else [])):
                 marks.write(0, col, name)
             line = 1
             for r, (sample, name, h1, top) in enumerate(rows, 1):
@@ -76,10 +80,13 @@ def fake_ocr_workbook(path, rows, sources=None, states=None):
                     marks.write(line, 4, unit)
                     marks.write(line, 5, state)
                     marks.write(line, 6, why)
+                    if row_ids:
+                        marks.write(line, 7, f"R{r:04d}-fake")
                     line += 1
         if sources:
             ident = book.add_worksheet("원본 식별")
-            for col, name in enumerate(["측정 데이터 행", "시료번호", "파일명", "원본 경로", "원본 SHA-256(판독 시점)", "프레임"]):
+            for col, name in enumerate(["측정 데이터 행", "시료번호", "파일명", "원본 경로", "원본 SHA-256(판독 시점)", "프레임",
+                                        "상태"] + (["행 ID"] if row_ids else [])):
                 ident.write(0, col, name)
             for r, (sample, name, *_rest) in enumerate(rows, 1):
                 src = Path(sources[name]) if not isinstance(sources, (list, tuple)) else Path(sources[r - 1])
@@ -89,6 +96,9 @@ def fake_ocr_workbook(path, rows, sources=None, states=None):
                 ident.write(r, 3, str(src.resolve()))
                 ident.write(r, 4, hashlib.sha256(src.read_bytes()).hexdigest())
                 ident.write_number(r, 5, 1)
+                ident.write(r, 6, "판독 완료")
+                if row_ids:
+                    ident.write(r, 7, f"R{r:04d}-fake")
 
 
 def make_case(root, *, ocr=True, didov=False, eds=False):

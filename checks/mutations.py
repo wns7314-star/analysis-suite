@@ -117,8 +117,8 @@ MUTATIONS = [
      ["test_data_accuracy.ReadingStates.test_exact_names_win_over_a_position_shift",
       "test_data_accuracy.ReadingStates.test_names_reserved_first_and_unnamed_points_never_share_a_column"]),
     ("확인 상태 누락 (승인 전 판독을 값으로)", "suite/case_results.py",
-     "            elif st[\"state\"] != \"승인\":",
-     "            elif False:",
+     "            elif hit[0][\"state\"] != \"승인\":   # 3)",
+     "            elif False:   # 3)",
      ["test_data_accuracy.ReadingStates.test_integrated_excel_and_slides_use_only_approved_readings"]),
     ("소수점 앞 0 무시 (0,125를 천 단위로)", "modules/statistics_tool/data_input.py",
      "GROUPED = re.compile(r\"^\\s*[+-]?[1-9]\\d{0,2}(?:,\\d{3})+",
@@ -141,9 +141,18 @@ MUTATIONS = [
      "",
      ["test_data_accuracy.ReadingStates.test_original_replaced_after_saving_leaves_every_report"]),
     ("행 번호만으로 승인 복구", "suite/case_results.py",
-     "            if n in taken or c[\"name\"].casefold() != row[\"file\"].casefold():",
-     "            if n in taken or c[\"line\"] != row[\"line\"]:",
+     "            cands = [c for c in ident if c.get(\"row_id\") == row[\"row_id\"]]",
+     "            cands = [c for c in ident if c[\"line\"] == row[\"line\"]]",
      ["test_data_accuracy.ReadingStates.test_reordered_rows_keep_their_own_originals"]),
+
+    ("중복 이름 중 첫 점 승인", "modules/ocr/measurement_ocr_v2.py",
+     "        if len(members) == 1:\n            unique.extend(members)\n            continue\n",
+     "        unique.append(members[0])\n        members = members[1:]\n        if not members:\n            continue\n",
+     ["test_data_accuracy.ReadingStates.test_a_name_used_twice_in_one_image_is_never_approved"]),
+    ("편집값으로 다른 원본 후보 선택", "suite/case_results.py",
+     '            cands = [c for c in ident if c.get("row_id") == row["row_id"]]\n        else:\n            if by_name[row["file"].casefold()] > 1:\n                demote("이전 형식 · 같은 파일명의 원본이 여럿이라 어느 것인지 모름 · 재확인")\n                continue\n            cands = [c for c in ident if c["name"].casefold() == row["file"].casefold()]\n        if len(cands) != 1:\n            demote("행을 원본 기록에 연결할 수 없음 (" + ("기록 없음" if not cands else "기록이 여럿") + ") · 재확인")\n            continue\n        c = cands[0]\n        if c["name"].casefold() != row["file"].casefold():\n            demote("행 ID의 원본과 파일명이 다름 · 재확인")\n            continue\n        row["source"] = dict(path=c["path"], sha256=c["sha256"], frame=c["frame"])\n        readings = [st for st in by_source.get(f"{c[\'path\']}|{c[\'sha256\']}", [])\n                    if not row.get("has_row_ids") or st.get("row_id") == row["row_id"]]',
+     '            cands = [c for c in ident if c["name"].casefold() == row["file"].casefold() and all(any(st["header"] == h and st["value"] == v for st in by_source.get(c["path"] + "|" + c["sha256"], [])) for h, (v, _) in row["values"].items())]\n        else:\n            if by_name[row["file"].casefold()] > 1:\n                demote("이전 형식 · 같은 파일명의 원본이 여럿이라 어느 것인지 모름 · 재확인")\n                continue\n            cands = [c for c in ident if c["name"].casefold() == row["file"].casefold()]\n        if len(cands) != 1:\n            demote("행을 원본 기록에 연결할 수 없음 (" + ("기록 없음" if not cands else "기록이 여럿") + ") · 재확인")\n            continue\n        c = cands[0]\n        if c["name"].casefold() != row["file"].casefold():\n            demote("행 ID의 원본과 파일명이 다름 · 재확인")\n            continue\n        row["source"] = dict(path=c["path"], sha256=c["sha256"], frame=c["frame"])\n        readings = [st for st in by_source.get(f"{c[\'path\']}|{c[\'sha256\']}", [])\n                    if True]',
+     ["test_data_accuracy.ReadingStates.test_a_row_is_identified_by_its_id_before_its_numbers"]),
 
 ]
 

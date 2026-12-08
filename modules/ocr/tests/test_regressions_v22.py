@@ -162,7 +162,8 @@ class SimpleExcelTests(unittest.TestCase):
         self.assertEqual(values["C3"], 12)
         self.assertEqual(values["C4"], 11)
         self.assertEqual(root.find(".//s:c[@r='C4']/s:f", NS).text, 'IFERROR(AVERAGE(C2:C3),"")')
-        self.assertEqual(root.find("s:dimension", NS).get("ref"), "A1:C4")
+        self.assertEqual(root.find("s:dimension", NS).get("ref"), "A1:D4")   # + 행 ID (moves with its row)
+        self.assertEqual(values["D1"], "행 ID")
 
     def test_image_first_then_values_by_position(self):
         """첫 열 = 측정 이미지(이미지 정리 도구와 같은 셀 크기), 옆 = 위치별 값, 그 뒤 = 시료·파일명."""

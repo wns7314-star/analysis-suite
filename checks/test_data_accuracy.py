@@ -752,6 +752,115 @@ class ReadingStates(unittest.TestCase):
             self.assertFalse(any(isinstance(v, (int, float)) for v in photo.values()))
             self.assertFalse(any(isinstance(v, (int, float)) for v in ocr.values()))
 
+    def test_a_name_used_twice_in_one_image_is_never_approved(self):
+        from measurement_ocr_v2 import export_excel, create_template_from_result
+        from openpyxl import load_workbook
+        from suite.case_pptx import build_pptx
+        for flipped in (False, True):
+            for template in (False, True):
+                with self.subTest(flipped=flipped, template=template), tempfile.TemporaryDirectory() as d:
+                    d = Path(d)
+                    case = Project.create(d, "이름 충돌")
+                    a, b = picture(d / "A.png", 50), picture(d / "B.png", 70)
+                    case.add_inputs([a, b])
+                    pair = [(11, 200, 300), (91, 560, 300)]
+                    rs = [scan(a, [(10, 200, 300)], names={1: "H1"}),
+                          scan(b, pair[::-1] if flipped else pair, names={1: "H1", 2: "H1"})]
+                    out = case.output_dir("ocr") / "측정값.xlsx"
+                    export_excel(rs, out, template=create_template_from_result(rs[0]) if template else None)
+                    book, by, avg, cols = table(out)
+                    h1 = next(c for c in cols if c.startswith("H1"))
+                    self.assertIsNone(by["B.png"][h1])                         # neither 11 nor 91 is approved
+                    self.assertEqual(avg[h1], 10)                               # only A's approved 10
+                    states = [(r[3], r[5]) for r in book["판독 상태"].iter_rows(min_row=2, values_only=True)
+                              if "B.png" in r[2]]
+                    self.assertEqual(sorted(v for v, _ in states), [11, 91])
+                    self.assertTrue(all(st != "승인" for _, st in states))
+                    review = [r for r in book["검토 필요"].iter_rows(min_row=2, values_only=True) if r[2] == "B.png"]
+                    self.assertEqual(sorted(r[6] for r in review), ["11", "91"])        # value kept, with the reason
+                    self.assertTrue(all("같은 이름" in r[9] for r in review))
+                    report = load_workbook(cr.build_report(case), data_only=True)
+                    heads, rows, average = ledger(report)
+                    self.assertEqual(average[h1], 10)
+                    self.assertFalse(isinstance(rows["B.png"][0].get(h1), (int, float)))
+                    slides = " ".join(slide_texts(build_pptx(case)))
+                    self.assertNotIn("91", slides)
+                    self.assertNotIn("H1 11", slides)
+
+    def test_comparison_tool_uses_the_same_name_rule(self):
+        import group_compare as gc
+        from test_comparison import entry
+        with tempfile.TemporaryDirectory() as t:
+            es = [entry("normal", "A.png", [(10, "nm", 200, 300)], t), entry("defect", "B.png", [(11, "nm", 200, 300),
+                                                                                                (91, "nm", 560, 300)], t)]
+            es[0]["detections"][0]["name"] = "H1"
+            for det in es[1]["detections"]:
+                det["name"] = "H1"
+            items, values, _ = gc.align(es, 0)
+            self.assertEqual([c["value"] for c in values[1].values() if not c.get("review")], [])
+
+    def same_name_case(self, d, row_ids=True):
+        from measurement_ocr_v2 import export_excel
+        case = Project.create(d, "같은 이름 Lot")
+        a, b = picture(d / "a" / "same.png", 60), picture(d / "b" / "same.png", 120)
+        case.add_inputs([a, b])
+        ra, rb = scan(a, [(125, 200, 300)]), scan(b, [(450, 200, 300)])
+        ra.sample_id, rb.sample_id = "Lot A", "Lot B"
+        out = case.output_dir("ocr") / "측정값.xlsx"
+        export_excel([ra, rb], out)
+        return case, out
+
+    def edit(self, out, *, swap=False, drop_ids=False, lot_a=450.0):
+        from openpyxl import load_workbook
+        book = load_workbook(out)
+        sheet = book["측정 데이터"]
+        heads = [c.value for c in sheet[1]]
+        if swap:
+            r2, r3 = [c.value for c in sheet[2]], [c.value for c in sheet[3]]
+            for col, (x, y) in enumerate(zip(r2, r3), 1):
+                sheet.cell(2, col).value, sheet.cell(3, col).value = y, x
+        row = next(r for r in (2, 3) if sheet.cell(r, 1).value == "Lot A")
+        col = next(i for i, h in enumerate(heads, 1) if str(h).endswith("(nm)"))
+        sheet.cell(row, col).value = lot_a                        # Lot A typed over with Lot B's reading
+        if drop_ids:
+            sheet.delete_cols(heads.index("행 ID") + 1)
+        book.save(out)
+
+    def lots(self, case):
+        from openpyxl import load_workbook
+        from suite.case_pptx import build_pptx
+        book = load_workbook(cr.build_report(case), data_only=True)
+        heads, rows, average = ledger(book)
+        col = next((h for h in heads if h and h.endswith("(nm)")), None)
+        photo = {name: r[0].get(col) for name, r in rows.items()}
+        ocr = {r[0]: r[2] for r in book["측정값 (OCR)"].iter_rows(min_row=3, values_only=True) if r[0] and r[1] != "평균"}
+        cards = {name: t for t in slide_texts(build_pptx(case)) for name in ("a/same.png", "b/same.png")
+                 if name in t.split("\n")[0]}
+        return photo, ocr, cards
+
+    def test_a_row_is_identified_by_its_id_before_its_numbers(self):
+        for swap in (False, True):
+            with self.subTest(swap=swap), tempfile.TemporaryDirectory() as d:
+                case, out = self.same_name_case(Path(d))
+                self.edit(out, swap=swap)
+                photo, ocr, cards = self.lots(case)
+                self.assertFalse(isinstance(photo["a/same.png"], (int, float)), photo)   # Lot A: 재확인
+                self.assertEqual(photo["b/same.png"], 450)                                 # Lot B: approved
+                self.assertIn(cr.RECHECK, str(ocr["Lot A"]))
+                self.assertEqual(ocr["Lot B"], 450)
+                self.assertNotIn("450", cards["a/same.png"])
+                self.assertIn("450", cards["b/same.png"])
+                self.assertNotIn("125", " ".join(cards.values()))
+
+    def test_an_export_without_row_ids_never_picks_a_sample_by_its_numbers(self):
+        with tempfile.TemporaryDirectory() as d:
+            case, out = self.same_name_case(Path(d))
+            self.edit(out, drop_ids=True)
+            photo, ocr, cards = self.lots(case)
+            self.assertFalse(any(isinstance(v, (int, float)) for v in photo.values()), photo)
+            self.assertFalse(any(isinstance(v, (int, float)) for v in ocr.values()), ocr)
+
+
     def test_several_records_gathered_into_one_file_are_not_picked(self):
         from test_user_flow import fake_ocr_workbook
         with tempfile.TemporaryDirectory() as d:
@@ -790,6 +899,46 @@ class GroupReadingsAccounted(unittest.TestCase):
             x = {rid: st for rid, st in ledger.items() if "X.png" in rid}
             self.assertEqual(sorted(st for st, _ in x.values()), ["재확인"] * 4)   # moved or displaced: asked
             self.assertEqual(len({k for _, k in x.values()}), 4)                  # four different items
+
+
+class PlacementBoundaries(unittest.TestCase):
+    """PLACE_TOLERANCE 0.04 (40 px of a 1000 px picture) is kept as it is; these record where it decides.
+    Columns from one image, points of a second image moved right by the given pixels."""
+
+    def place(self, columns_x, points_x):
+        from measurement_ocr_v2 import ExportColumn, MeasurementDetection, Box, place_unnamed
+        cols = [ExportColumn(key=f"E{k}", display_order=k, x_norm=x / 1000, y_norm=0.5, label="", expected_unit="nm",
+                             point_name="", group_key="length", points=[]) for k, x in enumerate(columns_x, 1)]
+        dets = [MeasurementDetection(f"P-{k}", Box(x - 40, 290, 80, 20), 1000, 600, order=k, value_text=str(k),
+                                     unit="nm", confidence=.99) for k, x in enumerate(points_x, 1)]
+        plan = place_unnamed(dets, cols)
+        return {d.detection_id: plan.mapping[d.detection_id].key for d in dets if d.detection_id in plan.mapping}, plan
+
+    def test_boundaries(self):
+        from measurement_ocr_v2 import PLACE_TOLERANCE
+        self.assertEqual(PLACE_TOLERANCE, 0.04)
+        cases = [  # (what, columns, points, expected mapping, moved, problem?)
+            ("두 점 20px 이동", (200, 500), (220, 520), {"P-1": "E1", "P-2": "E2"}, False, False),
+            ("두 점 40px 이동 (경계)", (200, 500), (240, 540), {"P-1": "E1", "P-2": "E2"}, False, False),
+            ("두 점 41px 이동", (200, 500), (241, 541), {"P-1": "E1", "P-2": "E2"}, True, False),
+            ("한 점 20px 이동", (200,), (220,), {"P-1": "E1"}, False, False),
+            ("한 점 41px 이동 (근거 1점)", (200,), (241,), {"P-1": "E1"}, True, True),
+            ("근접 후보 30px 사이 한 점", (200, 230), (215,), None, None, True),
+            ("근접 후보 30px, 두 점 18px 이동", (200, 230), (218, 248), {"P-1": "E1", "P-2": "E2"}, False, False),
+            ("근접 후보 셋, 두 점", (200, 230, 260), (218, 248), None, None, True),
+        ]
+        lines = []
+        for what, cols, pts, want, moved, problem in cases:
+            got, plan = self.place(cols, pts)
+            lines.append(f"PLACEMENT {what}: 배정 {got} · 이동 {plan.moved} · 잔차 {plan.residual:.3f} · "
+                         f"사유 {plan.problem or '-'}")
+            with self.subTest(what):
+                if want is not None:
+                    self.assertEqual(got, want)
+                if moved is not None:
+                    self.assertEqual(plan.moved, moved)
+                self.assertEqual(bool(plan.problem), problem)
+        sys.stderr.write("\n".join(lines) + "\n")
 
 
 class StatisticsDecimals(unittest.TestCase):

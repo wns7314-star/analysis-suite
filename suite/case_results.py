@@ -31,6 +31,7 @@ STEPS = [
 REPORT_TOOL = "report"
 OCR_SHEET = "측정 데이터"
 READING_SHEET = "판독 상태"    # written by the OCR tool: one machine-readable state per reading
+ROW_ID = "행 ID"              # in each row of 측정 데이터 (moves with the row), 원본 식별 and 판독 상태
 VALUE_HEADER = re.compile(r"^(?P<name>.+?)\s*\((?P<unit>[^()]+)\)$")
 OCR_TAIL = {"판독상태", "검토 필요 수", "소요시간(초)", "원본 경로"}
 
@@ -92,6 +93,7 @@ def read_ocr_table(path):
         if "파일명" not in names:
             return [], []
         file_col = names.index("파일명")
+        id_col = names.index(ROW_ID) if ROW_ID in names else None
         value_cols = [i for i, name in enumerate(names)
                       if i > file_col and name not in OCR_TAIL and VALUE_HEADER.match(name)]
         headers = [names[i] for i in value_cols]
@@ -107,21 +109,25 @@ def read_ocr_table(path):
                 cell = cells[i] if i < len(cells) else None
                 if cell is not None and isinstance(cell.value, (int, float)):
                     values[names[i]] = (cell.value, cell.number_format)
+            rid = cells[id_col].value if id_col is not None and id_col < len(cells) else None
             rows.append(dict(sample=str(first or ""), file=str(cells[file_col].value or ""), values=values,
-                             line=cells[0].row, source=None))
+                             line=cells[0].row, source=None, row_id=str(rid).strip() if rid else None,
+                             has_row_ids=id_col is not None))
         ident = []
         if "원본 식별" in book.sheetnames:
             for cells in book["원본 식별"].iter_rows(min_row=2, values_only=True):
                 if cells and isinstance(cells[0], (int, float)) and len(cells) >= 6 and cells[3] and cells[4]:
                     ident.append(dict(line=int(cells[0]), name=str(cells[2] or ""), path=str(cells[3]),
-                                      sha256=str(cells[4]), frame=int(cells[5] or 1)))
+                                      sha256=str(cells[4]), frame=int(cells[5] or 1),
+                                      row_id=str(cells[7]).strip() if len(cells) > 7 and cells[7] else None))
         states = []
         if READING_SHEET in book.sheetnames:
             for cells in book[READING_SHEET].iter_rows(min_row=2, values_only=True):
                 if cells and len(cells) >= 6 and cells[2]:
                     states.append(dict(header=str(cells[1] or ""), rid=str(cells[2]), state=str(cells[5] or ""),
                                        value=cells[3] if isinstance(cells[3], (int, float)) else None,
-                                       unit=str(cells[4] or ""), why=str((cells[6] if len(cells) > 6 else "") or "")))
+                                       unit=str(cells[4] or ""), why=str((cells[6] if len(cells) > 6 else "") or ""),
+                                       row_id=str(cells[7]).strip() if len(cells) > 7 and cells[7] else None))
         reconnect(rows, ident, states, has_states=READING_SHEET in book.sheetnames)
         return headers, rows
     finally:
@@ -144,57 +150,70 @@ def _to_review(row, header, why):
 
 
 def reconnect(rows, ident, states, has_states=True):
-    """Each row of 측정 데이터 back to the reading records it came from — by identity, never by row number:
-    the file name names the candidates in 원본 식별 (path · SHA-256 when read · frame); a candidate fits only when
-    every number in the row has exactly one record in 판독 상태 with that reading's original (판독 ID = path|SHA|d#),
-    the same column heading, the same value and the same unit.  One fitting original: its approved readings are
-    values, the rest 재확인 with their reason.  None or several (rows re-sorted with look-alike values, an edited
-    cell, a lost or doubled reading ID): every number of the row goes to 재확인.  An export without states or
-    identities approves nothing."""
+    """Each row of 측정 데이터 back to its reading records.  The order is fixed:
+      1) identify the row — by its 행 ID (written in the row, so it survives sorting), never by the numbers in it;
+         an export without row IDs only by its file name, and only when exactly one original carries that name;
+         an ID used by more than one row (all rows are looked at first) or by no original: the whole row 재확인;
+      2) check each number against that original's reading (same heading, value and unit) — a typed-over number
+         is 재확인 even when it happens to equal another original's reading;
+      3) the approved readings are values; everything else goes to 재확인 with its reason.
+    The current originals are checked afterwards (verify_current).  An export without states approves nothing."""
     from collections import Counter, defaultdict
     counts = Counter(s["rid"] for s in states)
     by_source = defaultdict(list)
     for st in states:
         by_source[st["rid"].rsplit("|", 1)[0]].append(st)
-    taken = set()
+    used_ids = Counter(row.get("row_id") for row in rows if row.get("row_id"))
+    by_name = Counter(c["name"].casefold() for c in ident)
     for row in rows:
         row["review"] = OrderedDict()
         row["source"] = None
+
+        def demote(why):
+            for header in list(row["values"]):
+                _to_review(row, header, why)
+
         if not has_states or not ident:
-            why = "판독 상태 기록 없음 (이전 형식) · 재확인" if not has_states else "원본 식별 기록 없음 · 재확인"
-            for header in list(row["values"]):
-                _to_review(row, header, why)
+            demote("판독 상태 기록 없음 (이전 형식) · 재확인" if not has_states else "원본 식별 기록 없음 · 재확인")
             continue
-        fits = []
-        for n, c in enumerate(ident):
-            if n in taken or c["name"].casefold() != row["file"].casefold():
+        # 1) which original this row is
+        if row.get("has_row_ids"):
+            if not row.get("row_id"):
+                demote("행 ID가 비어 있음 · 재확인")
                 continue
-            readings = by_source.get(f"{c['path']}|{c['sha256']}", [])
-            match = {}
-            for header, (value, _) in row["values"].items():
-                hit = [st for st in readings if st["header"] == header and st["value"] is not None
-                       and abs(st["value"] - value) <= 1e-9 * max(1.0, abs(value))
-                       and _unit_key(st["unit"]) == _unit_key(_header_unit(header))]
-                if len(hit) != 1:
-                    break
-                match[header] = hit[0]
-            else:
-                fits.append((n, c, match))
-        if len(fits) != 1:
-            why = ("행을 판독 기록에 다시 연결할 수 없음 (값·원본이 맞는 기록이 "
-                   + ("없음" if not fits else "여럿") + ") · 재확인")
-            for header in list(row["values"]):
-                _to_review(row, header, why)
+            if used_ids[row["row_id"]] > 1:
+                demote("같은 행 ID가 여러 행에 있음 · 재확인")
+                continue
+            cands = [c for c in ident if c.get("row_id") == row["row_id"]]
+        else:
+            if by_name[row["file"].casefold()] > 1:
+                demote("이전 형식 · 같은 파일명의 원본이 여럿이라 어느 것인지 모름 · 재확인")
+                continue
+            cands = [c for c in ident if c["name"].casefold() == row["file"].casefold()]
+        if len(cands) != 1:
+            demote("행을 원본 기록에 연결할 수 없음 (" + ("기록 없음" if not cands else "기록이 여럿") + ") · 재확인")
             continue
-        n, c, match = fits[0]
-        taken.add(n)
+        c = cands[0]
+        if c["name"].casefold() != row["file"].casefold():
+            demote("행 ID의 원본과 파일명이 다름 · 재확인")
+            continue
         row["source"] = dict(path=c["path"], sha256=c["sha256"], frame=c["frame"])
+        readings = [st for st in by_source.get(f"{c['path']}|{c['sha256']}", [])
+                    if not row.get("has_row_ids") or st.get("row_id") == row["row_id"]]
+        # 2) each number against that original's own reading
         for header in list(row["values"]):
-            st = match[header]
-            if counts[st["rid"]] != 1:
+            value = row["values"][header][0]
+            same_place = [st for st in readings if st["header"] == header]
+            hit = [st for st in same_place if st["value"] is not None
+                   and abs(st["value"] - value) <= 1e-9 * max(1.0, abs(value))
+                   and _unit_key(st["unit"]) == _unit_key(_header_unit(header))]
+            if len(hit) != 1:
+                _to_review(row, header, ("값이 판독 기록과 다름 (수정된 숫자)" if same_place else "판독 기록 없음")
+                           + " · 재확인")
+            elif counts[hit[0]["rid"]] != 1:
                 _to_review(row, header, "판독 ID가 중복됨 · 재확인")
-            elif st["state"] != "승인":
-                _to_review(row, header, (st["why"] or st["state"]) + " · " + st["state"])
+            elif hit[0]["state"] != "승인":   # 3)
+                _to_review(row, header, (hit[0]["why"] or hit[0]["state"]) + " · " + hit[0]["state"])
 
 
 def verify_current(rows, images):

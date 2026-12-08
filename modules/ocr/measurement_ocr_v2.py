@@ -1588,6 +1588,8 @@ def _match_to_template(
     assignments: dict[str, MeasurementDetection] = {}
     used: set[str] = set()
     taken: set[int] = set()
+    unique, clashing = unique_names(detections)
+    allowed = {id(d) for d in unique}
     for point in points:
         key = point_name_key(point.point_name)
         if not key:
@@ -1595,7 +1597,8 @@ def _match_to_template(
         group = point.group_key or measurement_group(point.expected_unit)
         candidates = [(math.dist((point.x_norm, point.y_norm), d.center_normalized), n)
                       for n, d in enumerate(detections)
-                      if n not in taken and point_name_key(d.point_name) == key and group in ("unknown", d.group_key)]
+                      if n not in taken and id(d) in allowed and point_name_key(d.point_name) == key
+                      and group in ("unknown", d.group_key)]
         if candidates:
             _, n = min(candidates)
             detections[n].column_key = point.slot_id
@@ -1632,6 +1635,35 @@ def changed_originals(results: Sequence[ImageScanResult]) -> set[int]:
         if now != result.source_sha256:
             out.add(i)
     return out
+
+
+NAME_CLASH = "같은 이름·측정 종류가 이 이미지에 둘 이상 · 어느 것도 승인하지 않음 (값·위치는 검토 목록에)"
+
+
+def unique_names(detections: Sequence[MeasurementDetection]) -> tuple[list[MeasurementDetection], list[MeasurementDetection]]:
+    """(named points whose name is unique in this image, the clashing ones) — decided before any column is chosen.
+
+    Two or more points of one image with the same normalized name and kind of measurement: none of them gets a
+    column (neither the first, nor the nearest, nor one moved by a position correction); each keeps its value and
+    place and goes to the review list with the reason.  The same rule for the Excel columns, the template order on
+    screen and the comparison tool."""
+    groups: dict[tuple[str, str], list[MeasurementDetection]] = {}
+    for d in detections:
+        key = point_name_key(d.point_name)
+        if key:
+            groups.setdefault((key, d.group_key), []).append(d)
+    unique, clashing = [], []
+    for members in groups.values():
+        if len(members) == 1:
+            unique.extend(members)
+            continue
+        for d in members:
+            d.column_key = ""
+            d.review_required = True
+            if NAME_CLASH not in d.note:
+                d.note = (d.note + "; " if d.note else "") + NAME_CLASH
+            clashing.append(d)
+    return unique, clashing
 
 
 PLACE_TOLERANCE = 0.04     # normalized distance a point may differ from its column after the common shift
@@ -1760,7 +1792,7 @@ def assign_export_columns(
         for detection in detections:
             detection.column_key = ""
         used_keys: set[str] = set()
-        named = [d for d in detections if point_name_key(d.point_name)]
+        named, clashing = unique_names(detections)
         unnamed = [d for d in detections if not point_name_key(d.point_name)]
         for detection in named:
             point = detection.center_normalized
@@ -1769,10 +1801,6 @@ def assign_export_columns(
                     if point_name_key(c.point_name) == name_key
                     and (c.group_key or measurement_group(c.expected_unit)) in ("unknown", detection.group_key)]
             free = [c for c in same if c.key not in used_keys]
-            if same and not free:          # the same name twice in one image: neither column nor guess
-                detection.review_required = True
-                detection.note = (detection.note + "; " if detection.note else "") + "같은 이름이 이 이미지에 둘 · 열 배정 안 함"
-                continue
             column = min(free, key=lambda c: math.dist((c.x_norm, c.y_norm), point)) if free else None
             if column is None:
                 column = ExportColumn(key=f"E{len(extra_columns) + 1}", display_order=0, x_norm=point[0],
@@ -1920,7 +1948,14 @@ def _fit_images_to_cells(path: Path, row_height: float) -> None:
 
 
 READING_SHEET = "판독 상태"
-READING_HEADERS = ["측정 데이터 행", "열 머리글", "판독 ID", "수치", "단위", "상태", "사유"]   # 상태: 승인 · 재확인 · 미매칭
+ROW_ID = "행 ID"   # one per row of 측정 데이터, in the row itself: it moves with the row when the sheet is sorted
+READING_HEADERS = ["측정 데이터 행", "열 머리글", "판독 ID", "수치", "단위", "상태", "사유", ROW_ID]   # 승인 · 재확인 · 미매칭
+
+
+def row_id(index: int, result: ImageScanResult) -> str:
+    """A stable ID of one row: its place in the export and the original (path, SHA-256 when read, frame)."""
+    origin = f"{Path(result.path).resolve()}|{result.source_sha256 or ''}|{result.frame}"
+    return f"R{index + 1:04d}-{hashlib.sha256(origin.encode('utf-8')).hexdigest()[:12]}"
 
 
 def _write_workbook_cells(
@@ -2034,7 +2069,8 @@ def _write_workbook_cells(
             f"{column.label} ({units[column.key][0]})"
             for column in columns
         ]
-        tail = [] if compact else ["판독상태", "검토 필요 수", "소요시간(초)", "원본 경로"]
+        tail = ([] if compact else ["판독상태", "검토 필요 수", "소요시간(초)", "원본 경로"]) + [ROW_ID]
+        row_ids = [row_id(i, r) for i, r in enumerate(selected)]   # moves with its row when the sheet is sorted
         if image_cell:
             # Image first, its values right beside it, then the file details.
             data_start = 1
@@ -2114,6 +2150,7 @@ def _write_workbook_cells(
                 sheet.write_number(row, tail_start + 1, result_review, center)
                 sheet.write_number(row, tail_start + 2, result.elapsed_seconds, center)
                 sheet.write_string(row, tail_start + 3, str(result.path), normal)
+            sheet.write_string(row, tail_start + len(tail) - 1, row_ids[row - 1], normal)
 
         average_row = len(selected) + 1
         sheet.write_string(average_row, 0, "평균", average)
@@ -2175,7 +2212,7 @@ def _write_workbook_cells(
             # Which original each row was read from (the suite links values to images by this, not by file name).
             ident = workbook.add_worksheet("원본 식별")
             for col, heading in enumerate(["측정 데이터 행", "시료번호", "파일명", "원본 경로", "원본 SHA-256(판독 시점)", "프레임",
-                                           "상태"]):
+                                           "상태", ROW_ID]):
                 ident.write_string(0, col, heading, header)
             for line, item in enumerate(selected, 1):
                 ident.write_number(line, 0, line + 1, center)
@@ -2187,6 +2224,7 @@ def _write_workbook_cells(
                 ident.write_string(line, 6, "재확인 필요 (원본이 판독 뒤 바뀜)" if (line - 1) in changed else
                                    ("확인 필요 값 있음" if any(d.review_required for d in item.included_detections)
                                     else "판독 완료"), normal)
+                ident.write_string(line, 7, row_ids[line - 1], normal)
             ident.set_column(0, 2, 16)
             ident.set_column(3, 4, 60)
 
@@ -2229,6 +2267,7 @@ def _write_workbook_cells(
                 states.write_string(line, 4, detection.unit, normal)
                 states.write_string(line, 5, state, warning if state != "승인" else center)
                 states.write_string(line, 6, why, normal)
+                states.write_string(line, 7, row_ids[position[id(result)]], normal)
                 line += 1
         states.set_column(0, 0, 12)
         states.set_column(1, 1, 22)
