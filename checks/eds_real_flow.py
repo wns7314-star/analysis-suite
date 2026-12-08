@@ -666,6 +666,49 @@ def type_new_table(drv, where):
     drv.type('Si,41'); drv.key('Enter'); drv.type('O,59'); drv.settle(.3)
 
 
+ANSWER = [{'delay': 0, 'kind': 'text', 'text': 'Si\t41\r\nO\t59\r\n'}]
+PASTE_CASES = {   # case: (focus, clipboard prepared for the browser, page hooks, steps expected in the box's work log)
+    # on the box: the browser's paste or the fallback, whichever comes (Edge may hand a box no text)
+    'browser first': ('box', True, {}, ['ctrl-v', 'putText']),
+    # in the text area: the browser's own paste, never also the fallback
+    'paste in text area': ('text', True, {}, ['ctrl-v', 'paste-first', 'fallback?owner:browser']),
+    'fallback only': ('box', False, {'answers': ANSWER}, ['ctrl-v', 'fallback?owner:null', 'clipboard+', 'clipboard-answer:text', 'putText']),
+    'browser during fallback request': ('box', True, {'paste_hold': .7, 'answers': [dict(ANSWER[0], delay=1.6)]},
+        ['ctrl-v', 'paste-held', 'fallback?owner:null', 'clipboard+', 'late-paste-dropped', 'clipboard-answer:text', 'putText']),
+    'browser after fallback done': ('box', True, {'paste_hold': 1.6, 'answers': ANSWER},
+        ['ctrl-v', 'paste-held', 'fallback?owner:null', 'clipboard+', 'clipboard-answer:text', 'putText', 'late-paste-dropped']),
+}
+
+
+def paste_once(tc, drv, where, case, out=None):
+    """One real Ctrl+V: Si 41 / O 59 goes in once and is applied."""
+    focus, real, hooks, steps = PASTE_CASES[case]
+    drv.page('clip_script', answers=hooks.get('answers', []), paste_hold=hooks.get('paste_hold', 0),
+             paste_text='Si\t41\nO\t59' if hooks.get('paste_hold') else '')
+    if real:
+        drv.set_clipboard_text('Si\t41\nO\t59')
+    else:
+        drv.clear_clipboard()                       # the page's own paste comes empty: only the fallback brings it
+    if focus == 'box':
+        drv.click(PLACES[where][1] + ' .capture-drop b')
+    else:
+        drv.click(PLACES[where][2]); drv.ctrl('a'); drv.key('Backspace')
+    drv.ctrl('v'); drv.settle(2.6)
+    v = drv.page('inspect')[PLACES[where][4]]
+    work = v.get('work') or []
+    seen = work[max(i for i, w in enumerate(work) if w.startswith('ctrl-v')):]
+    names = [w.split('@')[0] for w in seen]
+    tc.assertEqual((v['text'], v['state'], v.get('guard')), ('Si\t41\nO\t59', None, None), (where, case, names))
+    tc.assertLessEqual(sum(':putText' in n for n in names), 1, (where, case, names))
+    it = iter(names)                                 # the expected steps, in this order (others may come between)
+    tc.assertTrue(all(any(step in n for n in it) for step in steps), (where, case, names))
+    if out is not None:
+        out[f'{where}:{case}'] = names
+    drv.page('clip_script', answers=[])
+    rows = apply_and_read(tc, drv, where)
+    tc.assertEqual([r[:2] for r in rows], WANT_41, (where, case, rows))
+
+
 def check_untouched_then_apply(tc, drv, where, label):
     v = drv.page('inspect')[PLACES[where][4]]
     tc.assertEqual((v['text'], v['state']), ('Si,41\nO,59', None), (where, label, v))
@@ -831,17 +874,20 @@ def same_box(tc, drv, report, conflict_png):
       drv.click(PLACES[where][2]); drv.ctrl('End'); drv.key('Enter'); drv.settle(.4)   # editing still allowed
       v = drv.page('inspect')[PLACES[where][4]]
       tc.assertEqual((v['text'], v['state']['confirmed'], v['applyDisabled']), (before['text'] + '\n', False, True), v)
-      drv.click(PLACES[where][1] + ' .map-discard'); drv.settle(.3)
-      drv.page('clip_script', answers=[])
-      drv.set_clipboard_text('Si\t41\nO\t59')
-      drv.click(PLACES[where][1] + ' .capture-drop b'); drv.ctrl('v'); drv.settle(1.5)
+      # Esc, then open again at once: an empty box, without the last box's picture, columns or warning
+      drv.key('Escape'); open_box(drv, where)
       v = drv.page('inspect')[PLACES[where][4]]
-      tc.assertEqual((v['text'], v['state'], v.get('guard')), ('Si\t41\nO\t59', None, None), v)
-      since = v['work'][next(i for i, w in enumerate(v['work']) if ':discard' in w) + 1:]
-      tc.assertEqual(sum(':putText' in w for w in since), 1, since)          # the new table went in once,
-      tc.assertTrue(since and since[0].startswith('ctrl-v'), since)          # and through this Ctrl+V
-      rows = apply_and_read(tc, drv, where)
-      tc.assertEqual([r[:2] for r in rows], WANT_41, rows)
+      tc.assertEqual((v['open'], v['text'], v['state'], v.get('guard'), v['info']), (True, '', None, None, None), v)
+      drv.key('Escape'); drv.settle(.3)
+      # replacing it: its own button, then one Ctrl+V puts the table in once
+      read_capture(drv, where, conflict_png)
+      drv.click(PLACES[where][1] + ' .map-discard'); drv.settle(.3)
+      paste_once(tc, drv, where, 'browser first', report.setdefault('paste_paths', {}))
       out[f'{where}_unchecked_kept_until_discard'] = 'Si 41 / O 59'
+      # One Ctrl+V, one table, whichever way it arrives first (delays set by the page's check hooks)
+      for case in ('paste in text area', 'fallback only', 'browser during fallback request', 'browser after fallback done'):
+          prepare(drv, where); open_box(drv, where)
+          paste_once(tc, drv, where, case, report.setdefault('paste_paths', {}))
+      out[f'{where}_one_table_per_ctrl_v'] = 'Si 41 / O 59 ×5'
     drv.page('clip_script', answers=[])
     drv.page('go', page='input')

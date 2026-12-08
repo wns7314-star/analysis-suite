@@ -143,7 +143,9 @@ function setupCapture(dialogSel,textSel){
  box.innerHTML='<div class="capture-drop"><b>PDF 캡처 이미지 붙여넣기</b><span>캡처 도구(Win+Shift+S)로 원소·함유량 표를 캡처한 뒤 이 창에서 <kbd>Ctrl</kbd>+<kbd>V</kbd>, 또는 ‘클립보드에서 가져오기’. 이미지 파일은 이 상자에 끌어다 놓아도 됩니다. 이 PC 안에서만 글자를 읽습니다.</span><div class="capture-buttons"><button type="button" class="capture-clip primary">클립보드에서 가져오기</button><button type="button" class="capture-open">이미지 파일 열기</button></div><input type="file" accept="image/png,image/jpeg,image/bmp" hidden></div><img class="capture-preview" alt="붙여넣은 캡처" hidden><div class="capture-info" hidden></div>';
  (text.previousElementSibling||dialog.querySelector('h2')).before(box);
  const info=box.querySelector('.capture-info'),preview=box.querySelector('.capture-preview'),file=box.querySelector('input');
- async function read(blob){if(blob.size>15e6)throw Error('이미지가 너무 큽니다. 원소 표 부분만 캡처해 주세요.');info.hidden=false;info.className='capture-info busy';info.textContent='캡처 이미지에서 원소와 함유량을 읽는 중… (처음 한 번은 몇 초 걸립니다)';const mine=dialog.newWork(true,'read');dialog.stage('image:'+blob.size);captured=true;
+ async function read(blob){if(blob.size>15e6)throw Error('이미지가 너무 큽니다. 원소 표 부분만 캡처해 주세요.');
+  // the new piece of work first (it also finishes a closed session's cleanup), then this one's message
+  const mine=dialog.newWork(true,'read');info.hidden=false;info.className='capture-info busy';info.textContent='캡처 이미지에서 원소와 함유량을 읽는 중… (처음 한 번은 몇 초 걸립니다)';dialog.stage('image:'+blob.size);captured=true;
   const url=await shrinkImage(await fileToDataURL(blob));if(mine!==readCount||!dialog.open)return;preview.src=url;preview.hidden=false;
   text.value='';showColumns({});let d;try{d=await ocrJob(url,info,dialog,mine)}catch(e){if(mine===readCount&&dialog.open){busy=false;info.className='capture-info bad';info.textContent=e.message}return}
   if(mine!==readCount||!dialog.open)return;    // the box was closed (or another capture started) meanwhile: nothing comes back
@@ -243,7 +245,7 @@ function setupCapture(dialogSel,textSel){
  /* A capture table whose columns are not confirmed yet is replaced only through its own button: a table that
     comes from Ctrl+V, the delayed Ctrl+V fallback or 'clipboard' leaves it (picture, columns, check) as it is. */
  const guard=document.createElement('div');guard.className='capture-info warn capture-guard';guard.hidden=true;map.after(guard);
- dialog.putText=t=>{if(cap&&!confirmed){busy=false;dialog.stage('blocked-putText');
+ dialog.putText=t=>{closings(watcher.takeRecords());if(cap&&!confirmed){busy=false;dialog.stage('blocked-putText');
    guard.textContent='열 지정을 확인하지 않은 캡처 표가 있어 새 표로 바꾸지 않았습니다. 새 표를 넣으려면 ‘캡처 표 버리고 직접 입력’을 먼저 누르세요.';guard.hidden=false;return false}
   dialog.newWork(false,'putText');captured=false;showColumns({});text.value=trimBlankLines(t);preview.hidden=true;note('good','표를 붙여넣었습니다. 확인한 뒤 적용하세요.');text.focus();return true};
  dialog.note=note;
@@ -262,7 +264,7 @@ function setupCapture(dialogSel,textSel){
     work in it (closed and reopened quickly), which that late cleanup would wipe.  The cleanup runs when the
     box actually closes instead (seen right after the change), and any work started before that is seen
     first ends the closed session (newWork reads the pending changes first). */
- const ended=()=>{if(captured||cap)text.value='';captured=false;
+ const ended=()=>{if(captured||cap)text.value='';captured=false;dialog.querySelector('.capture-guard')?.setAttribute('hidden','');
   preview.hidden=true;preview.removeAttribute('src');info.hidden=true;showColumns({})};
  const closings=records=>{for(const r of records)if(r.oldValue!==null){
    readCount++;if(dialog.ocrJob){api('ocr_cancel',{job:dialog.ocrJob}).catch(()=>{});dialog.ocrJob=null}busy=false;
@@ -359,21 +361,54 @@ const elementPicker=(()=>{
  document.addEventListener('scroll',ev=>{if(box&&!box.hidden&&input&&!box.contains(ev.target))place()},true);
  return {close,open:el=>open(el,'')};
 })();
-let lastPaste=0,inputSerial=0;
+let inputSerial=0,stroke=null;
 /* any change the user makes in a box (typing, deleting, a real paste) after Ctrl+V was pressed means the
    delayed fallback for that Ctrl+V is no longer wanted */
 document.addEventListener('input',ev=>{if(ev.isTrusted!==false)inputSerial++},true);
-document.addEventListener('paste',ev=>{if(ev.clipboardData?.types?.length)lastPaste=Date.now()},true);  // an empty paste (blocked clipboard) still falls back
+/* One Ctrl+V, one table.  The browser's own paste and the delayed fallback (reading the clipboard through the
+   local server) are two ways the same key press may arrive; whichever starts first owns the key press:
+   - the browser's paste comes first: the fallback does nothing;
+   - the fallback has started (its request is out or already answered): the browser's paste of that key press,
+     arriving late, is dropped (no insertion into whatever box has the focus by then).
+   A key press ends with the next key or click, so a later paste (a new Ctrl+V, the context menu) is normal. */
+const strokeDialog=()=>document.activeElement?.closest?.('dialog[open]')||$('dialog[open]');
+document.addEventListener('keydown',ev=>{if(['Control','Meta','Shift','Alt'].includes(ev.key))return;
+ if((ev.ctrlKey||ev.metaKey)&&!ev.altKey&&!ev.shiftKey&&(ev.code==='KeyV'||ev.key.toLowerCase()==='v'))return;stroke=null},true);
+document.addEventListener('pointerdown',()=>{stroke=null},true);
+function strokePaste(ev){
+ const s=stroke,d=strokeDialog();if(!s)return true;
+ if(s.owner==='fallback'){ev.preventDefault();ev.stopImmediatePropagation();stroke=null;d?.stage?.('late-paste-dropped');return false}
+ if(!s.owner&&ev.clipboardData?.types?.length){s.owner='browser';d?.stage?.('paste-first')}  // an empty paste (blocked clipboard) still falls back
+ return true}
+/* Checks only: hold the browser's paste for a while, then hand it to the page as the browser would (into the
+   box that has the focus then), to reproduce a late paste at a chosen moment. */
+function heldPaste(ev){
+ const hold=window.edsTestHooks?.pasteHold;if(!hold||!ev.isTrusted)return false;
+ const dt=new DataTransfer();for(const t of ev.clipboardData?.types||[])if(t!=='Files')dt.setData(t,ev.clipboardData.getData(t));
+ // a paste on a box that is not a text box may come without its text (Edge): the check gives the text it set
+ if(!dt.getData('text/plain')&&window.edsTestHooks?.pasteText)dt.setData('text/plain',window.edsTestHooks.pasteText);
+ for(const f of ev.clipboardData?.files||[])dt.items.add(f);
+ ev.preventDefault();ev.stopImmediatePropagation();strokeDialog()?.stage?.('paste-held');
+ setTimeout(()=>{const target=document.activeElement||document.body,again=new ClipboardEvent('paste',{clipboardData:dt,bubbles:true,cancelable:true});
+  target.dispatchEvent(again);
+  if(!again.defaultPrevented&&target.matches?.('textarea,input:not([type=file]):not([type=checkbox]):not([type=radio])')){
+   const t=dt.getData('text/plain');if(t){const a=target.selectionStart??target.value.length,b=target.selectionEnd??a;
+    target.setRangeText(t,a,b,'end');target.dispatchEvent(new InputEvent('input',{bubbles:true,inputType:'insertFromPaste'}))}}},hold*1000);
+ return true}
+document.addEventListener('paste',ev=>{if(heldPaste(ev))return;strokePaste(ev)},true);
 document.addEventListener('keydown',ev=>{
  if(!(ev.ctrlKey||ev.metaKey)||ev.altKey||ev.shiftKey||(ev.code!=='KeyV'&&ev.key.toLowerCase()!=='v'))return;
- const pressed=Date.now(),target=document.activeElement,dialog=target?.closest?.('dialog[open]')||$('dialog[open]');
+ if(ev.repeat)return;
+ const target=document.activeElement,dialog=target?.closest?.('dialog[open]')||$('dialog[open]');
+ const mine={owner:null};stroke=mine;
  const ticket=dialog?.workToken?.(),page=document.body.dataset.page,serial=inputSerial;
  dialog?.stage?.('ctrl-v');
- setTimeout(()=>{dialog?.stage?.(`fallback?paste:${lastPaste>=pressed},input:${inputSerial!==serial}`);if(lastPaste>=pressed||inputSerial!==serial)return;
+ setTimeout(()=>{dialog?.stage?.(`fallback?owner:${mine.owner},current:${stroke===mine},input:${inputSerial!==serial}`);
+  if(stroke!==mine||mine.owner||inputSerial!==serial)return;
   // the box was closed/reopened or got other input, or the page moved on: this Ctrl+V is over
   if(dialog?.isCurrent?(!dialog.isCurrent(ticket)):(dialog&&!dialog.open))return;
   if(!dialog&&($('dialog[open]')||document.body.dataset.page!==page||document.activeElement!==target))return;
-  pasteFromSystem(dialog,target).catch(error)},400);
+  mine.owner='fallback';pasteFromSystem(dialog,target).catch(error)},400);
 },true);
 setupCapture('#paste-dialog','#paste-text');
 window.edsReady=init().then(setupProjectFiles); window.edsReady.catch(error);
@@ -403,7 +438,7 @@ async function pageTest(c){
  const describe=el=>el?{tag:el.tagName,cls:el.className||'',field:el.dataset?.field||'',value:'value' in el?el.value:null,id:el.id||''}:null;
  const all=sel=>[...document.querySelectorAll(sel)];
  if(c.test==='setup_input'){go('input');populate(c.args.rows||[],c.args.mode||'simple',c.args.context||{});dirty=false;await new Promise(r=>setTimeout(r,100));return {ok:true}}
- if(c.test==='clip_script'){window.edsTestHooks={clipboard:c.args.answers||[],ocrDelay:c.args.ocr_delay||0};return {ok:true}}
+ if(c.test==='clip_script'){window.edsTestHooks={clipboard:c.args.answers||[],ocrDelay:c.args.ocr_delay||0,pasteHold:c.args.paste_hold||0,pasteText:c.args.paste_text||''};return {ok:true}}
  if(c.test==='go'){if(c.args.page==='compare'){go('compare')}else go(c.args.page);await new Promise(r=>setTimeout(r,150));return {ok:true}}
  if(c.test==='rect'){const el=all(c.args.selector)[c.args.index||0];if(!el)return {missing:c.args.selector};el.scrollIntoView({block:'center',inline:'nearest'});
   await new Promise(r=>setTimeout(r,120));const r=el.getBoundingClientRect();

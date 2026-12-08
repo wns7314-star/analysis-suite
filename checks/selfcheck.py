@@ -750,6 +750,14 @@ class Acceptance(unittest.TestCase):
                 js("$('#paste-btn').click();$('#paste-text').value='';document.querySelector('#paste-dialog .capture-box').focus();true")
                 command(test_key=True)
                 wait_js(r"/Si\s+46\.74/.test($('#paste-text').value)",120)
+                # Closed, opened and a new capture started in one go: the closed box's cleanup must not hide the new
+                # reading's message nor end its work.
+                import base64 as b64
+                shot='data:image/png;base64,'+b64.b64encode(capture.read_bytes()).decode()
+                self.assertTrue(js("(()=>{const d=$('#paste-dialog');d.close();$('#paste-btn').click();d.capture(dataURLBlob('"+shot+"'));"
+                                   "const i=d.querySelector('.capture-info');return !i.hidden&&i.textContent.includes('읽는 중')})()"),
+                                js("JSON.stringify($('#paste-dialog').workLog)"))
+                wait_js(r"/Si\s+46\.74/.test($('#paste-text').value)",120)
                 # 3. The button that reads this PC's clipboard without Ctrl+V.
                 if os.name!='nt':  # no Windows clipboard here: the page gets what the local server would return
                     import base64
