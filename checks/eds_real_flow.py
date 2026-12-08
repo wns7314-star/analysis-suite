@@ -217,13 +217,18 @@ def captures(tc, drv, report, pdf_png, plain_png, cut_png):
     before = mine()
     drv.click('#paste-btn'); drv.settle(.4)
     drv.set_clipboard_image(pdf_png)
-    drv.click('#paste-dialog .capture-box'); drv.ctrl('v')
+    drv.click('#paste-dialog .capture-drop b'); drv.ctrl('v')
     v = wait_capture(drv)
     tc.assertEqual(v['text'], ESPRIT_TEXT, v)
     tc.assertFalse(v['applyDisabled'])
     tc.assertEqual([c['role'] for c in v['state']['columns']],
                    ['skip', 'skip', 'mass', 'norm_mass', 'norm_atomic', 'skip', 'skip'])
     report['ctrl_v_pdf'] = v['text']
+    # which way the picture came: the page's paste event, or the Ctrl+V fallback reading the clipboard (no click
+    # on the box's own 'clipboard' button: that would show as clipboard work without a Ctrl+V before it)
+    work = v.get('work') or []
+    report['ctrl_v_pdf_path'] = [w.split('@')[0] for w in work if w.split('@')[0].split(':')[0] in ('ctrl-v', 'paste') or 'clipboard' in w or 'fallback' in w]
+    tc.assertTrue(any(w.startswith('ctrl-v') for w in work), work)
     drv.key('Escape'); drv.settle(.4)
     after = drv.page('inspect')
     tc.assertFalse(after['paste']['open'])
@@ -263,7 +268,7 @@ def captures(tc, drv, report, pdf_png, plain_png, cut_png):
     mine()
     drv.click('#paste-btn'); drv.settle(.4)
     drv.set_clipboard_image(cut_png)
-    drv.click('#paste-dialog .capture-box'); drv.ctrl('v')
+    drv.click('#paste-dialog .capture-drop b'); drv.ctrl('v')
     v = wait_capture(drv)
     tc.assertEqual(v['text'], '', v)
     tc.assertTrue(v['applyDisabled'], v)
@@ -277,7 +282,7 @@ def captures(tc, drv, report, pdf_png, plain_png, cut_png):
     before = drv.page('inspect')['cmp']
     drv.click('#cmp-defect [data-action="paste"]'); drv.settle(.4)
     drv.set_clipboard_image(pdf_png)
-    drv.click('#cmp-paste-dialog .capture-box'); drv.ctrl('v')
+    drv.click('#cmp-paste-dialog .capture-drop b'); drv.ctrl('v')
     v = wait_capture(drv, 'cmpPaste')
     tc.assertEqual(v['text'], ESPRIT_TEXT, v)
     drv.key('Escape'); drv.settle(.4)
@@ -307,7 +312,7 @@ def read_capture(drv, where, image):
     opener, dialog, _, _, key = PLACES[where]
     drv.click(opener); drv.settle(.5)
     drv.set_clipboard_image(image)
-    drv.click(dialog + ' .capture-box'); drv.ctrl('v')
+    drv.click(dialog + ' .capture-drop b'); drv.ctrl('v')
     return wait_capture(drv, key)
 
 
@@ -630,7 +635,7 @@ def reopen_unconfirmed(tc, drv, report, img):
         before = samples_now(drv, where)
         drv.click(opener); drv.settle(.5)
         drv.set_clipboard_image(img)
-        drv.click(dialog + ' .capture-box'); drv.ctrl('v'); drv.settle(.3)
+        drv.click(dialog + ' .capture-drop b'); drv.ctrl('v'); drv.settle(.3)
         drv.key('Escape'); drv.settle(6)
         drv.click(opener); drv.settle(.5)
         v = drv.page('inspect')[key]
@@ -707,7 +712,7 @@ def late_answers(tc, drv, report, image_url):
         drv.page('clip_script', answers=[{'delay': 3, 'kind': 'text', 'text': OLD_TABLE}])
         drv.clear_clipboard()
         open_box(drv, where)
-        drv.click(PLACES[where][1] + ' .capture-box'); drv.ctrl('v'); drv.key('Escape'); drv.settle(.2)
+        drv.click(PLACES[where][1] + ' .capture-drop b'); drv.ctrl('v'); drv.key('Escape'); drv.settle(.2)
         open_box(drv, where)
         type_new_table(drv, where)
         drv.settle(4)
@@ -814,11 +819,11 @@ def same_box(tc, drv, report, conflict_png):
           drv.click(PLACES[where][3]); drv.settle(.4)                  # the locked button does nothing
           tc.assertTrue(drv.page('inspect')[PLACES[where][4]]['open'], how)
       drv.set_clipboard_text('Si\t41\nO\t59')
-      drv.click(PLACES[where][1] + ' .capture-box'); drv.ctrl('v'); drv.settle(1.5)
+      drv.click(PLACES[where][1] + ' .capture-drop b'); drv.ctrl('v'); drv.settle(1.5)
       unchanged('Ctrl+V on the capture box')
       drv.page('clip_script', answers=[{'delay': 0, 'kind': 'text', 'text': 'Si\t41\r\nO\t59\r\n'}])
       drv.clear_clipboard()                                            # the page gets an empty paste: fallback
-      drv.click(PLACES[where][1] + ' .capture-box'); drv.ctrl('v'); drv.settle(1.5)
+      drv.click(PLACES[where][1] + ' .capture-drop b'); drv.ctrl('v'); drv.settle(1.5)
       unchanged('Ctrl+V fallback')
       drv.page('clip_script', answers=[{'delay': 0, 'kind': 'text', 'text': 'Si\t41\r\nO\t59\r\n'}])
       drv.click(PLACES[where][1] + ' .capture-clip'); drv.settle(1.5)
@@ -829,9 +834,12 @@ def same_box(tc, drv, report, conflict_png):
       drv.click(PLACES[where][1] + ' .map-discard'); drv.settle(.3)
       drv.page('clip_script', answers=[])
       drv.set_clipboard_text('Si\t41\nO\t59')
-      drv.click(PLACES[where][1] + ' .capture-box'); drv.ctrl('v'); drv.settle(1.5)
+      drv.click(PLACES[where][1] + ' .capture-drop b'); drv.ctrl('v'); drv.settle(1.5)
       v = drv.page('inspect')[PLACES[where][4]]
       tc.assertEqual((v['text'], v['state'], v.get('guard')), ('Si\t41\nO\t59', None, None), v)
+      since = v['work'][next(i for i, w in enumerate(v['work']) if ':discard' in w) + 1:]
+      tc.assertEqual(sum(':putText' in w for w in since), 1, since)          # the new table went in once,
+      tc.assertTrue(since and since[0].startswith('ctrl-v'), since)          # and through this Ctrl+V
       rows = apply_and_read(tc, drv, where)
       tc.assertEqual([r[:2] for r in rows], WANT_41, rows)
       out[f'{where}_unchecked_kept_until_discard'] = 'Si 41 / O 59'
