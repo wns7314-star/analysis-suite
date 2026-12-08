@@ -396,6 +396,15 @@ class Acceptance(unittest.TestCase):
                         [r+['25',x] for r,x in zip(z,('27','34','31','8'))],[110,70,80,80,110,80,80]).split(',',1)[1]))
                     flow.swapped_rows(self,drv,report,swap)
                     return
+                if only=='REOPEN':
+                    sys.path.insert(0,str(BASE/'modules'/'eds'/'tests'))
+                    import test_capture_ocr as tco,base64
+                    conflict=self.root/'conflict.png'
+                    z=[['Si','14','14','21'],['O','8','8','21'],['Fe','26','26','20'],['Te','52','52','17']]
+                    conflict.write_bytes(base64.b64decode(tco.CaptureOCR().reported(['Element','Mass\n[%]','Mass Norm.\n[%]','Atom\n[%]'],
+                        z,[110,80,110,80]).split(',',1)[1]))
+                    flow.reopen_unconfirmed(self,drv,report,conflict)
+                    return
                 flow.individual(self,drv,report)
                 page('go',page='compare');pump(.5)
                 flow.compare_page(self,drv,report)
@@ -419,6 +428,7 @@ class Acceptance(unittest.TestCase):
                          [r+['25',x] for r,x in zip(z,('27','34','31','8'))],[110,70,80,80,110,80,80])
                 flow.swapped_rows(self,drv,report,swap)
                 flow.unclear_rows(self,drv,report,swap)
+                flow.reopen_unconfirmed(self,drv,report,imgs['conflict'])
                 if engine=='edge':
                     from PIL import Image
                     pdf=BASE/'checks'/'fixtures'/'eds_report_pdf_capture.png'

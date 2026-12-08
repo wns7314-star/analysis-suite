@@ -581,3 +581,67 @@ def unclear_rows(tc, drv, report, img):
                    (before['text'], before['state']['roles'], before['state']['confirmed']))
     out['cancel_kept'] = True
     drv.key('Escape'); drv.settle(.3)
+
+
+# ---------------------------------------------------------------- closing an unchecked capture
+CANCEL = {'input': '#paste-cancel', 'normal': '#cmp-paste-cancel', 'defect': '#cmp-paste-cancel'}
+
+
+def samples_now(drv, where):
+    v = drv.page('inspect')
+    if where == 'input':
+        return v['rows']
+    return [c for c in v['cmp'] if c['role'] == where][0]['rows']
+
+
+def reopen_unconfirmed(tc, drv, report, img):
+    """미확인 캡처를 취소·Esc로 닫고 같은 버튼으로 다시 열어도 그 표는 남지 않고 적용되지 않음."""
+    out = report.setdefault('reopen', {})
+    for where in ('input', 'normal', 'defect'):
+        if where == 'input':
+            drv.page('go', page='input')
+            drv.page('setup_input', rows=[], mode='simple')          # empty sample: no overwrite question either
+        else:
+            drv.page('go', page='compare')
+            drv.page('compare_apply', text='Si\t46.74\nO\t53.26', target=0)
+            drv.page('compare_apply', text='Si\t40\nO\t60', target=1)
+        opener, dialog, textbox, apply, key = PLACES[where]
+        for how in ('cancel', 'Escape'):
+            before = samples_now(drv, where)
+            v = read_capture(drv, where, img)
+            tc.assertTrue(v['applyDisabled'], v)                       # unchecked
+            if how == 'cancel':
+                drv.click(CANCEL[where])
+            else:
+                drv.key('Escape')
+            drv.settle(.4)
+            drv.click(opener); drv.settle(.5)
+            v = drv.page('inspect')[key]
+            tc.assertTrue(v['open'])
+            tc.assertEqual((v['text'], v['state']), ('', None), (where, how, v))   # nothing of the capture is left
+            drv.click(apply); drv.settle(.6)
+            v = drv.page('inspect')
+            tc.assertEqual(samples_now(drv, where), before, (where, how))
+            tc.assertTrue(v[key]['open'] or v['error'], v)
+            if v[key]['open']:
+                drv.click(CANCEL[where]); drv.settle(.3)
+            out[f'{where}_{how}'] = 'not applied'
+        # a capture closed while still being read does not come back
+        before = samples_now(drv, where)
+        drv.click(opener); drv.settle(.5)
+        drv.set_clipboard_image(img)
+        drv.click(dialog + ' .capture-box'); drv.ctrl('v'); drv.settle(.3)
+        drv.key('Escape'); drv.settle(6)
+        drv.click(opener); drv.settle(.5)
+        v = drv.page('inspect')[key]
+        tc.assertEqual((v['text'], v['state']), ('', None), (where, 'late OCR', v))
+        drv.click(CANCEL[where]); drv.settle(.3)
+        tc.assertEqual(samples_now(drv, where), before)
+        # a table typed by hand still applies
+        drv.click(opener); drv.settle(.5)
+        drv.click(textbox); drv.ctrl('a'); drv.key('Backspace')
+        drv.type('Si,41'); drv.key('Enter'); drv.type('O,59'); drv.settle(.3)
+        rows = apply_and_read(tc, drv, where)
+        tc.assertEqual([r[:2] for r in rows], [['Si · 규소(실리콘) / Silicon', '41'], ['O · 산소 / Oxygen', '59']], rows)
+        out[f'{where}_typed'] = rows
+    drv.page('go', page='input')
