@@ -191,9 +191,12 @@ class MeasurementAnalysis(unittest.TestCase):
         t = dataset(["X", "Y"], [(g, j + i * 5) for i, g in enumerate("ABC") for j in range(4)])
         r = run(t, GROUP, x="X", independent=True, posthoc=True)
         self.assertLess(r["p"], 0.02)
-        ps = [p for k, p in r["metrics"] if "Holm" in k]
+        ps = [p for k, p in r["metrics"] if "보정 p" in k]     # every pair, corrected for the family of 3
         self.assertEqual(len(ps), 3)
         self.assertTrue(all(0 <= p <= 1 for p in ps))
+        self.assertIn("Tukey", r["test"]["correction"])
+        self.assertEqual(len(r["test"]["pairs"]), 3)
+        self.assertTrue(all(len(x["ci95"]) == 2 for x in r["test"]["pairs"]))
 
     def test_correlation_and_constant(self):
         t = dataset(["X", "Y"], [(i, i * i) for i in range(1, 8)])

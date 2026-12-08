@@ -125,6 +125,11 @@ def _render(r, kind):
                 ax.violinplot(vs, showmeans=True)
             for j, v in enumerate(vs, 1):
                 scatter(j + np.random.default_rng(j).uniform(-0.12, 0.12, len(v)), v)
+                if len(v) >= 2:   # mean with its 95% CI, and the median, beside the points
+                    mv = float(np.mean(v))
+                    h = float(stats.t.ppf(0.975, len(v) - 1) * np.std(v, ddof=1) / math.sqrt(len(v)))
+                    ax.errorbar(j + 0.28, mv, yerr=h, fmt="o", color=blue, ms=4, capsize=4, zorder=5)
+                    ax.hlines(float(np.median(v)), j + 0.2, j + 0.36, color=blue, linestyles="dashed", zorder=5)
             ax.set_xticks(range(1, len(vs) + 1), names, rotation=20)
         elif m == PAIR:
             for i, (a, b) in enumerate(c["pairs"], 1):
@@ -136,6 +141,14 @@ def _render(r, kind):
                 ax.set_xticks([0, 1], c["names"])
             else:
                 ax.axhline(0, color=blue)
+                ci = (r.get("test") or {}).get("ci95")
+                if ci and r.get("effect") is not None:   # the estimate and its 95% CI over the pairs
+                    ax.axhline(r["effect"], color="#b85038", linewidth=1.4)
+                    ax.axhspan(ci[0], ci[1], color="#b85038", alpha=0.12)
+                d = (r.get("test") or {}).get("delta")
+                if d:
+                    for sgn in (-1, 1):
+                        ax.axhline(sgn * d, color="#7a8794", linestyle=":", linewidth=1)
                 ax.set_xlabel("완전한 쌍 순번")
                 ax.set_ylabel("쌍별 차이 " + c["unit"])
         elif m == CORR:
@@ -266,7 +279,12 @@ def _render(r, kind):
         elif m == CORR and r['effect'] is not None:
             sample += f" · {r['method']} {fmt(r['effect'])} · p={fmt(r['p'])}"
         elif m == GROUP and r['p'] is not None:
-            sample += f" · {len(c['names'])}개 조건 · p={fmt(r['p'])}"
+            t2 = r.get("test") or {}
+            ci = t2.get("ci95")
+            sample += f" · {len(c['names'])}개 조건" + (
+                f" · 차이 {fmt(r['effect'])} [{fmt(ci[0])}, {fmt(ci[1])}]" if ci and r.get("effect") is not None else "") + (
+                f" · Δ ±{fmt(t2['delta'])} · {t2.get('verdict', '')}" if t2.get("delta") and t2.get("verdict") else "") + (
+                f" · p={fmt(r['p'])}")
         fig.suptitle(f"{kind}  ·  {sample}", fontsize=11)
         out = io.BytesIO()
         FigureCanvasAgg(fig).print_png(out)
