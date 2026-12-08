@@ -145,7 +145,9 @@ def child(root, tests=(), imports=()):
     env = {k: v for k, v in os.environ.items() if k != "PYTHONPATH"}
     env.update(PYTHONDONTWRITEBYTECODE="1", ANALYSIS_PRELAUNCH="0")
     cmd = [sys.executable, "-I", "-B", "-X", "utf8", str(root / "checks" / "mutation_child.py"), "--root", str(root),
-           "--checks", str(root / "checks"), "--report", str(report), "--forbid", str(BASE)]
+           "--checks", str(root / "checks"), "--report", str(report)]
+    for part in ("suite", "modules", "tools", "checks"):    # the original's code: the runtime and stdlib may live there too
+        cmd += ["--forbid", str(BASE / part)]
     for name in imports:
         cmd += ["--import", name]
     proc = subprocess.run(cmd + list(tests), cwd=root / "checks", env=env, capture_output=True, text=True,
