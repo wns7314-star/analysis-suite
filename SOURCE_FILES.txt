@@ -76,7 +76,7 @@ modules/metrology/module.json
 modules/metrology/panel.py
 modules/metrology/scale_footer.py
 modules/ocr/DisplayMeasurementAutomator.spec
-"modules/ocr/README_\354\202\254\354\232\251\353\260\251\353\262\225.md"
+modules/ocr/README_사용방법.md
 modules/ocr/THIRD_PARTY_NOTICE.md
 modules/ocr/adapter.py
 modules/ocr/display_measurement_automator_v2.py
@@ -95,8 +95,8 @@ modules/statistics_tool/data_input.py
 modules/statistics_tool/data_report.py
 modules/statistics_tool/data_stats.py
 modules/statistics_tool/data_verdict.py
-"modules/statistics_tool/examples/\354\230\210\354\240\2341_\354\240\225\354\203\201\353\266\210\353\237\211_CD\353\271\204\352\265\220.csv"
-"modules/statistics_tool/examples/\354\230\210\354\240\2342_\354\213\234\352\260\204\354\210\234_CD\353\263\200\355\231\224.csv"
+modules/statistics_tool/examples/예제1_정상불량_CD비교.csv
+modules/statistics_tool/examples/예제2_시간순_CD변화.csv
 modules/statistics_tool/guide.json
 modules/statistics_tool/module.json
 modules/statistics_tool/panel.py
@@ -126,5 +126,5 @@ tools/notices/Qt-notices/LGPL-3.txt
 tools/notices/TCL_NOTICE.txt
 tools/notices/TK_NOTICE.txt
 tools/test_modules.py
-"\353\252\250\353\223\210_\354\266\224\352\260\200.md"
-"\354\213\234\354\236\221\355\225\230\352\270\260.html"
+모듈_추가.md
+시작하기.html
