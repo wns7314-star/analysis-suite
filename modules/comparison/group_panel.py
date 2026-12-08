@@ -13,7 +13,7 @@ import group_compare as gc
 from suite import theme
 
 IMAGE_TYPES = ('*.png', '*.jpg', '*.jpeg', '*.tif', '*.tiff', '*.bmp', '*.gif', '*.webp')
-LEVEL_TAG = {'diff': 'diff', 'unclear': 'unclear', 'hold': 'hold', 'na': 'na'}
+LEVEL_TAG = {'diff': 'diff', 'equiv': 'equiv', 'unclear': 'unclear', 'hold': 'hold', 'na': 'na'}
 STATUS = {'pending': '읽기 대기', 'reading': '읽는 중…', 'failed': '읽기 실패'}
 
 
@@ -93,19 +93,20 @@ class GroupPanel:
         self.detail.configure(state='disabled')
         result.bind('<Configure>', lambda e: self.headline_wrap(e.width))
 
-        items = ttk.LabelFrame(right, text='측정 항목 (순번별 정상부 vs 불량부) · 두 번 눌러 이름 바꾸기 (예: CD, Depth)', padding=3)
+        items = ttk.LabelFrame(right, text='측정 항목 (순번별 정상부 vs 불량부) · 이름·Δ 칸을 두 번 눌러 바꾸기 (예: CD, ±2 nm)', padding=3)
         items.pack(fill='both', expand=True, pady=4)
-        cols = ('name', 'unit', 'normal', 'defect', 'diff', 'pct', 'p', 'verdict', 'left')
+        cols = ('name', 'unit', 'normal', 'defect', 'diff', 'ci', 'p', 'delta', 'verdict', 'left')
         self.item_tree = ttk.Treeview(items, columns=cols, height=5, selectmode='browse')
-        for c, text, w in (('#0', '순번', 40), ('name', '항목', 80), ('unit', '단위', 38), ('normal', '정상 평균±편차 (n)', 124),
-                           ('defect', '불량 평균±편차 (n)', 124), ('diff', '관찰 차이', 62), ('pct', '변화율', 58),
-                           ('p', 'p값', 52), ('verdict', '판정', 100), ('left', '뺀 값', 46)):
+        for c, text, w in (('#0', '순번', 40), ('name', '항목', 80), ('unit', '단위', 38), ('normal', '정상 평균±편차 (n)', 118),
+                           ('defect', '불량 평균±편차 (n)', 118), ('diff', '차이(불량−정상)', 80), ('ci', '95% CI', 104),
+                           ('p', 'p (보정 후)', 72), ('delta', 'Δ', 62), ('verdict', '판정', 100), ('left', '뺀 값', 40)):
             self.item_tree.heading(c, text=text)
             self.item_tree.column(c, width=w, anchor='w' if c in ('name', 'verdict') else 'center', stretch=c == 'name')
         self.item_tree.pack(fill='both', expand=True)
-        self.item_tree.bind('<Double-1>', self.rename)
+        self.item_tree.bind('<Double-1>', self.item_double)
         self.item_tree.tag_configure('diff', foreground=theme.RED, background=theme.RED_SOFT, font=(family, 9, 'bold'))
         self.item_tree.tag_configure('hold', foreground=theme.YELLOW_INK, background=theme.YELLOW_SOFT)
+        self.item_tree.tag_configure('equiv', foreground=theme.INK, font=(family, 9, 'bold'))
         self.item_tree.tag_configure('na', foreground=theme.MUTED)
 
         values = ttk.LabelFrame(right, text='이미지별 측정값 · 두 번 눌러 확인·고치기 (비우면 제외) · ‘?’ 값: 판독 확인 전이라 비교에서 뺌', padding=3)
@@ -265,7 +266,7 @@ class GroupPanel:
             self.items, self.values, self.reference = [], [dict() for _ in entries], None
             self.status.set(f'측정값 정리 실패 · {exc}')
         self.results, self.conclusion = gc.analyze(entries, self.items, self.values, self.state['names'],
-                                                   self.state['edits'])
+                                                   self.state['edits'], self.state.setdefault('deltas', {}))
         self.fill_lists()
         self.fill_items()
         self.fill_values()
@@ -319,12 +320,17 @@ class GroupPanel:
                 return '-'
             sd = f" ± {gc.num(s['sd'], 2)}" if s['sd'] is not None else ''
             return f"{gc.num(s['mean'], 2)}{sd} ({s['n']})"
+        def pv(p):
+            return '-' if p is None else ('<0.001' if p < 0.001 else gc.num(p, 3))
         for r in self.results:
+            ci = r.get('ci95')
             tree.insert('', 'end', iid=r['key'], text=str(r['order']),
                         values=(r['name'], r['unit'], stat(r['normal']), stat(r['defect']),
-                                '-' if r['difference'] is None else f"{r['difference']:+.2f}",
-                                '-' if r['percent'] is None else f"{r['percent']:+.1f}%",
-                                '-' if r['p'] is None else ('<0.001' if r['p'] < 0.001 else gc.num(r['p'], 3)),
+                                '-' if r['difference'] is None else f"{r['difference']:+.3g}",
+                                '-' if not ci else f"{gc.num(ci[0], 2)} ~ {gc.num(ci[1], 2)}",
+                                pv(r['p']) + ('' if r.get('p_adj') is None or r.get('p_adj') == r['p'] else f" ({pv(r['p_adj'])})"),
+                                '-' if r.get('delta') is None else f"±{gc.num(r['delta'], 3)}"
+                                + ('' if r.get('delta_note') == '사용자 지정' else ' 제안'),
                                 gc.LEVEL_LABEL[r['level']], len(r.get('excluded') or []) or ''),
                         tags=(LEVEL_TAG[r['level']],))
 
@@ -374,6 +380,44 @@ class GroupPanel:
         return [w for w in self.detail.master.winfo_children() if isinstance(w, ttk.Label)]
 
     # ------------------------------------------------------------------ user corrections
+    def item_double(self, event):
+        if self.item_tree.identify_column(event.x) == '#8':   # the Δ column
+            self.set_delta(event)
+        else:
+            self.rename(event)
+
+    def set_delta(self, event):
+        """The practical threshold Δ of one item: the difference that matters for the product."""
+        key = self.item_tree.identify_row(event.y)
+        item = next((it for it in self.items if it['key'] == key), None)
+        result = next((r for r in self.results if r['key'] == key), None)
+        if item is None:
+            return
+        current = (result or {}).get('delta')
+        text = simpledialog.askstring(
+            '실무 임계값 Δ', f"{item['order']}. {self.name(item)} ({item['unit']})\n"
+            '이만큼 이내의 차이는 실무상 같은 것으로 봅니다 (예: 공정 규격 폭, 측정 반복성).\n'
+            + (f"현재 {gc.num(current, 4)} {item['unit']} · {(result or {}).get('delta_note', '')}\n" if current else '')
+            + '비우면 제안값으로 돌아갑니다.',
+            initialvalue='' if current is None else gc.num(current, 6), parent=self.frame)
+        if text is None:
+            return
+        text = text.strip().lstrip('±').replace(',', '.')
+        deltas = self.state.setdefault('deltas', {})
+        if not text:
+            deltas.pop(item['id'], None)
+        else:
+            try:
+                value = float(text)
+                if not value > 0 or value == float('inf'):
+                    raise ValueError
+            except ValueError:
+                self.status.set(f'0보다 큰 숫자를 입력하세요: {text}')
+                return
+            deltas[item['id']] = value
+        self.persist()
+        self.refresh()
+
     def rename(self, event):
         key = self.item_tree.identify_row(event.y)
         item = next((it for it in self.items if it['key'] == key), None)
@@ -492,7 +536,8 @@ class GroupPanel:
     def save(self):
         try:
             folder, results, conclusion = gc.save_report(self.project, self.entries(), self.items, self.values,
-                                                         self.state['names'], self.state['edits'], self.reference)
+                                                         self.state['names'], self.state['edits'], self.reference,
+                                                         self.state.get('deltas', {}))
         except (OSError, ValueError) as exc:
             self.status.set(f'저장 실패 · {exc}')
             return None

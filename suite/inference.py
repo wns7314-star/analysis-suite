@@ -1,0 +1,422 @@
+"""How a difference is judged — one set of rules for the comparison tool and the measurement analysis tool.
+
+Estimation first: every comparison gives the size of the difference with its 95% confidence interval, in the
+measured unit.  The p value is shown beside it, never alone.  The verdict is three-way against a practical
+threshold Δ (equivalence by two one-sided tests, i.e. the 90% interval):
+
+    실무적으로 동등      90% CI entirely inside (−Δ, +Δ)
+    차이 있음            90% CI entirely outside [−Δ, +Δ]   (and the 95% CI excludes 0)
+    판단 불가            anything else: the interval reaches both sides of a Δ bound (too few or too spread values)
+
+Without Δ there is no equivalence verdict at all: only the estimate and ‘Δ를 정하면 판정’.
+
+Method choice (written into the result with its reason, so it can be changed):
+    two independent groups  · roughly normal, no strong outliers, n ≥ 3 each → Welch t, mean difference CI
+                            · otherwise → Mann–Whitney U, median difference with a bootstrap CI
+    paired                  · differences roughly normal → paired t, mean difference CI
+                            · otherwise → Wilcoxon signed-rank, median of differences with a bootstrap CI
+    three groups or more    · roughly normal → Welch ANOVA; pairs by Games–Howell (Tukey HSD when the spread
+                              is alike) · otherwise Kruskal–Wallis; pairs by Mann–Whitney with Holm
+    rates                   · Newcombe (Wilson) CI of the rate difference, Fisher exact p
+Shapiro–Wilk and Brown–Forsythe are guides only: their p values are shown with the switch they caused.
+Bootstrap: percentile interval, B = 4000 resamples, fixed seed — written into the result.
+"""
+from __future__ import annotations
+
+import math
+
+import numpy as np
+from scipy import stats
+
+VERSION = "inference 1.0"
+ALPHA = 0.05
+BOOT = 4000
+SEED = 20261209
+
+EQUIVALENT, DIFFERENT, INCONCLUSIVE, NO_DELTA, NOT_TESTED = (
+    "실무적으로 동등", "차이 있음", "판단 불가", "Δ 미설정", "판단 보류")
+
+
+def _finite(values):
+    return [float(v) for v in values if v is not None and math.isfinite(float(v))]
+
+
+def describe(values):
+    v = np.asarray(_finite(values), dtype=float)
+    if not len(v):
+        return dict(n=0, mean=None, sd=None, median=None, min=None, max=None)
+    return dict(n=int(len(v)), mean=float(v.mean()), sd=float(v.std(ddof=1)) if len(v) > 1 else None,
+                median=float(np.median(v)), min=float(v.min()), max=float(v.max()))
+
+
+def normal_enough(values):
+    """(ok, reason): a guide, not a gate.  n < 3 → not judged; strong outliers or Shapiro p < 0.05 → no."""
+    v = np.asarray(_finite(values), dtype=float)
+    if len(v) < 3:
+        return False, f"값 {len(v)}개 · 정규성 판단 불가"
+    if len(set(v)) == 1:
+        return False, "모든 값이 같음"
+    q1, q3 = np.percentile(v, [25, 75])
+    iqr = q3 - q1
+    far = int(np.sum((v < q1 - 3 * iqr) | (v > q3 + 3 * iqr))) if iqr > 0 else 0
+    p = float(stats.shapiro(v).pvalue) if len(v) <= 5000 else None
+    if far:
+        return False, f"극단값 {far}개 (IQR 3배 밖)"
+    if p is not None and p < 0.05:
+        return False, f"Shapiro–Wilk p = {p:.3g} (참고)"
+    return True, (f"Shapiro–Wilk p = {p:.3g} (참고)" if p is not None else "표본 큼")
+
+
+def _boot(fn, samples, level, seed=SEED, b=BOOT):
+    rng = np.random.default_rng(seed)
+    arrays = [np.asarray(s, dtype=float) for s in samples]
+    out = np.empty(b)
+    for i in range(b):
+        out[i] = fn(*[a[rng.integers(0, len(a), len(a))] for a in arrays])
+    lo, hi = np.percentile(out, [(1 - level) / 2 * 100, (1 + level) / 2 * 100])
+    return [float(lo), float(hi)]
+
+
+def _welch(a, b, level):
+    a, b = np.asarray(a, float), np.asarray(b, float)
+    va, vb = a.var(ddof=1) / len(a), b.var(ddof=1) / len(b)
+    d = b.mean() - a.mean()
+    se = math.sqrt(va + vb)
+    if se == 0:
+        return d, [d, d], None
+    df = (va + vb) ** 2 / (va ** 2 / (len(a) - 1) + vb ** 2 / (len(b) - 1))
+    k = stats.t.ppf((1 + level) / 2, df)
+    p = float(2 * stats.t.sf(abs(d / se), df))
+    return float(d), [float(d - k * se), float(d + k * se)], p
+
+
+def _paired_t(d, level):
+    d = np.asarray(d, float)
+    m, se = d.mean(), d.std(ddof=1) / math.sqrt(len(d))
+    if se == 0:
+        return float(m), [float(m), float(m)], None
+    k = stats.t.ppf((1 + level) / 2, len(d) - 1)
+    p = float(2 * stats.t.sf(abs(m / se), len(d) - 1))
+    return float(m), [float(m - k * se), float(m + k * se)], p
+
+
+def hedges_g(a, b):
+    a, b = np.asarray(a, float), np.asarray(b, float)
+    if len(a) < 2 or len(b) < 2:
+        return None
+    s = math.sqrt(((len(a) - 1) * a.var(ddof=1) + (len(b) - 1) * b.var(ddof=1)) / (len(a) + len(b) - 2))
+    if s == 0:
+        return None
+    j = 1 - 3 / (4 * (len(a) + len(b)) - 9)
+    return float((b.mean() - a.mean()) / s * j)
+
+
+def equivalence(ci90, delta, ci95=None):
+    """Three-way verdict from the 90% interval and Δ (TOST).  No Δ → no verdict."""
+    if delta is None or not (delta > 0):
+        return NO_DELTA
+    lo, hi = ci90
+    if -delta < lo and hi < delta:
+        return EQUIVALENT
+    if (lo > delta or hi < -delta) and (ci95 is None or not (ci95[0] <= 0 <= ci95[1])):
+        return DIFFERENT
+    return INCONCLUSIVE
+
+
+def compare_two(a, b, *, paired=False, delta=None, unit="", min_n=3, method="auto", seed=SEED):
+    """Group a (reference, e.g. 정상) against b: difference = b − a.
+
+    Returns dict(design, method, reason, estimate (what), effect, ci95, ci90, p, g, verdict, delta, unit,
+    diagnostics, bootstrap)."""
+    a, b = _finite(a), _finite(b)
+    out = dict(design=dict(n_a=len(a), n_b=len(b), paired=bool(paired)), unit=unit, delta=delta,
+               a=describe(a), b=describe(b), method=None, reason="", estimate="", effect=None, ci95=None,
+               ci90=None, p=None, g=None, verdict=NOT_TESTED, diagnostics={}, bootstrap=None)
+    if paired:
+        if len(a) != len(b):
+            raise ValueError("짝지은 비교는 두 쪽 값의 수가 같아야 합니다.")
+        d = [y - x for x, y in zip(a, b)]
+        out["design"]["n_pairs"] = len(d)
+        if len(d) < min_n:
+            out["reason"] = f"쌍 {len(d)}개 · {min_n}쌍 이상 필요해 추정·검정하지 않음"
+            out["effect"] = float(np.mean(d)) if d else None
+            return out
+        ok, why = normal_enough(d)
+        out["diagnostics"] = dict(differences=why)
+        if method == "auto":
+            method = "paired t" if ok else "wilcoxon"
+        if method == "paired t":
+            out["method"], out["estimate"] = "대응 t", "평균 차이(쌍별)"
+            out["reason"] = f"쌍별 차이가 정규 근사 가능 ({why})"
+            out["effect"], out["ci95"], out["p"] = _paired_t(d, .95)
+            out["ci90"] = _paired_t(d, .90)[1]
+        else:
+            out["method"], out["estimate"] = "윌콕슨 부호순위", "쌍별 차이의 중앙값"
+            out["reason"] = f"쌍별 차이가 정규 근사 어려움 ({why})"
+            out["effect"] = float(np.median(d))
+            out["ci95"] = _boot(np.median, [d], .95, seed)
+            out["ci90"] = _boot(np.median, [d], .90, seed)
+            out["p"] = float(stats.wilcoxon(d).pvalue) if any(d) else None
+            out["bootstrap"] = dict(B=BOOT, seed=seed, interval="percentile", statistic="쌍별 차이의 중앙값")
+    else:
+        if len(a) < min_n or len(b) < min_n:
+            out["reason"] = f"값이 부족함 (n={len(a)}·{len(b)}, 각 쪽 {min_n}개 이상 필요) · 관찰된 차이만"
+            if a and b:
+                out["effect"] = float(np.mean(b) - np.mean(a))
+                out["estimate"] = "평균 차이(관찰값)"
+            return out
+        oka, wa = normal_enough(a)
+        okb, wb = normal_enough(b)
+        out["diagnostics"] = dict(a=wa, b=wb)
+        if len(set(a)) == 1 and len(set(b)) == 1:
+            out["reason"] = "양쪽 값이 모두 일정해 산포를 추정할 수 없음 · 관찰된 차이만"
+            out["effect"] = b[0] - a[0]
+            out["estimate"] = "평균 차이(관찰값)"
+            return out
+        if method == "auto":
+            method = "welch" if oka and okb else "mann-whitney"
+        if method == "welch":
+            out["method"], out["estimate"] = "웰치 t", "평균 차이"
+            out["reason"] = f"두 쪽 모두 정규 근사 가능 · 등분산을 가정하지 않음 ({wa} / {wb})"
+            out["effect"], out["ci95"], out["p"] = _welch(a, b, .95)
+            out["ci90"] = _welch(a, b, .90)[1]
+            out["g"] = hedges_g(a, b)
+        else:
+            out["method"], out["estimate"] = "만-휘트니 U", "중앙값 차이"
+            out["reason"] = "정규 근사 어려움·이상치·소표본 (" + " / ".join(w for w in (wa, wb)) + ")"
+            med = lambda x, y: float(np.median(y) - np.median(x))
+            out["effect"] = med(a, b)
+            out["ci95"] = _boot(med, [a, b], .95, seed)
+            out["ci90"] = _boot(med, [a, b], .90, seed)
+            out["p"] = float(stats.mannwhitneyu(a, b, alternative="two-sided").pvalue)
+            out["bootstrap"] = dict(B=BOOT, seed=seed, interval="percentile", statistic="중앙값 차이")
+    if out["ci90"] is not None:
+        out["verdict"] = equivalence(out["ci90"], delta, out["ci95"])
+    return out
+
+
+def compare_rates(x_a, n_a, x_b, n_b, *, delta=None):
+    """Rate b − a with the Newcombe (Wilson score) interval; Fisher exact p."""
+    def wilson(x, n, z):
+        if n == 0:
+            return 0.0, 0.0, 1.0
+        p = x / n
+        den = 1 + z * z / n
+        c = (p + z * z / (2 * n)) / den
+        h = z * math.sqrt(p * (1 - p) / n + z * z / (4 * n * n)) / den
+        return p, max(0.0, c - h), min(1.0, c + h)
+
+    def newcombe(level):
+        z = stats.norm.ppf((1 + level) / 2)
+        pa, la, ua = wilson(x_a, n_a, z)
+        pb, lb, ub = wilson(x_b, n_b, z)
+        d = pb - pa
+        return d, [d - math.sqrt((pb - lb) ** 2 + (ua - pa) ** 2), d + math.sqrt((ub - pb) ** 2 + (pa - la) ** 2)]
+
+    d, ci95 = newcombe(.95)
+    _, ci90 = newcombe(.90)
+    p = float(stats.fisher_exact([[x_a, n_a - x_a], [x_b, n_b - x_b]]).pvalue)
+    return dict(method="비율 차이 (Newcombe·Wilson) · 피셔 정확검정", estimate="비율 차이", effect=d * 100,
+                ci95=[c * 100 for c in ci95], ci90=[c * 100 for c in ci90], p=p, unit="%p", delta=delta,
+                verdict=equivalence([c * 100 for c in ci90], delta, [c * 100 for c in ci95]),
+                design=dict(n_a=n_a, n_b=n_b, paired=False))
+
+
+def adjust(pvalues, how="holm"):
+    """Adjusted p values in the same order (None stays None).  how: 'holm' (family-wise) or 'bh' (FDR)."""
+    idx = [i for i, p in enumerate(pvalues) if p is not None]
+    ps = [pvalues[i] for i in idx]
+    m = len(ps)
+    out = list(pvalues)
+    if not m:
+        return out
+    order = sorted(range(m), key=lambda i: ps[i])
+    adj = [0.0] * m
+    if how == "holm":
+        run = 0.0
+        for rank, i in enumerate(order):
+            run = max(run, min(1.0, (m - rank) * ps[i]))
+            adj[i] = run
+    elif how == "bh":
+        run = 1.0
+        for rank in range(m - 1, -1, -1):
+            i = order[rank]
+            run = min(run, ps[i] * m / (rank + 1))
+            adj[i] = min(1.0, run)
+    else:
+        raise ValueError(how)
+    for k, i in enumerate(idx):
+        out[i] = adj[k]
+    return out
+
+
+def compare_many(groups, *, delta=None, unit="", reference=None, min_n=3):
+    """Three groups or more.  groups: {name: values}.  Overall test + every pair (b − a) with its interval,
+    adjusted p and Δ verdict.  The pairwise method keeps the family-wise error: Games–Howell / Tukey HSD for
+    normal data, Mann–Whitney with Holm otherwise."""
+    names = list(groups)
+    if reference in names:
+        names.remove(reference)
+        names.insert(0, reference)
+    data = {k: _finite(groups[k]) for k in names}
+    out = dict(design=dict(groups={k: len(v) for k, v in data.items()}), unit=unit, delta=delta,
+               describe={k: describe(v) for k, v in data.items()}, overall=None, pairs=[], method=None, reason="",
+               correction=None, family="")
+    if len(names) < 3 or min(map(len, data.values())) < min_n:
+        out["reason"] = f"집단마다 {min_n}개 이상 필요 · 관찰된 평균만"
+        return out
+    checks = {k: normal_enough(v) for k, v in data.items()}
+    normal = all(ok for ok, _ in checks.values())
+    spread = None
+    if all(len(set(v)) > 1 for v in data.values()):
+        spread = float(stats.levene(*data.values(), center="median").pvalue)
+    out["diagnostics"] = dict(normality={k: w for k, (_, w) in checks.items()},
+                              brown_forsythe=None if spread is None else f"p = {spread:.3g} (참고)")
+    pairs = [(a, b) for i, a in enumerate(names) for b in names[i + 1:]]
+    out["family"] = f"{len(names)}개 조건의 모든 쌍 {len(pairs)}개"
+    if normal:
+        alike = spread is not None and spread >= 0.05
+        out["method"] = "Welch ANOVA" if not alike else "일원 ANOVA"
+        out["reason"] = "모든 집단 정규 근사 가능 · " + ("산포가 비슷함(Brown–Forsythe 참고)" if alike else "산포가 다를 수 있어 Welch")
+        out["overall"] = float(stats.f_oneway(*data.values(), equal_var=alike).pvalue) if all(
+            len(set(v)) > 1 for v in data.values()) else None
+        if alike:
+            res = stats.tukey_hsd(*[data[k] for k in names])
+            ci95 = res.confidence_interval(.95)
+            ci90 = res.confidence_interval(.90)
+            out["correction"] = "Tukey HSD (쌍별 신뢰구간·p 모두 보정)"
+            for a, b in pairs:
+                i, j = names.index(a), names.index(b)
+                eff = float(np.mean(data[b]) - np.mean(data[a]))
+                c95 = [float(-ci95.high[i, j]), float(-ci95.low[i, j])]
+                c90 = [float(-ci90.high[i, j]), float(-ci90.low[i, j])]
+                out["pairs"].append(dict(a=a, b=b, estimate="평균 차이", effect=eff, ci95=c95, ci90=c90,
+                                         p_raw=None, p=float(res.pvalue[i, j]), verdict=equivalence(c90, delta, c95)))
+        else:
+            out["correction"] = "Games–Howell (쌍별 신뢰구간·p 모두 보정)"
+            for a, b in pairs:
+                eff, c95, p = _games_howell(data[a], data[b], len(names), .95)
+                _, c90, _ = _games_howell(data[a], data[b], len(names), .90)
+                out["pairs"].append(dict(a=a, b=b, estimate="평균 차이", effect=eff, ci95=c95, ci90=c90,
+                                         p_raw=None, p=p, verdict=equivalence(c90, delta, c95)))
+    else:
+        out["method"] = "Kruskal–Wallis"
+        out["reason"] = "정규 근사 어려운 집단이 있음 (" + "; ".join(f"{k}: {w}" for k, (ok, w) in checks.items() if not ok) + ")"
+        out["overall"] = float(stats.kruskal(*data.values()).pvalue)
+        out["correction"] = "Holm (만-휘트니 쌍별 p) · 중앙값 차이 부트스트랩 CI는 보정 안 함"
+        raw = []
+        for a, b in pairs:
+            r = compare_two(data[a], data[b], method="mann-whitney", delta=delta, unit=unit)
+            raw.append(r["p"])
+            out["pairs"].append(dict(a=a, b=b, estimate="중앙값 차이", effect=r["effect"], ci95=r["ci95"],
+                                     ci90=r["ci90"], p_raw=r["p"], p=None, verdict=r["verdict"]))
+        for pair, p in zip(out["pairs"], adjust(raw, "holm")):
+            pair["p"] = p
+        out["bootstrap"] = dict(B=BOOT, seed=SEED, interval="percentile", statistic="중앙값 차이")
+    return out
+
+
+def _games_howell(a, b, k, level):
+    a, b = np.asarray(a, float), np.asarray(b, float)
+    va, vb = a.var(ddof=1) / len(a), b.var(ddof=1) / len(b)
+    d = float(b.mean() - a.mean())
+    se = math.sqrt(va + vb)
+    df = (va + vb) ** 2 / (va ** 2 / (len(a) - 1) + vb ** 2 / (len(b) - 1))
+    q = stats.studentized_range.ppf(level, k, df) / math.sqrt(2)
+    p = float(stats.studentized_range.sf(abs(d) / se * math.sqrt(2), k, df)) if se else None
+    return d, [d - q * se, d + q * se], p
+
+
+def cluster_means(values, clusters):
+    """Values measured several times inside a cluster (Lot, panel, sample) → one mean per cluster."""
+    by = {}
+    for v, c in zip(values, clusters):
+        by.setdefault(c, []).append(v)
+    return {c: float(np.mean(v)) for c, v in by.items()}
+
+
+def suggest_delta(unit, reference_mean=None):
+    """(Δ, why): a starting point when no specification is known.  Shown as ‘제안값’ until the user sets it."""
+    if unit == "°":
+        return 1.0, "각도 기본 제안 ±1° (측정 재현성 수준) · 규격에 맞게 바꾸세요"
+    if unit in ("%p", "%", "wt%", "at%"):
+        return 1.0, "조성·비율 기본 제안 ±1 %p · 규격에 맞게 바꾸세요"
+    if reference_mean:
+        d = abs(reference_mean) * 0.05
+        mag = 10 ** math.floor(math.log10(d)) if d > 0 else 1
+        d = round(d / mag) * mag
+        return float(d), f"기준(정상부) 평균의 5% ≈ ±{d:g} {unit} · 공정 규격·측정 반복성(GR&R)에 맞게 바꾸세요"
+    return None, "Δ를 정하지 않았습니다"
+
+
+def fmt(v, digits=3):
+    if v is None:
+        return "-"
+    if v != 0 and (abs(v) >= 1e5 or abs(v) < 1e-3):
+        return f"{v:.3g}"
+    t = f"{v:.{digits}f}".rstrip("0").rstrip(".")
+    return "0" if t in ("-0", "") else t
+
+
+def ptext(p):
+    return "-" if p is None else ("p < 0.001" if p < 0.001 else f"p = {p:.3f}")
+
+
+def sentence(name, r, *, unit_label="", n_label="", adjusted=None, correction=""):
+    """The one sentence a result may be reported with: estimate + 95% CI + unit + test (+ why) + correction
+    + Δ verdict.  Used on the screen, in Excel and in the PPT."""
+    u = r.get("unit") or ""
+    if r.get("effect") is None:
+        return f"{name}: 비교할 값이 없음"
+    est = r.get("estimate") or "차이"
+    head = f"{name}: {est} {r['effect']:+.3g} {u}".rstrip()
+    if r.get("ci95"):
+        head += f" (95% CI {fmt(r['ci95'][0])} ~ {fmt(r['ci95'][1])} {u})".replace("  ", " ")
+    else:
+        head += " (신뢰구간 없음: " + (r.get("reason") or "추정 불가") + ")"
+    parts = [head]
+    if n_label:
+        parts.append(n_label)
+    if r.get("method"):
+        parts.append(f"{r['method']} {ptext(r.get('p'))}" + (f" · 보정 후 {ptext(adjusted)} ({correction})" if adjusted is not None else ""))
+        if r.get("reason"):
+            parts.append("선택 이유: " + r["reason"])
+    d = r.get("delta")
+    v = r.get("verdict")
+    if v == NO_DELTA:
+        parts.append("Δ 미설정 → 동등성 판정 없음")
+    elif v == NOT_TESTED:
+        parts.append(f"{NOT_TESTED} ({r.get('reason') or '추정 불가'})")
+    else:
+        parts.append(f"Δ ±{fmt(d)} {u} 기준 {v}" + (" (90% CI " + f"{fmt(r['ci90'][0])} ~ {fmt(r['ci90'][1])})" if r.get("ci90") else ""))
+    return " · ".join(parts)
+
+
+BANNED = (
+    ("유의하지 않으므로 차이가 없", "비유의를 차이 없음으로 씀"),
+    ("유의하지 않아 차이가 없", "비유의를 차이 없음으로 씀"),
+    ("차이가 없다", "‘차이 없음’ 단정"),
+    ("차이 없음", "‘차이 없음’ 단정"),
+    ("같습니다", "‘같다’ 단정"),
+)
+
+
+def lint(text, results, *, family=1, corrected=False):
+    """Problems of a conclusion text (empty list = it may be shown).  results: the dicts it reports."""
+    problems = []
+    for words, why in BANNED:
+        if words in text:
+            problems.append(why)
+    for r in results:
+        rank = r.get("method") and any(k in r["method"] for k in ("만-휘트니", "윌콕슨", "Kruskal", "Mann", "Wilcoxon"))
+        if rank and "평균이 다름" in text or rank and "평균이 같" in text:
+            problems.append("순위 검정을 평균 문구로 씀")
+        if r.get("p") is not None and (r.get("ci95") is None or "95% CI" not in text):
+            problems.append("p값만 있고 효과크기·신뢰구간이 없음")
+        if r.get("verdict") in (EQUIVALENT, DIFFERENT, INCONCLUSIVE) and not r.get("delta"):
+            problems.append("Δ 없이 동등성 판정")
+        if r.get("unit") and r.get("effect") is not None and r["unit"] not in text:
+            problems.append("단위가 없음")
+    if family > 1 and not corrected and ("유의" in text or "차이 있음" in text):
+        problems.append("보정 없이 여러 항목을 각각 단정")
+    return sorted(set(problems))
