@@ -434,18 +434,31 @@ def _top_candidate(analysis):
     return c.get("material", {}).get("name", "?"), c.get("score")
 
 
+def eds_largest_change(data):
+    """The largest change of a common element over every defect sample: (sample_id, element, delta %p) or None.
+    Taken from each sample's rows (not its own summary), so no sample is left out."""
+    best = None
+    for comp in data.get("comparisons") or []:
+        for item in comp.get("rows") or []:
+            delta = (item.get("mass") or {}).get("delta")
+            if item.get("presence") == "common" and isinstance(delta, (int, float)):
+                if best is None or abs(delta) > abs(best[2]):
+                    best = (str(comp.get("sample_id", "")), item.get("element", ""), delta)
+    return best
+
+
 def eds_summary(data):
     if "comparisons" in data:
         comps = data.get("comparisons") or []
         parts = [f"불량부 {len(comps)}개 비교"]
-        for comp in comps[:1]:
-            delta = comp.get("max_common_delta") or {}
-            mass = (delta.get("mass") or {}).get("delta")
-            if delta.get("element") and mass is not None:
-                parts.append(f"가장 큰 변화 {delta['element']} {mass:+.2f}%p")
-            top = _top_candidate(comp.get("analysis"))
-            if top:
-                parts.append(f"불량부 1순위 후보 {top[0]}")
+        largest = eds_largest_change(data)
+        if largest:
+            parts.append(f"가장 큰 변화 {largest[1]} {largest[2]:+.2f}%p (불량부 {largest[0]})")
+        tops = [(str(c.get("sample_id", "")), _top_candidate(c.get("analysis"))) for c in comps]
+        tops = [(sid, t) for sid, t in tops if t]
+        if tops:
+            names = sorted({t[0] for _, t in tops})
+            parts.append("불량부 1순위 후보 " + ", ".join(names[:3]) + (f" 외 {len(names) - 3}종" if len(names) > 3 else ""))
         return " · ".join(parts)
     top = _top_candidate(data)
     return f"1순위 후보 {top[0]} (유사도 {top[1]:.1f})" if top and top[1] is not None else "물질 후보 분석"

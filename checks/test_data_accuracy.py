@@ -12,7 +12,7 @@ import unittest
 from pathlib import Path
 
 BASE = Path(__file__).resolve().parents[1]
-for folder in (BASE, BASE / "modules" / "statistics_tool", BASE / "modules" / "image", BASE / "modules" / "metrology",
+for folder in (BASE, BASE / "modules" / "eds", BASE / "modules" / "statistics_tool", BASE / "modules" / "image", BASE / "modules" / "metrology",
                BASE / "modules" / "comparison", BASE / "checks"):
     if str(folder) not in sys.path:
         sys.path.insert(0, str(folder))
@@ -174,6 +174,57 @@ class GroupReadings(unittest.TestCase):
             by = {r["name"]: r for r in gc.analyze(es, items, values, {cd["id"]: "CD", depth["id"]: "Depth"}, edits)[0]}
             self.assertIn(11.5, by["CD"]["defect_values"])
             self.assertIn(102.0, by["Depth"]["defect_values"])
+
+
+class EDSColumnsAndReports(unittest.TestCase):
+    """EDS: 이름 있는 열은 머리글대로 · 개요 최대 변화는 모든 불량부에서 · 상세 슬라이드는 행을 빠짐없이."""
+
+    def test_named_columns_follow_their_headers(self):
+        from eds_engine import parse_table, InputError
+        swapped = parse_table("Element\tNorm. atomic [%]\tMass [%]\tNorm. mass [%]\nSi\t33.38\t46.74\t46.74\nO\t66.62\t53.26\t53.26")
+        self.assertEqual([(r["element"], r["mass"], r["norm_mass"], r["norm_atomic"]) for r in swapped["rows"]],
+                         [("Si", 46.74, 46.74, 33.38), ("O", 53.26, 53.26, 66.62)])
+        two = parse_table("Element\tWt%\tAtomic %\nO\t53.26\t66.62\nSi\t46.74\t33.38")
+        self.assertEqual([(r["element"], r["mass"], r["norm_atomic"]) for r in two["rows"]],
+                         [("O", 53.26, 66.62), ("Si", 46.74, 33.38)])
+        with self.assertRaises(InputError):   # two columns of one meaning: not guessed
+            parse_table("Element\tMass\tWt%\nSi\t40\t41\nO\t60\t59")
+        with self.assertRaises(InputError):   # a named column the program does not know: not guessed
+            parse_table("Element\tMass\tFoo\nSi\t40\t1\nO\t60\t2")
+
+    def eds_case(self, root):
+        case = Project.create(root, "EDS 5개")
+        comps = []
+        for n, delta in enumerate((2.0, -3.5, 1.0, 5.0, 40.0), 1):   # the last defect has the largest change
+            rows = [{"element": "Si", "presence": "common", "mass": {"normal": 30.0, "defect": 30.0 + delta, "delta": delta}},
+                    {"element": "O", "presence": "common", "mass": {"normal": 70.0, "defect": 70.0 - delta, "delta": -delta}}]
+            if n == 2:   # one defect with many elements: every row must reach the slides
+                rows += [{"element": e, "presence": "defect_only", "mass": {"normal": None, "defect": 0.5, "delta": None}}
+                         for e in ("Na", "Mg", "Al", "P", "S", "Cl", "K", "Ca", "Ti", "Cr", "Mn", "Fe", "Ni", "Cu")]
+            comps.append({"sample_id": f"D{n}", "rows": rows,
+                          "max_common_delta": {"element": "Si", "mass": {"delta": delta}},
+                          "analysis": {"candidates": [{"material": {"name": "SiO₂계"}, "score": 80.0}]}})
+        (case.output_dir("eds") / "EDS_comparison_result.json").write_text(
+            json.dumps({"schema": 1, "comparisons": comps}, ensure_ascii=False), "utf-8")
+        return case
+
+    def test_overview_takes_every_defect_and_slides_hold_every_row(self):
+        from suite.case_pptx import build_pptx
+        from openpyxl import load_workbook
+        with tempfile.TemporaryDirectory() as d:
+            case = self.eds_case(Path(d))
+            summary = cr.case_status(case)["eds"]["summary"]
+            self.assertIn("가장 큰 변화 Si +40.00%p (불량부 D5)", summary)
+            texts = slide_texts(build_pptx(case))
+            joined = "\n".join(texts)
+            self.assertIn("가장 큰 변화 Si +40.00%p (불량부 D5)", joined)
+            self.assertIn("D5 | Si +40.00", joined)
+            for n in range(1, 6):
+                self.assertIn(f"EDS 성분 비교 · 불량부 D{n}", joined)
+            for e in ("Na", "Fe", "Ni", "Cu"):   # rows past the first slide of D2
+                self.assertTrue(any(t.startswith(e + " | ") for t in texts), e)
+            book = load_workbook(cr.build_report(case))
+            self.assertIn("가장 큰 변화 Si +40.00%p (불량부 D5)", str(book["EDS"]["A2"].value))
 
 
 if __name__ == "__main__":
