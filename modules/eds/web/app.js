@@ -247,7 +247,7 @@ function setupCapture(dialogSel,textSel){
    guard.textContent='열 지정을 확인하지 않은 캡처 표가 있어 새 표로 바꾸지 않았습니다. 새 표를 넣으려면 ‘캡처 표 버리고 직접 입력’을 먼저 누르세요.';guard.hidden=false;return false}
   dialog.newWork(false,'putText');captured=false;showColumns({});text.value=trimBlankLines(t);preview.hidden=true;note('good','표를 붙여넣었습니다. 확인한 뒤 적용하세요.');text.focus();return true};
  dialog.note=note;
- dialog.addEventListener('paste',safe(async ev=>{const f=captureFile(ev);if(f){ev.preventDefault();await read(f);return}
+ dialog.addEventListener('paste',safe(async ev=>{dialog.stage('paste:'+(ev.target===text?'text':ev.target?.tagName)+':'+[...(ev.clipboardData?.types||[])].join('/'));const f=captureFile(ev);if(f){ev.preventDefault();await read(f);return}
   const t=clipText(ev);if(t&&ev.target!==text){ev.preventDefault();dialog.putText(t)}}));
  box.querySelector('.capture-clip').addEventListener('click',safe(()=>pasteFromSystem(dialog)));
  box.querySelector('.capture-open').addEventListener('click',()=>{file.value='';file.click()});
@@ -310,7 +310,7 @@ async function pasteFromSystem(dialog,target){
     the field that asked: if the box was closed or reopened, another input started, or the page moved on,
     a late answer is dropped without a word. */
  const ticket=dialog?.newWork?dialog.newWork(true,'clipboard'):null,page=document.body.dataset.page,focus=document.activeElement;
- const d=await api('clipboard');
+ const d=await api('clipboard');dialog?.stage?.('clipboard-answer:'+d.kind+':t'+ticket+'/'+dialog?.workToken?.());
  if(dialog?.newWork){if(!dialog.isCurrent(ticket))return false}
  else if($('dialog[open]')||document.body.dataset.page!==page||document.activeElement!==focus)return false;
  if(d.kind==='image'){dialog=dialog||pasteDialogFor();if(dialog)await dialog.capture(dataURLBlob(d.image));return true}
@@ -368,7 +368,8 @@ document.addEventListener('keydown',ev=>{
  if(!(ev.ctrlKey||ev.metaKey)||ev.altKey||ev.shiftKey||(ev.code!=='KeyV'&&ev.key.toLowerCase()!=='v'))return;
  const pressed=Date.now(),target=document.activeElement,dialog=target?.closest?.('dialog[open]')||$('dialog[open]');
  const ticket=dialog?.workToken?.(),page=document.body.dataset.page,serial=inputSerial;
- setTimeout(()=>{if(lastPaste>=pressed||inputSerial!==serial)return;
+ dialog?.stage?.('ctrl-v');
+ setTimeout(()=>{dialog?.stage?.(`fallback?paste:${lastPaste>=pressed},input:${inputSerial!==serial}`);if(lastPaste>=pressed||inputSerial!==serial)return;
   // the box was closed/reopened or got other input, or the page moved on: this Ctrl+V is over
   if(dialog?.isCurrent?(!dialog.isCurrent(ticket)):(dialog&&!dialog.open))return;
   if(!dialog&&($('dialog[open]')||document.body.dataset.page!==page||document.activeElement!==target))return;
@@ -418,10 +419,10 @@ async function pageTest(c){
    ask:$('#ask-dialog')?.open?$('#ask-dialog .ask-text').textContent:null,error:$('#error').hidden?null:$('#error').textContent,
    result:!$('#result-content').hidden,mode,sample:$('#sample')?.value,note:$('#note')?.value,page:document.body.dataset.page,toast:$('.toast')?.textContent||$('#toast')?.textContent||null,cmpError:$('#cmp-error')?.hidden===false?$('#cmp-error').textContent:null,
    paste:{open:!!$('#paste-dialog')?.open,text:$('#paste-text')?.value,state:$('#paste-dialog')?.captureState?.()||null,
-    info:$('#paste-dialog .capture-info')?.hidden===false?$('#paste-dialog .capture-info').textContent:null,applyDisabled:!!$('#paste-apply')?.disabled,
+    info:$('#paste-dialog .capture-info')?.hidden===false?$('#paste-dialog .capture-info').textContent:null,applyDisabled:!!$('#paste-apply')?.disabled,work:$('#paste-dialog')?.workLog,
     guard:$('#paste-dialog .capture-guard')?.hidden===false?$('#paste-dialog .capture-guard').textContent:null},
    cmpPaste:{open:!!$('#cmp-paste-dialog')?.open,text:$('#cmp-paste-text')?.value,state:$('#cmp-paste-dialog')?.captureState?.()||null,
-    info:$('#cmp-paste-dialog .capture-info')?.hidden===false?$('#cmp-paste-dialog .capture-info').textContent:null,applyDisabled:!!$('#cmp-paste-apply')?.disabled,
+    info:$('#cmp-paste-dialog .capture-info')?.hidden===false?$('#cmp-paste-dialog .capture-info').textContent:null,applyDisabled:!!$('#cmp-paste-apply')?.disabled,work:$('#cmp-paste-dialog')?.workLog,
     guard:$('#cmp-paste-dialog .capture-guard')?.hidden===false?$('#cmp-paste-dialog .capture-guard').textContent:null},
    analysis_rows:(window.edsLastAnalyzed||[]).filter(r=>r.element).map(r=>[r.element,r.mass==null||r.mass===''?null:Number(r.mass)])}}
  return {error:'unknown test'}}
