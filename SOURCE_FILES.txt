@@ -6,6 +6,9 @@ CHECK_WINDOWS.cmd
 README.md
 SOURCE_FILES.txt
 checks/eds_real_flow.py
+checks/fixtures/eds_report_pdf_capture.png
+checks/fixtures/eds_report_table.pdf
+checks/fixtures/make_pdf_capture.py
 checks/real_input.py
 checks/samples/Comparison/A_Normal.png
 checks/samples/Comparison/B_Defect.png

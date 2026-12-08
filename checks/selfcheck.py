@@ -96,7 +96,17 @@ class Acceptance(unittest.TestCase):
 
     def setUp(self):
         self.tmp=tempfile.TemporaryDirectory(prefix='분석 검증 ')
-        self.addCleanup(self.tmp.cleanup)
+        def cleanup():
+            # A closed tool's process may still be ending (Windows keeps its log open until then).
+            started=time.monotonic()
+            while True:
+                try:
+                    self.tmp.cleanup();break
+                except PermissionError:
+                    if time.monotonic()-started>20:raise
+                    time.sleep(0.5)
+            if time.monotonic()-started>2:print(f'\n(정리에 {time.monotonic()-started:.1f}초: 닫힌 도구 프로세스가 늦게 끝남)',flush=True)
+        self.addCleanup(cleanup)
         self.root=Path(self.tmp.name)
         self.project=Project.create(self.root,'시료 A #001')
         self.toolmap={t.id:t for t in TOOLS}
@@ -340,6 +350,7 @@ class Acceptance(unittest.TestCase):
                     Driver.type=lambda _,text:ri.type_text(text)
                     Driver.key=lambda _,name,times=1:(ri.key(name,times),pump(.05))
                     def click_at(x,y):ri.click(x,y,pause=0.05)
+                    Driver.set_clipboard_image=lambda _,path:ri.set_clipboard_image(path)
                 else:
                     import subprocess
                     def js(expr):
@@ -374,6 +385,20 @@ class Acceptance(unittest.TestCase):
                 page('go',page='compare');pump(.5)
                 flow.compare_page(self,drv,report)
                 flow.detail_keeps_own_sample(self,drv,report)
+                if engine=='edge':
+                    from PIL import Image
+                    pdf=BASE/'checks'/'fixtures'/'eds_report_pdf_capture.png'
+                    cut=self.root/'capture_header_cut.png'
+                    Image.open(pdf).crop((0,108,875,250)).save(cut)
+                    plain=self.root/'capture_plain.png'
+                    sys.path.insert(0,str(BASE/'modules'/'eds'/'tests'))
+                    import test_capture_ocr as tco
+                    import base64
+                    url=tco.CaptureOCR().reported(['Element','At. No.','Netto','Mass\n[%]','Mass Norm.\n[%]','Atom\n[%]',
+                                                   'abs. error [%]\n(1 sigma)','rel. error [%]\n(1 sigma)'],
+                                                  tco.CaptureOCR.ESPRIT,[110,70,80,80,110,80,130,130])
+                    plain.write_bytes(base64.b64decode(url.split(',',1)[1]))
+                    flow.captures(self,drv,report,pdf,plain,cut)
                 flow.after_reentry(self,drv,report)
                 if engine=='edge':report['focus_log']=state()['focus_log'][-3:]
             finally:

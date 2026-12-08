@@ -231,7 +231,17 @@ def _middle(points):
     return (x1 + x2) / 2, (y1 + y2) / 2
 
 
-def rows_from_records(records, a: Picture, b: Picture, ratio=1.0, offset=(0.0, 0.0)):
+def line_key(points):
+    return tuple(tuple(round(float(v), 3) for v in p) for p in points) if points else None
+
+
+def taken_lines(rows):
+    """Measurements the user already placed (paired by hand, confirmed or unpaired): (A keys, B keys)."""
+    mine = [r for r in rows if not r.auto]
+    return {line_key(r.a) for r in mine if r.a}, {line_key(r.b) for r in mine if r.b}
+
+
+def rows_from_records(records, a: Picture, b: Picture, ratio=1.0, offset=(0.0, 0.0), taken=(set(), set())):
     """Lines saved in 직접 측정 for these two images.  A and B lines are paired only when they lie at
     the same place once B is put on A (A = ratio·B + offset) and nothing else is near: the order number
     alone is never enough, because a line can be missing or measured in another order.  Anything
@@ -239,7 +249,10 @@ def rows_from_records(records, a: Picture, b: Picture, ratio=1.0, offset=(0.0, 0
     def lines(picture):
         found = records.get((picture.digest, 1, picture.image.size), [])
         return [r for r in found[0].rows if len(r['points']) == 2] if found else []
-    return pair_lines(lines(a), lines(b), a, ratio, offset)
+    # a measurement the user already placed is not brought back a second time
+    la = [r for r in lines(a) if line_key(r['points']) not in taken[0]]
+    lb = [r for r in lines(b) if line_key(r['points']) not in taken[1]]
+    return pair_lines(la, lb, a, ratio, offset)
 
 
 def pair_lines(la, lb, a: Picture, ratio=1.0, offset=(0.0, 0.0), source='직접 측정 기록'):

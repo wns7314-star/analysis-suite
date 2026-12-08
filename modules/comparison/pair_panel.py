@@ -502,12 +502,24 @@ class PairPanel:
         if not (self.a and self.b):
             return
         self.records, _ = read_records(self.project)
-        found = pc.rows_from_records(self.records, self.a, self.b, self.ratio, self.offset)
+        found = pc.rows_from_records(self.records, self.a, self.b, self.ratio, self.offset, pc.taken_lines(self.rows))
         if not found:
-            self.status.set('이 두 이미지의 직접 측정 기록이 없습니다. 직접 측정에서 측정·저장하거나 여기서 바로 측정하세요.')
+            if any(pc.taken_lines(self.rows)):
+                self.rows = [r for r in self.rows if not r.auto]
+                self.refresh()
+                self.status.set('직접 측정 기록의 측정은 모두 이미 표에 있습니다 (직접 지정·짝 풀기한 측정은 다시 가져오지 않음).')
+            else:
+                self.status.set('이 두 이미지의 직접 측정 기록이 없습니다. 직접 측정에서 측정·저장하거나 여기서 바로 측정하세요.')
             return
-        # Importing again replaces the earlier imported pairing; pairs the user made stay.
-        self.rows = [r for r in self.rows if not r.auto] + found
+        # Importing again replaces the earlier imported pairing (in its place); pairs the user made stay.
+        kept, placed = [], False
+        for r in self.rows:
+            if not r.auto:
+                kept.append(r)
+            elif not placed:
+                kept.extend(found)
+                placed = True
+        self.rows = kept if placed else kept + found
         for side in ('a', 'b'):
             picture = getattr(self, side)
             hit = self.records.get((picture.digest, 1, picture.image.size), [])

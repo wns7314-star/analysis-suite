@@ -496,6 +496,85 @@ class OverlayPairRules(unittest.TestCase):
             self.assertEqual((r['a_value'],r['b_value'],r['difference'],r['match']),(30,51,21,'user'),offset)
             self.assertEqual(rows[1].a is not None and rows[1].b is None,True)               # 50 px still alone
 
+    def test_reimport_does_not_bring_back_or_copy_placed_pairs(self):
+        """A50→B51 확정 후 ‘직접 측정 기록’을 여러 번 다시 가져와도 화면·CSV·JSON·통합 보고서에 한 번만."""
+        sys.path.insert(0,str(BASE/'modules/metrology'))
+        from measure_io import export,load_raster
+        from types import SimpleNamespace
+        from suite import case_results as cr
+        from openpyxl import load_workbook
+        root=tk.Tk();root.geometry('1400x900')
+        try:
+            folder=self.dir/'reimport';project=Project.create(folder,'재가져오기')
+            project.add_inputs(self.paths)
+            one=Scale.make('bar',[(0,0),(100,0)],100,'nm')
+            for path,lines in ((self.paths[0],[(CD,'가로',[(10,100),(40,100)]),(CD,'가로',[(10,150),(60,150)])]),
+                               (self.paths[1],[(CD,'가로',[(10,150),(61,150)])])):
+                raster,digest,_=load_raster(path,0)
+                export(project,path,0,digest,raster,SimpleNamespace(scale=one,dirty=False,rows=lines,footer={}))
+            hub=Hub(root,folder)
+            try:
+                hub.tool_tree.selection_set('comparison');root.update()
+                app=hub.active.app;app.show_pair();root.update()
+                p=app.pair
+                p.nudge(-p.offset[0],-p.offset[1]);root.update()
+                table=lambda:[p.table.item(k,'values') for k in p.table.get_children()]
+                p.import_records();root.update()
+                self.assertEqual([v[1:4] for v in table()],[('30 nm','-','-'),('50 nm','51 nm','+1')])
+                p.table.selection_set(('2',));p.pair_rows();root.update()          # the user confirms A50→B51
+                before=table()
+                for _ in range(3):
+                    p.import_records();root.update()
+                    self.assertEqual(table(),before)
+                saved=p.save()
+                record=json.loads((saved/'겹쳐비교기록.json').read_text('utf-8'))
+                pairs=[(t['a_value'],t['b_value'],t['match']) for t in record['measurements']]
+                self.assertEqual(pairs,[(30,None,''),(50,51,'user')])
+                with (saved/'측정값_비교.csv').open(encoding='utf-8-sig') as f:
+                    self.assertEqual(len(list(csv.reader(f)))-1,2)
+                sheet=load_workbook(cr.build_report(project))['두 장 겹쳐 비교']
+                listed=[[c.value for c in row][:4] for row in sheet.iter_rows(min_row=6,max_row=9)]
+                self.assertEqual([r for r in listed if r[0]],[['1','가로','30 nm','-'],['2','가로','50 nm','51 nm']])
+                # undo the pair: two single rows, and importing again does not bring the pair back
+                p.table.selection_set(('2',));p.unpair_rows();root.update()
+                before=table()
+                p.import_records();root.update()
+                self.assertEqual(table(),before)
+                self.assertEqual([v[1:3] for v in table()],[('30 nm','-'),('50 nm','-'),('-','51 nm')])
+            finally:
+                with patch('tkinter.messagebox.askyesno',return_value=True):hub.request_close()
+        finally:
+            try:root.destroy()
+            except tk.TclError:pass
+
+    def test_slides_hold_every_overlay_row(self):
+        """여섯 번째 이후 측정도 PPT에: 6번째가 가장 큰 변화인 7개 측정 → 전체 행·사유가 다음 슬라이드에."""
+        from suite import case_results as cr
+        from suite.case_pptx import build_pptx
+        from pptx import Presentation
+        a,b=self.pics()
+        rows=[self.pc.PairRow('가로',[[10,20*k],[40,20*k]],[[10,20*k],[41,20*k]]) for k in range(1,6)]
+        rows.append(self.pc.PairRow('가로',[[10,130],[40,130]],[[10,130],[70,130]]))          # #6: +100%
+        rows.append(self.pc.PairRow('가로',[[10,150],[40,150]],[[10,150],[10,170]],axis_b='세로'))  # #7: not comparable
+        project=Project.create(self.dir/'ppt7','여러 측정')
+        self.pc.save_pair(project,a,b,1.0,(0,0),rows,76.5,'')
+        record=cr.overlay_records(project)[-1]
+        self.assertIn('#6 +100.0%',cr.overlay_summary(record))
+        deck=Presentation(build_pptx(project))
+        def tables(title):
+            out=[]
+            for sl in deck.slides:
+                if any(sh.has_text_frame and title in sh.text_frame.text for sh in sl.shapes):
+                    out+=[[c.text for c in r.cells] for sh in sl.shapes if sh.has_table for r in list(sh.table.rows)[1:]]
+            return out
+        full=tables('같은 위치 두 장 비교 · 측정값 전체')
+        self.assertEqual([r[0] for r in full],[str(k) for k in range(1,8)])
+        self.assertEqual(full[5][2:6],['30 px','60 px','+30','+100.0%'])
+        self.assertEqual(full[6][4:7],['-','-','측정 방향이 달라 비교할 수 없음 (A 가로 · B 세로)'])
+        self.assertEqual(full,cr.overlay_rows(record))
+        main=' '.join(sh.text_frame.text for sl in deck.slides for sh in sl.shapes if sh.has_text_frame)
+        self.assertIn('측정 7개 중 5개만 표시',main)
+
     def test_screen_shows_the_same_verdict(self):
         root=tk.Tk();root.geometry('1400x900')
         try:

@@ -333,15 +333,26 @@ def build_pptx(project, titles=None, purpose=None):
                        f"정상 A {rec['a']['file']}와 불량 B {rec['b']['file']}를 겹쳐 차이를 보고 같은 부분을 측정",
                        cr.overlay_summary(rec) + (f" · {rec['note']}" if rec.get("note") else ""))
         table_h = Inches(0.32) * (min(len(rows), 5) + 1) if rows else 0
-        pic_h = int(BODY_H - table_h - (Inches(0.2) if rows else 0))
+        note_h = Inches(0.3) if len(rows) > 5 else 0
+        pic_h = int(BODY_H - table_h - note_h - (Inches(0.2) if rows else 0))
         half = int((BODY_W - Inches(0.2)) / 2)
         for i, name in enumerate(("나란히.png", "차이_강조.png")):
             picture = rec["_folder"] / name
             if picture.is_file():
                 _picture(s, str(picture), MARGIN + i * (half + int(Inches(0.2))), BODY_TOP, half, pic_h)
         if rows:
-            _table(s, MARGIN, SLIDE_H - Inches(0.45) - table_h, BODY_W, cr.OVERLAY_HEAD,
+            _table(s, MARGIN, SLIDE_H - Inches(0.45) - note_h - table_h, BODY_W, cr.OVERLAY_HEAD,
                    rows[:5], widths=[0.6, 1.3, 1.6, 1.6, 1.0, 0.9, 3.0], size=10)
+        if len(rows) > 5:
+            _text(s, MARGIN, SLIDE_H - Inches(0.45) - note_h + Inches(0.04), BODY_W, Inches(0.26),
+                  f"측정 {len(rows)}개 중 5개만 표시 · 전체 측정값과 비교 불가 사유는 다음 슬라이드", size=10, color=MUTED)
+            pages = math.ceil(len(rows) / 12)
+            for page, chunk in _chunks(rows, 12):
+                s = deck.slide("같은 위치 두 장 비교 · 측정값 전체" + (f" ({page + 1}/{pages})" if pages > 1 else ""),
+                               f"정상 A {rec['a']['file']} · 불량 B {rec['b']['file']} · 측정 {len(rows)}개 모두",
+                               cr.overlay_summary(rec))
+                _table(s, MARGIN, BODY_TOP, BODY_W, cr.OVERLAY_HEAD, chunk,
+                       widths=[0.6, 1.3, 1.6, 1.6, 1.0, 0.9, 3.0], size=10)
 
     # 5b. normal vs defect over many images
     groups = cr.group_comparison_records(project)

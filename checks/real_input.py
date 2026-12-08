@@ -125,3 +125,36 @@ def focus_info():
     user.GetGUIThreadInfo(tid, ctypes.byref(info))
     return {'foreground': class_name(fg), 'focus': class_name(info.hwndFocus), 'active': class_name(info.hwndActive),
             'focus_hwnd': int(info.hwndFocus or 0)}
+
+
+def set_clipboard_image(path):
+    """Put a picture on the clipboard as a capture tool does (device-independent bitmap)."""
+    import io
+    from PIL import Image
+    k = ctypes.WinDLL('kernel32')
+    k.GlobalAlloc.restype = wintypes.HGLOBAL
+    k.GlobalAlloc.argtypes = [wintypes.UINT, ctypes.c_size_t]
+    k.GlobalLock.restype = ctypes.c_void_p
+    k.GlobalLock.argtypes = [wintypes.HGLOBAL]
+    k.GlobalUnlock.argtypes = [wintypes.HGLOBAL]
+    user.SetClipboardData.argtypes = [wintypes.UINT, wintypes.HANDLE]
+    user.SetClipboardData.restype = wintypes.HANDLE
+    user.OpenClipboard.argtypes = [wintypes.HWND]
+    b = io.BytesIO()
+    Image.open(path).convert('RGB').save(b, 'BMP')
+    data = b.getvalue()[14:]
+    for _ in range(50):
+        if user.OpenClipboard(None):
+            break
+        time.sleep(0.1)
+    else:
+        raise OSError('clipboard busy')
+    try:
+        user.EmptyClipboard()
+        h = k.GlobalAlloc(0x2, len(data))
+        ctypes.memmove(k.GlobalLock(h), data, len(data))
+        k.GlobalUnlock(h)
+        if not user.SetClipboardData(8, h):
+            raise OSError('SetClipboardData failed')
+    finally:
+        user.CloseClipboard()

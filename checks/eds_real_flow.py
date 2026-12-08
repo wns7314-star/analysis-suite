@@ -191,3 +191,106 @@ def detail_keeps_own_sample(tc, drv, report):
     tc.assertIn(v['page'], ('input', 'result'))
     tc.assertNotEqual(v['rows'][0][0], mine['rows'][0][0])
     report['detail_view'] = {'kept_on_cancel': True, 'replaced_on_yes': v['rows'][0][:2]}
+
+
+ESPRIT_TEXT = 'Element\tMass\tNorm. mass\tNorm. atomic\nSi\t40\t42.5\t30\nO\t35\t37.2\t45.5\nC\t19.1\t20.3\t24.5'
+ESPRIT_ROWS = [['Si · 규소(실리콘) / Silicon', '40', '42.5', '30'], ['O · 산소 / Oxygen', '35', '37.2', '45.5'],
+               ['C · 탄소 / Carbon', '19.1', '20.3', '24.5']]
+
+
+def wait_capture(drv, which='paste', seconds=200):
+    for _ in range(int(seconds / .5)):
+        drv.settle(.5)
+        v = drv.page('inspect')[which]
+        if v['state'] or (v['info'] and ('읽지 못' in v['info'] or '찾지 못' in v['info'])):
+            return v
+    raise AssertionError('capture was not read')
+
+
+def captures(tc, drv, report, pdf_png, plain_png, cut_png):
+    """PDF 캡처: Ctrl+V · ‘클립보드에서 가져오기’ · ‘이미지 파일 열기’ — 원소별 세 농도값 대조, 취소·Esc 무변경."""
+    def mine():
+        drv.page('setup_input', rows=[{'element': 'Fe', 'mass': '12.5'}], mode='simple', context={'sample': '내 시료', 'note': '메모'})
+        drv.page('go', page='input')
+        return drv.page('inspect')
+    # 1) Ctrl+V of a PDF screen capture; Esc leaves everything as it was
+    before = mine()
+    drv.click('#paste-btn'); drv.settle(.4)
+    drv.set_clipboard_image(pdf_png)
+    drv.click('#paste-dialog .capture-box'); drv.ctrl('v')
+    v = wait_capture(drv)
+    tc.assertEqual(v['text'], ESPRIT_TEXT, v)
+    tc.assertFalse(v['applyDisabled'])
+    tc.assertEqual([c['role'] for c in v['state']['columns']],
+                   ['skip', 'skip', 'mass', 'norm_mass', 'norm_atomic', 'skip', 'skip'])
+    report['ctrl_v_pdf'] = v['text']
+    drv.key('Escape'); drv.settle(.4)
+    after = drv.page('inspect')
+    tc.assertFalse(after['paste']['open'])
+    tc.assertEqual((after['rows'], after['sample'], after['note'], after['mode']),
+                   (before['rows'], before['sample'], before['note'], before['mode']))
+    # 2) ‘클립보드에서 가져오기’ of a plain PNG capture; 취소 leaves everything; then apply (asks first)
+    drv.click('#paste-btn'); drv.settle(.4)
+    drv.set_clipboard_image(plain_png)
+    drv.click('#paste-dialog .capture-clip')
+    v = wait_capture(drv)
+    tc.assertEqual(v['text'], ESPRIT_TEXT, v)
+    drv.click('#paste-cancel'); drv.settle(.4)
+    after = drv.page('inspect')
+    tc.assertEqual((after['rows'], after['sample']), (before['rows'], before['sample']))
+    drv.click('#paste-btn'); drv.settle(.4)
+    drv.click('#paste-dialog .capture-clip')
+    wait_capture(drv)
+    drv.click('#paste-apply'); drv.settle(.5)
+    tc.assertTrue(drv.page('inspect')['ask'])
+    drv.click('#ask-dialog .ask-yes'); drv.settle(.8)
+    after = drv.page('inspect')
+    tc.assertEqual([r[:4] for r in after['rows'][:3]], ESPRIT_ROWS, after['rows'])
+    tc.assertEqual(after['mode'], 'advanced')
+    report['clipboard_button'] = after['rows'][:3]
+    # 3) ‘이미지 파일 열기’: the Windows file box, typed path, Enter
+    mine()
+    drv.click('#paste-btn'); drv.settle(.4)
+    drv.click('#paste-dialog .capture-open'); drv.settle(2.5)
+    drv.type(str(pdf_png)); drv.key('Enter')
+    v = wait_capture(drv)
+    tc.assertEqual(v['text'], ESPRIT_TEXT, v)
+    drv.click('#paste-apply'); drv.settle(.5)
+    drv.click('#ask-dialog .ask-yes'); drv.settle(.8)
+    tc.assertEqual([r[:4] for r in drv.page('inspect')['rows'][:3]], ESPRIT_ROWS)
+    report['file_open'] = 'ok'
+    # 4) header cut off: no numbers go in by order; applying waits until the columns are named
+    mine()
+    drv.click('#paste-btn'); drv.settle(.4)
+    drv.set_clipboard_image(cut_png)
+    drv.click('#paste-dialog .capture-box'); drv.ctrl('v')
+    v = wait_capture(drv)
+    tc.assertEqual(v['text'], '', v)
+    tc.assertTrue(v['applyDisabled'], v)
+    tc.assertTrue(all(c['role'] in (None, 'skip') for c in v['state']['columns']), v)
+    report['header_cut'] = {'text': v['text'], 'apply_disabled': v['applyDisabled']}
+    drv.key('Escape'); drv.settle(.4)
+    tc.assertEqual(drv.page('inspect')['rows'][0][:2], ['Fe · 철 / Iron', '12.5'])
+    # 5) compare page: the capture goes to the chosen defect only
+    drv.page('compare_apply', text='Si\t46.74\nO\t53.26', target=0)
+    drv.page('compare_apply', text='Si\t40\nO\t60', target=1)
+    before = drv.page('inspect')['cmp']
+    drv.click('#cmp-defect [data-action="paste"]'); drv.settle(.4)
+    drv.set_clipboard_image(pdf_png)
+    drv.click('#cmp-paste-dialog .capture-box'); drv.ctrl('v')
+    v = wait_capture(drv, 'cmpPaste')
+    tc.assertEqual(v['text'], ESPRIT_TEXT, v)
+    drv.key('Escape'); drv.settle(.4)
+    tc.assertEqual(drv.page('inspect')['cmp'], before)
+    drv.click('#cmp-defect [data-action="paste"]'); drv.settle(.4)
+    drv.click('#cmp-paste-dialog .capture-clip')
+    wait_capture(drv, 'cmpPaste')
+    drv.click('#cmp-paste-apply'); drv.settle(.5)
+    if drv.page('inspect')['ask']:
+        drv.click('#ask-dialog .ask-yes'); drv.settle(.6)
+    after = drv.page('inspect')['cmp']
+    normal = [c for c in after if c['role'] == 'normal'][0]
+    defect = [c for c in after if c['role'] == 'defect'][0]
+    tc.assertEqual(normal, [c for c in before if c['role'] == 'normal'][0])
+    tc.assertEqual([r[:4] for r in defect['rows'][:3]], ESPRIT_ROWS, defect)
+    report['compare_capture'] = defect['rows'][:3]
