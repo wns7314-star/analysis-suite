@@ -732,7 +732,8 @@ class Acceptance(unittest.TestCase):
                         self.fail(js("JSON.stringify({paste:window.__pasteLog,info:document.querySelector('dialog[open] .capture-info')?.textContent,"
                                      "text:document.querySelector('dialog[open] textarea')?.value,clip:window.__clip,err:$('#error')?.textContent,"
                                      "r:window.__r,cmp:$('#cmp-paste-dialog')?.open,ask:$('#ask-dialog')?.open,page:document.body.dataset.page,"
-                                     "cmptext:$('#cmp-paste-text')?.value,dialogs:[...document.querySelectorAll('dialog[open]')].map(d=>d.id)})"))
+                                     "cmptext:$('#cmp-paste-text')?.value,dialogs:[...document.querySelectorAll('dialog[open]')].map(d=>d.id),"
+                                     "work:$('#paste-dialog').workLog})"))
                 js("go('input');window.__pasteLog=[];document.addEventListener('paste',e=>window.__pasteLog.push({types:[...(e.clipboardData?.types||[])],"
                    "items:[...(e.clipboardData?.items||[])].map(i=>i.kind+':'+i.type),target:e.target?.tagName}),true);"
                    "document.addEventListener('keydown',e=>window.__pasteLog.push({key:e.key,code:e.code,ctrl:e.ctrlKey}),true);true")

@@ -143,7 +143,7 @@ function setupCapture(dialogSel,textSel){
  box.innerHTML='<div class="capture-drop"><b>PDF 캡처 이미지 붙여넣기</b><span>캡처 도구(Win+Shift+S)로 원소·함유량 표를 캡처한 뒤 이 창에서 <kbd>Ctrl</kbd>+<kbd>V</kbd>, 또는 ‘클립보드에서 가져오기’. 이미지 파일은 이 상자에 끌어다 놓아도 됩니다. 이 PC 안에서만 글자를 읽습니다.</span><div class="capture-buttons"><button type="button" class="capture-clip primary">클립보드에서 가져오기</button><button type="button" class="capture-open">이미지 파일 열기</button></div><input type="file" accept="image/png,image/jpeg,image/bmp" hidden></div><img class="capture-preview" alt="붙여넣은 캡처" hidden><div class="capture-info" hidden></div>';
  (text.previousElementSibling||dialog.querySelector('h2')).before(box);
  const info=box.querySelector('.capture-info'),preview=box.querySelector('.capture-preview'),file=box.querySelector('input');
- async function read(blob){if(blob.size>15e6)throw Error('이미지가 너무 큽니다. 원소 표 부분만 캡처해 주세요.');info.hidden=false;info.className='capture-info busy';info.textContent='캡처 이미지에서 원소와 함유량을 읽는 중… (처음 한 번은 몇 초 걸립니다)';const mine=dialog.newWork(true);captured=true;
+ async function read(blob){if(blob.size>15e6)throw Error('이미지가 너무 큽니다. 원소 표 부분만 캡처해 주세요.');info.hidden=false;info.className='capture-info busy';info.textContent='캡처 이미지에서 원소와 함유량을 읽는 중… (처음 한 번은 몇 초 걸립니다)';const mine=dialog.newWork(true,'read');captured=true;
   const url=await shrinkImage(await fileToDataURL(blob));if(mine!==readCount||!dialog.open)return;preview.src=url;preview.hidden=false;
   text.value='';showColumns({});let d;try{d=await ocrJob(url,info,dialog,mine)}catch(e){if(mine===readCount&&dialog.open){busy=false;info.className='capture-info bad';info.textContent=e.message}return}
   if(mine!==readCount||!dialog.open)return;    // the box was closed (or another capture started) meanwhile: nothing comes back
@@ -160,7 +160,8 @@ function setupCapture(dialogSel,textSel){
  /* Every input this box receives (a capture, a clipboard request, a pasted table) is one piece of work.
     Starting another, typing while one is still coming, or closing the box ends the earlier one: whatever
     it brings back later (text, picture, message, a reading) is dropped. */
- dialog.newWork=(pending=false)=>{readCount++;if(dialog.ocrJob){api('ocr_cancel',{job:dialog.ocrJob}).catch(()=>{});dialog.ocrJob=null}busy=pending;return readCount};
+ dialog.workLog=[];
+ dialog.newWork=(pending=false,why='')=>{readCount++;dialog.workLog=[...dialog.workLog.slice(-11),`${readCount}:${why}${pending?'+':''}@${Date.now()%100000}`];if(dialog.ocrJob){api('ocr_cancel',{job:dialog.ocrJob}).catch(()=>{});dialog.ocrJob=null}busy=pending;return readCount};
  dialog.workToken=()=>readCount;
  dialog.isCurrent=t=>t===readCount&&dialog.open;
  dialog.done=t=>{if(t===readCount)busy=false};
@@ -227,18 +228,18 @@ function setupCapture(dialogSel,textSel){
   // typing while something is still coming (a reading, a clipboard answer): that is cancelled, the typing wins.
   // Cancelling is all it does: a capture table already shown keeps its columns and checks (editing it
   // does not turn it into a checked hand-made table); a capture still being read had no table yet.
-  if(busy&&ev.isTrusted!==false){dialog.newWork();
+  if(busy&&ev.isTrusted!==false){dialog.newWork(false,'typing:'+ev.inputType);
    if(!cap){captured=false;preview.hidden=true}
    note('warn','직접 입력을 시작해 가져오던 캡처·클립보드 내용을 취소했습니다.');if(cap)validate();return}
   if(cap)validate()});
  /* Replacing a capture table by a hand-made one is a choice of its own (a button), never a side effect. */
  map.addEventListener('click',ev=>{if(!ev.target.classList.contains('map-discard'))return;
-  dialog.newWork();captured=false;preview.hidden=true;showColumns({});text.value='';
+  dialog.newWork(false,'discard');captured=false;preview.hidden=true;showColumns({});text.value='';
   note('good','캡처 표를 버렸습니다. 아래 칸에 표를 직접 입력하거나 붙여넣으세요.');text.focus()});
  dialog.captureState=()=>cap&&{roles:[...roles],confirmed,blocked:!!apply?.disabled,why:apply?.title||'',columns:cap.columns.map(c=>({header:c.header,role:c.role,check:!!c.check}))};
  function note(kind,message){info.hidden=false;info.className='capture-info '+kind;info.textContent=message}
  dialog.capture=read;watchPasteBox(dialog);
- dialog.putText=t=>{dialog.newWork();captured=false;showColumns({});text.value=trimBlankLines(t);preview.hidden=true;note('good','표를 붙여넣었습니다. 확인한 뒤 적용하세요.');text.focus()};
+ dialog.putText=t=>{dialog.newWork(false,'putText');captured=false;showColumns({});text.value=trimBlankLines(t);preview.hidden=true;note('good','표를 붙여넣었습니다. 확인한 뒤 적용하세요.');text.focus()};
  dialog.note=note;
  dialog.addEventListener('paste',safe(async ev=>{const f=captureFile(ev);if(f){ev.preventDefault();await read(f);return}
   const t=clipText(ev);if(t&&ev.target!==text){ev.preventDefault();dialog.putText(t)}}));
@@ -251,7 +252,7 @@ function setupCapture(dialogSel,textSel){
  /* Closing (취소, Esc, after applying) ends a capture: its table goes with its column choices and checks,
     so a capture that was never checked cannot be applied later as plain text.  Typed or pasted text
     without a capture stays as before. */
- dialog.addEventListener('close',()=>{dialog.newWork();if(captured||cap)text.value='';captured=false;
+ dialog.addEventListener('close',()=>{dialog.newWork(false,'close');if(captured||cap)text.value='';captured=false;
   preview.hidden=true;preview.removeAttribute('src');info.hidden=true;showColumns({})});
 }
 /* OCR runs in its own process on this PC: start it, show the seconds, allow closing the box meanwhile. */
@@ -294,7 +295,7 @@ async function pasteFromSystem(dialog,target){
  /* The answer belongs to the box (and its current piece of work) or, with no box open, to the page and
     the field that asked: if the box was closed or reopened, another input started, or the page moved on,
     a late answer is dropped without a word. */
- const ticket=dialog?.newWork?dialog.newWork(true):null,page=document.body.dataset.page,focus=document.activeElement;
+ const ticket=dialog?.newWork?dialog.newWork(true,'clipboard'):null,page=document.body.dataset.page,focus=document.activeElement;
  const d=await api('clipboard');
  if(dialog?.newWork){if(!dialog.isCurrent(ticket))return false}
  else if($('dialog[open]')||document.body.dataset.page!==page||document.activeElement!==focus)return false;
