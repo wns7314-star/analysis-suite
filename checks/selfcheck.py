@@ -750,7 +750,6 @@ class Acceptance(unittest.TestCase):
                 js("$('#paste-btn').click();$('#paste-text').value='';document.querySelector('#paste-dialog .capture-box').focus();true")
                 command(test_key=True)
                 wait_js(r"/Si\s+46\.74/.test($('#paste-text').value)",120)
-                js("$('#paste-dialog').close()")
                 # 3. The button that reads this PC's clipboard without Ctrl+V.
                 if os.name!='nt':  # no Windows clipboard here: the page gets what the local server would return
                     import base64
@@ -758,8 +757,12 @@ class Acceptance(unittest.TestCase):
                     js("window.__clipData=[{kind:'image',image:'"+url+"'},{kind:'text',text:'Si\\t40\\r\\nO\\t60\\r\\n'}];"
                        "const realApi=api;api=async(a,p)=>a==='clipboard'?window.__clipData.shift():realApi(a,p);true")
                 if True:
-                    js("$('#paste-btn').click();$('#paste-text').value='';document.querySelector('#paste-dialog .capture-clip').click();true")
+                    # Closed and opened again at once: the closed session's cleanup (the dialog's 'close' event
+                    # comes later, as its own task) must not end the new session's work (CI run 48053693823).
+                    js("$('#paste-dialog').close();$('#paste-btn').click();$('#paste-text').value='';"
+                       "document.querySelector('#paste-dialog .capture-clip').click();true")
                     wait_js(r"/O\s+53\.26/.test($('#paste-text').value)",120)
+                    self.assertEqual(js(r"$('#paste-dialog').workLog.filter(w=>/^\d+:clipboard/.test(w)).length"),1)
                     js("$('#paste-dialog').close()")
                     set_clipboard('Si\t40\r\nO\t60\r\n',table)
                     js("$('#paste-btn').click();$('#paste-text').value='';document.querySelector('#paste-dialog .capture-clip').click();true")

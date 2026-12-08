@@ -143,11 +143,11 @@ function setupCapture(dialogSel,textSel){
  box.innerHTML='<div class="capture-drop"><b>PDF 캡처 이미지 붙여넣기</b><span>캡처 도구(Win+Shift+S)로 원소·함유량 표를 캡처한 뒤 이 창에서 <kbd>Ctrl</kbd>+<kbd>V</kbd>, 또는 ‘클립보드에서 가져오기’. 이미지 파일은 이 상자에 끌어다 놓아도 됩니다. 이 PC 안에서만 글자를 읽습니다.</span><div class="capture-buttons"><button type="button" class="capture-clip primary">클립보드에서 가져오기</button><button type="button" class="capture-open">이미지 파일 열기</button></div><input type="file" accept="image/png,image/jpeg,image/bmp" hidden></div><img class="capture-preview" alt="붙여넣은 캡처" hidden><div class="capture-info" hidden></div>';
  (text.previousElementSibling||dialog.querySelector('h2')).before(box);
  const info=box.querySelector('.capture-info'),preview=box.querySelector('.capture-preview'),file=box.querySelector('input');
- async function read(blob){if(blob.size>15e6)throw Error('이미지가 너무 큽니다. 원소 표 부분만 캡처해 주세요.');info.hidden=false;info.className='capture-info busy';info.textContent='캡처 이미지에서 원소와 함유량을 읽는 중… (처음 한 번은 몇 초 걸립니다)';const mine=dialog.newWork(true,'read');captured=true;
+ async function read(blob){if(blob.size>15e6)throw Error('이미지가 너무 큽니다. 원소 표 부분만 캡처해 주세요.');info.hidden=false;info.className='capture-info busy';info.textContent='캡처 이미지에서 원소와 함유량을 읽는 중… (처음 한 번은 몇 초 걸립니다)';const mine=dialog.newWork(true,'read');dialog.stage('image:'+blob.size);captured=true;
   const url=await shrinkImage(await fileToDataURL(blob));if(mine!==readCount||!dialog.open)return;preview.src=url;preview.hidden=false;
   text.value='';showColumns({});let d;try{d=await ocrJob(url,info,dialog,mine)}catch(e){if(mine===readCount&&dialog.open){busy=false;info.className='capture-info bad';info.textContent=e.message}return}
   if(mine!==readCount||!dialog.open)return;    // the box was closed (or another capture started) meanwhile: nothing comes back
-  busy=false;text.value=d.text;info.className='capture-info '+(d.warnings.length?'warn':'good');
+  dialog.stage('shown:'+mine);busy=false;text.value=d.text;info.className='capture-info '+(d.warnings.length?'warn':'good');
   info.innerHTML=`<b>${d.rows.length}개 원소를 읽었습니다.</b> 아래 표를 캡처 원본과 비교해 확인·수정한 뒤 적용하세요.`+(d.warnings.length?'<ul>'+d.warnings.map(w=>`<li>${esc(w)}</li>`).join('')+'</ul>':'');
   showColumns(d);text.focus()}
  /* Which number column of the capture is which concentration: named from the header, or chosen here.
@@ -161,7 +161,8 @@ function setupCapture(dialogSel,textSel){
     Starting another, typing while one is still coming, or closing the box ends the earlier one: whatever
     it brings back later (text, picture, message, a reading) is dropped. */
  dialog.workLog=[];
- dialog.newWork=(pending=false,why='')=>{readCount++;dialog.workLog=[...dialog.workLog.slice(-11),`${readCount}:${why}${pending?'+':''}@${Date.now()%100000}`];if(dialog.ocrJob){api('ocr_cancel',{job:dialog.ocrJob}).catch(()=>{});dialog.ocrJob=null}busy=pending;return readCount};
+ dialog.stage=why=>{dialog.workLog=[...dialog.workLog.slice(-15),`${why}@${Date.now()%100000}`]};
+ dialog.newWork=(pending=false,why='')=>{closings(watcher.takeRecords());readCount++;dialog.querySelector('.capture-guard')?.setAttribute('hidden','');dialog.workLog=[...dialog.workLog.slice(-11),`${readCount}:${why}${pending?'+':''}@${Date.now()%100000}`];if(dialog.ocrJob){api('ocr_cancel',{job:dialog.ocrJob}).catch(()=>{});dialog.ocrJob=null}busy=pending;return readCount};
  dialog.workToken=()=>readCount;
  dialog.isCurrent=t=>t===readCount&&dialog.open;
  dialog.done=t=>{if(t===readCount)busy=false};
@@ -239,7 +240,12 @@ function setupCapture(dialogSel,textSel){
  dialog.captureState=()=>cap&&{roles:[...roles],confirmed,blocked:!!apply?.disabled,why:apply?.title||'',columns:cap.columns.map(c=>({header:c.header,role:c.role,check:!!c.check}))};
  function note(kind,message){info.hidden=false;info.className='capture-info '+kind;info.textContent=message}
  dialog.capture=read;watchPasteBox(dialog);
- dialog.putText=t=>{dialog.newWork(false,'putText');captured=false;showColumns({});text.value=trimBlankLines(t);preview.hidden=true;note('good','표를 붙여넣었습니다. 확인한 뒤 적용하세요.');text.focus()};
+ /* A capture table whose columns are not confirmed yet is replaced only through its own button: a table that
+    comes from Ctrl+V, the delayed Ctrl+V fallback or 'clipboard' leaves it (picture, columns, check) as it is. */
+ const guard=document.createElement('div');guard.className='capture-info warn capture-guard';guard.hidden=true;map.after(guard);
+ dialog.putText=t=>{if(cap&&!confirmed){busy=false;dialog.stage('blocked-putText');
+   guard.textContent='열 지정을 확인하지 않은 캡처 표가 있어 새 표로 바꾸지 않았습니다. 새 표를 넣으려면 ‘캡처 표 버리고 직접 입력’을 먼저 누르세요.';guard.hidden=false;return false}
+  dialog.newWork(false,'putText');captured=false;showColumns({});text.value=trimBlankLines(t);preview.hidden=true;note('good','표를 붙여넣었습니다. 확인한 뒤 적용하세요.');text.focus();return true};
  dialog.note=note;
  dialog.addEventListener('paste',safe(async ev=>{const f=captureFile(ev);if(f){ev.preventDefault();await read(f);return}
   const t=clipText(ev);if(t&&ev.target!==text){ev.preventDefault();dialog.putText(t)}}));
@@ -252,19 +258,27 @@ function setupCapture(dialogSel,textSel){
  /* Closing (취소, Esc, after applying) ends a capture: its table goes with its column choices and checks,
     so a capture that was never checked cannot be applied later as plain text.  Typed or pasted text
     without a capture stays as before. */
- dialog.addEventListener('close',()=>{dialog.newWork(false,'close');if(captured||cap)text.value='';captured=false;
-  preview.hidden=true;preview.removeAttribute('src');info.hidden=true;showColumns({})});
+ /* The 'close' event comes later, as a task of its own: by then the box may already be open again with new
+    work in it (closed and reopened quickly), which that late cleanup would wipe.  The cleanup runs when the
+    box actually closes instead (seen right after the change), and any work started before that is seen
+    first ends the closed session (newWork reads the pending changes first). */
+ const ended=()=>{if(captured||cap)text.value='';captured=false;
+  preview.hidden=true;preview.removeAttribute('src');info.hidden=true;showColumns({})};
+ const closings=records=>{for(const r of records)if(r.oldValue!==null){
+   readCount++;if(dialog.ocrJob){api('ocr_cancel',{job:dialog.ocrJob}).catch(()=>{});dialog.ocrJob=null}busy=false;
+   dialog.stage('close');ended()}};
+ const watcher=new MutationObserver(closings);watcher.observe(dialog,{attributes:true,attributeFilter:['open'],attributeOldValue:true});
 }
 /* OCR runs in its own process on this PC: start it, show the seconds, allow closing the box meanwhile. */
 async function ocrJob(url,info,dialog,ticket){
- const {job}=await api('ocr_start',{image:url});
+ const {job}=await api('ocr_start',{image:url});dialog.stage?.('ocr_start:'+String(job).slice(0,6)+' t'+ticket+'/'+dialog.workToken?.());
  // the box's work changed while the reading was being started (closed, typed into, new input): stop it
  if(ticket!=null&&!dialog.isCurrent(ticket)){api('ocr_cancel',{job}).catch(()=>{});throw Error('취소했습니다.')}
  dialog.ocrJob=job;
  while(true){
   await new Promise(r=>setTimeout(r,500));
   if(dialog.ocrJob!==job)throw Error('취소했습니다.');
-  const s=await api('ocr_status',{job});
+  const s=await api('ocr_status',{job});dialog.stage?.('status:'+s.state+':'+s.seconds);
   if(dialog.ocrJob!==job||(ticket!=null&&!dialog.isCurrent(ticket)))throw Error('취소했습니다.');     // closed while asking
   if(s.state==='done'){dialog.ocrJob=null;return s.result}
   if(s.state==='error'){dialog.ocrJob=null;throw Error(s.error)}
@@ -404,9 +418,11 @@ async function pageTest(c){
    ask:$('#ask-dialog')?.open?$('#ask-dialog .ask-text').textContent:null,error:$('#error').hidden?null:$('#error').textContent,
    result:!$('#result-content').hidden,mode,sample:$('#sample')?.value,note:$('#note')?.value,page:document.body.dataset.page,toast:$('.toast')?.textContent||$('#toast')?.textContent||null,cmpError:$('#cmp-error')?.hidden===false?$('#cmp-error').textContent:null,
    paste:{open:!!$('#paste-dialog')?.open,text:$('#paste-text')?.value,state:$('#paste-dialog')?.captureState?.()||null,
-    info:$('#paste-dialog .capture-info')?.hidden===false?$('#paste-dialog .capture-info').textContent:null,applyDisabled:!!$('#paste-apply')?.disabled},
+    info:$('#paste-dialog .capture-info')?.hidden===false?$('#paste-dialog .capture-info').textContent:null,applyDisabled:!!$('#paste-apply')?.disabled,
+    guard:$('#paste-dialog .capture-guard')?.hidden===false?$('#paste-dialog .capture-guard').textContent:null},
    cmpPaste:{open:!!$('#cmp-paste-dialog')?.open,text:$('#cmp-paste-text')?.value,state:$('#cmp-paste-dialog')?.captureState?.()||null,
-    info:$('#cmp-paste-dialog .capture-info')?.hidden===false?$('#cmp-paste-dialog .capture-info').textContent:null,applyDisabled:!!$('#cmp-paste-apply')?.disabled},
+    info:$('#cmp-paste-dialog .capture-info')?.hidden===false?$('#cmp-paste-dialog .capture-info').textContent:null,applyDisabled:!!$('#cmp-paste-apply')?.disabled,
+    guard:$('#cmp-paste-dialog .capture-guard')?.hidden===false?$('#cmp-paste-dialog .capture-guard').textContent:null},
    analysis_rows:(window.edsLastAnalyzed||[]).filter(r=>r.element).map(r=>[r.element,r.mass==null||r.mass===''?null:Number(r.mass)])}}
  return {error:'unknown test'}}
 /* Inside the suite: the host's commands and start-up times come through the local server

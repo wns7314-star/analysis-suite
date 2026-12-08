@@ -741,9 +741,10 @@ def same_box(tc, drv, report, conflict_png):
     """같은 창: Ctrl+V 대체 처리 전에 직접 입력하면 그 입력이 남음 · 미확인 캡처 표에 줄바꿈만 더해도 확인 요구가 남음."""
     out = report.setdefault('same_box', {})
     import os
-    from_part3 = os.environ.get('EDS_SAMEBOX_FROM') == '3'      # diagnosis on older code
+    start = os.environ.get('EDS_SAMEBOX_FROM', '1')             # diagnosis on older code: only the later parts
+    from_part3, from_part5 = start == '3', start == '5'
     for where in ('input', 'normal', 'defect'):
-      if not from_part3:
+      if not (from_part3 or from_part5):
         # 1) Ctrl+V the page never receives, then typing before its fallback runs
         prepare(drv, where)
         drv.page('clip_script', answers=[{'delay': 0, 'kind': 'text', 'text': OLD_TABLE}])
@@ -766,7 +767,7 @@ def same_box(tc, drv, report, conflict_png):
         rows = apply_and_read(tc, drv, where)
         tc.assertEqual([r[:2] for r in rows], WANT_41, rows)
         out[f'{where}_ctrlv_once'] = 'Si 41 / O 59'
-      if True:
+      if not from_part5:
         # 3) unchecked capture + a slow clipboard request + only a new line typed: still unchecked
         prepare(drv, where)
         drv.page('clip_script', answers=[{'delay': 4, 'kind': 'text', 'text': OLD_TABLE}])
@@ -798,5 +799,41 @@ def same_box(tc, drv, report, conflict_png):
         rows = apply_and_read(tc, drv, where)
         tc.assertEqual([r[:2] for r in rows], WANT_41, rows)
         out[f'{where}_discard_then_typed'] = 'Si 41 / O 59'
+      # 5) an unchecked capture is not replaced by a table coming from Ctrl+V on the capture box, the delayed
+      #    Ctrl+V fallback or 'clipboard': only its own button replaces it, then the new table goes in once
+      prepare(drv, where)
+      drv.page('clip_script', answers=[])
+      before = read_capture(drv, where, conflict_png)
+      tc.assertTrue(before['applyDisabled'], before)
+      def unchanged(how):
+          v = drv.page('inspect')[PLACES[where][4]]
+          tc.assertEqual(v['text'], before['text'], (how, v))
+          tc.assertEqual(v['state'], before['state'], (how, v))     # same columns, still unchecked
+          tc.assertTrue(v['applyDisabled'], (how, v))
+          tc.assertIn('캡처 표 버리고 직접 입력', v.get('guard') or '', (how, v))
+          drv.click(PLACES[where][3]); drv.settle(.4)                  # the locked button does nothing
+          tc.assertTrue(drv.page('inspect')[PLACES[where][4]]['open'], how)
+      drv.set_clipboard_text('Si\t41\nO\t59')
+      drv.click(PLACES[where][1] + ' .capture-box'); drv.ctrl('v'); drv.settle(1.5)
+      unchanged('Ctrl+V on the capture box')
+      drv.page('clip_script', answers=[{'delay': 0, 'kind': 'text', 'text': 'Si\t41\r\nO\t59\r\n'}])
+      drv.clear_clipboard()                                            # the page gets an empty paste: fallback
+      drv.click(PLACES[where][1] + ' .capture-box'); drv.ctrl('v'); drv.settle(1.5)
+      unchanged('Ctrl+V fallback')
+      drv.page('clip_script', answers=[{'delay': 0, 'kind': 'text', 'text': 'Si\t41\r\nO\t59\r\n'}])
+      drv.click(PLACES[where][1] + ' .capture-clip'); drv.settle(1.5)
+      unchanged("'clipboard' button")
+      drv.click(PLACES[where][2]); drv.ctrl('End'); drv.key('Enter'); drv.settle(.4)   # editing still allowed
+      v = drv.page('inspect')[PLACES[where][4]]
+      tc.assertEqual((v['text'], v['state']['confirmed'], v['applyDisabled']), (before['text'] + '\n', False, True), v)
+      drv.click(PLACES[where][1] + ' .map-discard'); drv.settle(.3)
+      drv.page('clip_script', answers=[])
+      drv.set_clipboard_text('Si\t41\nO\t59')
+      drv.click(PLACES[where][1] + ' .capture-box'); drv.ctrl('v'); drv.settle(1.5)
+      v = drv.page('inspect')[PLACES[where][4]]
+      tc.assertEqual((v['text'], v['state'], v.get('guard')), ('Si\t41\nO\t59', None, None), v)
+      rows = apply_and_read(tc, drv, where)
+      tc.assertEqual([r[:2] for r in rows], WANT_41, rows)
+      out[f'{where}_unchecked_kept_until_discard'] = 'Si 41 / O 59'
     drv.page('clip_script', answers=[])
     drv.page('go', page='input')
