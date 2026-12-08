@@ -645,3 +645,92 @@ def reopen_unconfirmed(tc, drv, report, img):
         tc.assertEqual([r[:2] for r in rows], [['Si · 규소(실리콘) / Silicon', '41'], ['O · 산소 / Oxygen', '59']], rows)
         out[f'{where}_typed'] = rows
     drv.page('go', page='input')
+
+
+# ---------------------------------------------------------------- late answers after the box was closed
+OLD_TABLE = 'Fe\t60\nO\t40'
+WANT_41 = [['Si · 규소(실리콘) / Silicon', '41'], ['O · 산소 / Oxygen', '59']]
+
+
+def open_box(drv, where):
+    drv.click(PLACES[where][0]); drv.settle(.5)
+
+
+def type_new_table(drv, where):
+    drv.click(PLACES[where][2]); drv.ctrl('a'); drv.key('Backspace')
+    drv.type('Si,41'); drv.key('Enter'); drv.type('O,59'); drv.settle(.3)
+
+
+def check_untouched_then_apply(tc, drv, where, label):
+    v = drv.page('inspect')[PLACES[where][4]]
+    tc.assertEqual((v['text'], v['state']), ('Si,41\nO,59', None), (where, label, v))
+    info = v['info'] or ''
+    tc.assertFalse('읽는 중' in info or '읽었습니다' in info or '붙여넣었습니다' in info, (where, label, info))
+    rows = apply_and_read(tc, drv, where)
+    tc.assertEqual([r[:2] for r in rows], WANT_41, (where, label, rows))
+
+
+def prepare(drv, where):
+    if where == 'input':
+        drv.page('go', page='input')
+        drv.page('setup_input', rows=[], mode='simple')
+    else:
+        drv.page('go', page='compare')
+        drv.page('compare_apply', text='Si\t46.74\nO\t53.26', target=0)
+        drv.page('compare_apply', text='Si\t40\nO\t60', target=1)
+
+
+def late_answers(tc, drv, report, image_url):
+    """클립보드 응답(글자·그림)이 늦게 와도, 닫았다 다시 연 상자의 새 표(Si 41 / O 59)를 바꾸지 않음."""
+    out = report.setdefault('late', {})
+    for where in ('input', 'normal', 'defect'):
+        for kind in ('text', 'image'):
+            for how in ('cancel', 'Escape'):
+                prepare(drv, where)
+                answer = {'delay': 4, 'kind': 'text', 'text': OLD_TABLE} if kind == 'text' else \
+                         {'delay': 4, 'kind': 'image', 'image': image_url}
+                drv.page('clip_script', answers=[answer])
+                open_box(drv, where)
+                drv.click(PLACES[where][1] + ' .capture-clip'); drv.settle(.3)
+                if how == 'cancel':
+                    drv.click(CANCEL[where])
+                else:
+                    drv.key('Escape')
+                drv.settle(.3)
+                open_box(drv, where)
+                type_new_table(drv, where)
+                drv.settle(4.5 if kind == 'text' else 8)          # the old answer arrives (and a reading would run)
+                check_untouched_then_apply(tc, drv, where, f'{kind}/{how}')
+                out[f'{where}_{kind}_{how}'] = 'Si 41 / O 59'
+        # Ctrl+V that the page never received: the 400 ms fallback must not fire into the reopened box
+        prepare(drv, where)
+        drv.page('clip_script', answers=[{'delay': 3, 'kind': 'text', 'text': OLD_TABLE}])
+        drv.clear_clipboard()
+        open_box(drv, where)
+        drv.click(PLACES[where][1] + ' .capture-box'); drv.ctrl('v'); drv.key('Escape'); drv.settle(.2)
+        open_box(drv, where)
+        type_new_table(drv, where)
+        drv.settle(4)
+        check_untouched_then_apply(tc, drv, where, 'Ctrl+V fallback')
+        out[f'{where}_ctrlv_fallback'] = 'Si 41 / O 59'
+        # typing while a capture is being read: the typing stays, the reading is stopped
+        prepare(drv, where)
+        drv.page('clip_script', answers=[{'delay': 0, 'kind': 'image', 'image': image_url}], ocr_delay=3)
+        open_box(drv, where)
+        drv.click(PLACES[where][1] + ' .capture-clip'); drv.settle(.6)
+        type_new_table(drv, where)
+        drv.settle(8)
+        v = drv.page('inspect')[PLACES[where][4]]
+        tc.assertIn('직접 입력을 시작해', v['info'] or '', v)
+        check_untouched_then_apply(tc, drv, where, 'typing during reading')
+        out[f'{where}_typing_wins'] = 'Si 41 / O 59'
+        # an ordinary clipboard import still works
+        prepare(drv, where)
+        drv.page('clip_script', answers=[{'delay': 0, 'kind': 'text', 'text': 'Si\t41\nO\t59'}])
+        open_box(drv, where)
+        drv.click(PLACES[where][1] + ' .capture-clip'); drv.settle(.6)
+        rows = apply_and_read(tc, drv, where)
+        tc.assertEqual([r[:2] for r in rows], WANT_41, (where, 'clipboard', rows))
+        out[f'{where}_clipboard'] = 'Si 41 / O 59'
+    drv.page('clip_script', answers=[])
+    drv.page('go', page='input')

@@ -161,3 +161,14 @@ def set_clipboard_image(path):
             raise OSError('SetClipboardData failed')
     finally:
         user.CloseClipboard()
+
+
+def clear_clipboard():
+    for _ in range(50):
+        if user.OpenClipboard(None):
+            break
+        time.sleep(0.1)
+    try:
+        user.EmptyClipboard()
+    finally:
+        user.CloseClipboard()
