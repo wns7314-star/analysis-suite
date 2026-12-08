@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import queue
+import math
 import threading
 import tkinter as tk
 from pathlib import Path
@@ -13,7 +14,8 @@ import group_compare as gc
 from suite import theme
 
 IMAGE_TYPES = ('*.png', '*.jpg', '*.jpeg', '*.tif', '*.tiff', '*.bmp', '*.gif', '*.webp')
-LEVEL_TAG = {'diff': 'diff', 'equiv': 'equiv', 'unclear': 'unclear', 'hold': 'hold', 'na': 'na'}
+LEVEL_TAG = {'diff': 'diff', 'equiv': 'equiv', 'unclear': 'unclear', 'pending': 'hold', 'nodelta': 'hold', 'hold': 'hold',
+             'na': 'na'}
 STATUS = {'pending': '읽기 대기', 'reading': '읽는 중…', 'failed': '읽기 실패'}
 
 
@@ -330,7 +332,7 @@ class GroupPanel:
                                 '-' if r['difference'] is None else f"{r['difference']:+.3g}",
                                 '-' if not ci else f"{gc.num(ci[0], 2)} ~ {gc.num(ci[1], 2)}",
                                 '-' if r.get('delta') is None else f"±{gc.num(r['delta'], 3)}"
-                                + ('' if r.get('delta_note') == '사용자 지정' else ' 제안'),
+                                + ('' if r.get('delta_confirmed') else ' 제안(미확인)'),
                                 pv(r['p']) + ('' if r.get('p_adj') is None or r.get('p_adj') == r['p'] else f" ({pv(r['p_adj'])})"),
                                 stat(r['normal']), stat(r['defect']), r['unit'], len(r.get('excluded') or []) or ''),
                         tags=(LEVEL_TAG[r['level']],))
@@ -397,7 +399,7 @@ class GroupPanel:
         current = (result or {}).get('delta')
         text = simpledialog.askstring(
             '실무 임계값 Δ', f"{item['order']}. {self.name(item)} ({item['unit']})\n"
-            '이만큼 이내의 차이는 실무상 같은 것으로 봅니다 (예: 공정 규격 폭, 측정 반복성).\n'
+            f"이만큼 이내의 차이는 실무상 같은 것으로 봅니다 (예: 공정 규격 폭, 측정 반복성). 단위: {item['unit']}\n"
             + (f"현재 {gc.num(current, 4)} {item['unit']} · {(result or {}).get('delta_note', '')}\n" if current else '')
             + '비우면 제안값으로 돌아갑니다.',
             initialvalue='' if current is None else gc.num(current, 6), parent=self.frame)
@@ -405,12 +407,14 @@ class GroupPanel:
             return
         text = text.strip().lstrip('±').replace(',', '.')
         deltas = self.state.setdefault('deltas', {})
+        for m in [item['id'], *item.get('members', ())]:     # one Δ per measurement, kept under its readings
+            deltas.pop(m, None)
         if not text:
-            deltas.pop(item['id'], None)
+            pass
         else:
             try:
                 value = float(text)
-                if not value > 0 or value == float('inf'):
+                if not math.isfinite(value) or value <= 0:
                     raise ValueError
             except ValueError:
                 self.status.set(f'0보다 큰 숫자를 입력하세요: {text}')
