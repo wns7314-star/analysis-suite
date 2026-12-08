@@ -24,6 +24,7 @@ checks/test_comparison.py
 checks/test_data_accuracy.py
 checks/test_data_analysis.py
 checks/test_metrology.py
+checks/test_mutation_harness.py
 checks/test_packaging.py
 checks/test_user_flow.py
 modules/comparison/comparison_data.py

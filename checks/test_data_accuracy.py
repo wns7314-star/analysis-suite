@@ -157,16 +157,20 @@ class GroupReadings(unittest.TestCase):
         from test_comparison import entry
         with tempfile.TemporaryDirectory() as t:
             es = [entry("normal", "A.png", [(11, "nm", 400, 120), (101, "nm", 700, 400)], t),
-                  entry("normal", "B.png", [(12, "nm", 405, 118), (99, "nm", 690, 405), (55, "nm", 770, 400)], t),
+                  entry("normal", "B.png", [(12, "nm", 405, 118), (99, "nm", 700, 405), (55, "nm", 760, 400)], t),
                   entry("normal", "C.png", [(11.4, "nm", 402, 121), (100.5, "nm", 699, 402)], t),
-                  entry("defect", "D.png", [(11.6, "nm", 398, 122), (180, "nm", 748, 398)], t),
+                  entry("defect", "D.png", [(11.6, "nm", 398, 122), (180, "nm", 702, 398)], t),
                   entry("defect", "E.png", [(11.2, "nm", 398, 125), (100, "nm", 698, 395)], t)]
             items, values, _ = gc.align(es, 0)
             depth = self.item_of(items, values, 0, 101)
+            self.assertIn(depth["key"], values[3])
             edits = {}
             gc.set_edit(edits, es[3], depth, values, 3, 101.0)      # D's reading confirmed as Depth = 101
             names = {depth["id"]: "Depth"}
-            items, values, _ = gc.align(es, 1)                     # B as reference: D's reading joins B's 55 item
+            # D read again with its second mark where B's 55 is (same reading, same identity), B as reference:
+            # the reading now belongs with B's 55 item, and the Depth confirmation must not come with it
+            es[3]["detections"][1]["box"][0] = 760
+            items, values, _ = gc.align(es, 1)
             other = self.item_of(items, values, 1, 55)
             self.assertIn(3, [i for i in range(len(es)) if other["key"] in values[i]])
             for it in items:
@@ -532,18 +536,47 @@ class ReadingStates(unittest.TestCase):
     """판독: 원본 검증 → 후보 매칭 → 승인 또는 재확인/미매칭 → 보고.  어떤 파일에서도 미확인 상태가 빠지지 않음."""
 
     def test_near_dimensions_keep_their_order(self):
-        from measurement_ocr_v2 import export_excel
+        self.near(template=False)
+
+    def test_near_dimensions_keep_their_order_with_an_unnamed_template(self):
+        self.near(template=True)
+
+    def near(self, template):
+        from measurement_ocr_v2 import export_excel, create_template_from_result
         with tempfile.TemporaryDirectory() as d:
             d = Path(d)
             a, b = picture(d / "A.png", 50), picture(d / "B.png", 70)
             rs = [scan(a, [(10, 200, 300), (100, 230, 300)]), scan(b, [(11, 218, 300), (101, 248, 300)])]
-            export_excel(rs, d / "근접.xlsx")
+            export_excel(rs, d / "근접.xlsx", template=create_template_from_result(rs[0]) if template else None)
             book, by, avg, cols = table(d / "근접.xlsx")
+            self.assertEqual(len(cols), 2, cols)
             first, second = cols[:2]
             self.assertEqual((by["A.png"][first], by["B.png"][first]), (10, 11))
             self.assertEqual((by["A.png"][second], by["B.png"][second]), (100, 101))
             self.assertAlmostEqual(avg[first], 10.5)
             self.assertAlmostEqual(avg[second], 100.5)
+            states = {r[2].rsplit("|", 1)[1] + "@" + Path(r[2].split("|")[0]).name: r[5]
+                      for r in book["판독 상태"].iter_rows(min_row=2, values_only=True)}
+            self.assertEqual(set(states.values()), {"승인"})
+
+    def test_names_reserved_first_and_unnamed_points_never_share_a_column(self):
+        from measurement_ocr_v2 import export_excel, create_template_from_result
+        for template in (False, True):
+            with self.subTest(template=template), tempfile.TemporaryDirectory() as d:
+                d = Path(d)
+                a, b = picture(d / "A.png", 50), picture(d / "B.png", 70)
+                rs = [scan(a, [(10, 200, 300), (100, 230, 300), (5, 500, 100), (6, 600, 100)], names={3: "H1", 4: "H2"}),
+                      # B: H1/H2 swapped places and everything moved by 18 px
+                      scan(b, [(11, 218, 300), (101, 248, 300), (7, 618, 100), (8, 518, 100)], names={3: "H1", 4: "H2"})]
+                export_excel(rs, d / "섞임.xlsx", template=create_template_from_result(rs[0]) if template else None)
+                book, by, avg, cols = table(d / "섞임.xlsx")
+                h1 = next(c for c in cols if c.startswith("H1"))
+                h2 = next(c for c in cols if c.startswith("H2"))
+                self.assertEqual((by["B.png"][h1], by["B.png"][h2]), (7, 8))          # by name, not by place
+                rest = [c for c in cols if c not in (h1, h2)]
+                self.assertEqual(sorted((by["A.png"][c], by["B.png"][c]) for c in rest), [(10, 11), (100, 101)])
+                keys = [r[1] for r in book["판독 상태"].iter_rows(min_row=2, values_only=True) if "B.png" in r[2]]
+                self.assertEqual(len(keys), len(set(keys)))                           # one column, one reading
 
     def test_two_equally_good_placements_hold_the_average(self):
         from measurement_ocr_v2 import export_excel
@@ -635,6 +668,89 @@ class ReadingStates(unittest.TestCase):
             self.assertNotIn("11.475", texts)
             self.assertNotIn("100.625", texts)
             self.assertIn("승인 전 판독 2개는 평균에서 뺌", texts)
+
+    def saved_case(self, d):
+        from measurement_ocr_v2 import export_excel
+        case = Project.create(d, "저장 뒤")
+        a, b = picture(d / "A.png", 60), picture(d / "B.png", 90)
+        case.add_inputs([a, b])
+        out = case.output_dir("ocr") / "측정값.xlsx"
+        export_excel([scan(a, [(456.7, 200, 300)]), scan(b, [(510, 200, 300)])], out)
+        return case, a, b, out
+
+    def three_places(self, case):
+        """(photo ledger rows+average, OCR sheet rows+average, slide text) of a fresh report and deck."""
+        from openpyxl import load_workbook
+        from suite.case_pptx import build_pptx
+        book = load_workbook(cr.build_report(case), data_only=True)
+        heads, rows, average = ledger(book)
+        col = next((h for h in heads if h and h.endswith("(nm)")), None)   # no column: nothing to show at all
+        photo = {name: r[0].get(col) for name, r in rows.items()}, (average or {}).get(col)
+        sheet = book["측정값 (OCR)"]
+        ocr = {r[1]: r[2] for r in sheet.iter_rows(min_row=3, values_only=True) if r[1] and r[1] != "평균"}
+        ocr_avg = next(r[2] for r in sheet.iter_rows(min_row=3, values_only=True) if r[1] == "평균")
+        return photo, (ocr, ocr_avg), " ".join(slide_texts(build_pptx(case)))
+
+    def test_original_replaced_after_saving_leaves_every_report(self):
+        with tempfile.TemporaryDirectory() as d:
+            case, a, b, out = self.saved_case(Path(d))
+            picture(a, 200)                                 # A replaced after the OCR Excel was saved
+            (photo, photo_avg), (ocr, ocr_avg), slides = self.three_places(case)
+            self.assertAlmostEqual(photo_avg, 510)
+            self.assertAlmostEqual(ocr_avg, 510)             # not 483.35
+            self.assertFalse(isinstance(photo["A.png"], (int, float)))
+            self.assertFalse(isinstance(ocr["A.png"], (int, float)))
+            self.assertIn(cr.RECHECK, str(ocr["A.png"]))
+            self.assertNotIn("456.7", slides)
+            self.assertIn("510", slides)
+
+    def test_reordered_rows_keep_their_own_originals(self):
+        from openpyxl import load_workbook
+        with tempfile.TemporaryDirectory() as d:
+            case, a, b, out = self.saved_case(Path(d))
+            book = load_workbook(out)
+            sheet = book["측정 데이터"]
+            r2 = [c.value for c in sheet[2]]
+            r3 = [c.value for c in sheet[3]]
+            for col, (x, y) in enumerate(zip(r2, r3), 1):    # A and B rows trade places, nothing else changes
+                sheet.cell(2, col).value, sheet.cell(3, col).value = y, x
+            book.save(out)
+            (photo, photo_avg), (ocr, ocr_avg), slides = self.three_places(case)
+            self.assertEqual((photo["A.png"], photo["B.png"]), (456.7, 510))
+            self.assertEqual((ocr["A.png"], ocr["B.png"]), (456.7, 510))
+
+    def test_edited_number_doubled_id_and_old_files_are_not_approved(self):
+        from openpyxl import load_workbook
+        with tempfile.TemporaryDirectory() as d:
+            case, a, b, out = self.saved_case(Path(d))
+            book = load_workbook(out)
+            sheet = book["측정 데이터"]
+            row = next(r for r in range(2, 4) if sheet.cell(r, 2).value == "A.png")
+            col = next(c for c in range(1, sheet.max_column + 1) if str(sheet.cell(1, c).value).endswith("(nm)"))
+            sheet.cell(row, col).value = 999.0                  # a number typed over the reading
+            book.save(out)
+            (photo, photo_avg), (ocr, ocr_avg), slides = self.three_places(case)
+            self.assertNotEqual(photo["A.png"], 999.0)
+            self.assertAlmostEqual(photo_avg, 510)
+            self.assertNotIn("999", slides)
+        with tempfile.TemporaryDirectory() as d:
+            case, a, b, out = self.saved_case(Path(d))
+            book = load_workbook(out)
+            states = book["판독 상태"]
+            first = [c.value for c in states[2]]
+            states.append(first)                               # the same reading ID twice
+            book.save(out)
+            (photo, photo_avg), (ocr, ocr_avg), slides = self.three_places(case)
+            doubled = next(n for n in ("A.png", "B.png") if Path(str(first[2]).split("|")[0]).name == n)
+            self.assertFalse(isinstance(photo[doubled], (int, float)))
+        with tempfile.TemporaryDirectory() as d:
+            case, a, b, out = self.saved_case(Path(d))
+            book = load_workbook(out)
+            del book["판독 상태"]                              # an export from before reading states
+            book.save(out)
+            (photo, photo_avg), (ocr, ocr_avg), slides = self.three_places(case)
+            self.assertFalse(any(isinstance(v, (int, float)) for v in photo.values()))
+            self.assertFalse(any(isinstance(v, (int, float)) for v in ocr.values()))
 
     def test_several_records_gathered_into_one_file_are_not_picked(self):
         from test_user_flow import fake_ocr_workbook

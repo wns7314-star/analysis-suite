@@ -46,6 +46,9 @@ jobs:
           MUTATION_BUDGET_S: "1500"
         run: |
           $t = [Diagnostics.Stopwatch]::StartNew()
+          # both directions of the copy check, with the runtime that lives under this repository (./runtime)
+          ./runtime/python.exe -I -X utf8 checks/test_mutation_harness.py
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           ./runtime/python.exe -X utf8 checks/mutations.py
           $code = $LASTEXITCODE
           Write-Output ("MUTATION_STEP_SECONDS {0:N0} (step limit 30 min, runner budget 1500 s)" -f $t.Elapsed.TotalSeconds)

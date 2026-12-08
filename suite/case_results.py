@@ -109,45 +109,161 @@ def read_ocr_table(path):
                     values[names[i]] = (cell.value, cell.number_format)
             rows.append(dict(sample=str(first or ""), file=str(cells[file_col].value or ""), values=values,
                              line=cells[0].row, source=None))
-        # which original each row was read from (path, SHA-256 when read, frame); older exports have none
+        ident = []
         if "원본 식별" in book.sheetnames:
-            ident = {}
             for cells in book["원본 식별"].iter_rows(min_row=2, values_only=True):
                 if cells and isinstance(cells[0], (int, float)) and len(cells) >= 6 and cells[3] and cells[4]:
-                    ident[int(cells[0])] = dict(path=str(cells[3]), sha256=str(cells[4]), frame=int(cells[5] or 1))
-            for row in rows:
-                row["source"] = ident.get(row["line"])
-        # each reading's state (승인 · 재확인 · 미매칭): only approved numbers are values; the rest stay visible as
-        # 재확인 and are never used as a value or in an average.  An export without states approves nothing.
-        approved = {}
-        for row in rows:
-            row["review"] = OrderedDict()
+                    ident.append(dict(line=int(cells[0]), name=str(cells[2] or ""), path=str(cells[3]),
+                                      sha256=str(cells[4]), frame=int(cells[5] or 1)))
+        states = []
         if READING_SHEET in book.sheetnames:
             for cells in book[READING_SHEET].iter_rows(min_row=2, values_only=True):
-                if not cells or not isinstance(cells[0], (int, float)):
-                    continue
-                line, header, state = int(cells[0]), str(cells[1] or ""), str(cells[5] or "")
-                approved.setdefault(line, {})
-                if header:
-                    approved[line][header] = (state == "승인", str(cells[6] or state))
-        for row in rows:
-            marks = approved.get(row["line"])
-            for header in list(row["values"]):
-                ok, why = (marks or {}).get(header, (False, "판독 상태 기록 없음" if marks is None else "판독 상태 없음"))
-                if not ok:
-                    row["review"][header] = (row["values"].pop(header)[0], why)
+                if cells and len(cells) >= 6 and cells[2]:
+                    states.append(dict(header=str(cells[1] or ""), rid=str(cells[2]), state=str(cells[5] or ""),
+                                       value=cells[3] if isinstance(cells[3], (int, float)) else None,
+                                       unit=str(cells[4] or ""), why=str((cells[6] if len(cells) > 6 else "") or "")))
+        reconnect(rows, ident, states, has_states=READING_SHEET in book.sheetnames)
         return headers, rows
     finally:
         book.close()
 
 
-def latest_ocr(project):
+def _unit_key(text):
+    t = str(text or "").strip().replace("μ", "µ").replace("um", "µm").casefold()
+    return t
+
+
+def _header_unit(header):
+    m = re.search(r"\(([^()]*)\)\s*$", header)
+    return m[1] if m else ""
+
+
+def _to_review(row, header, why):
+    value = row["values"].pop(header)[0]
+    row["review"][header] = (value, why)
+
+
+def reconnect(rows, ident, states, has_states=True):
+    """Each row of 측정 데이터 back to the reading records it came from — by identity, never by row number:
+    the file name names the candidates in 원본 식별 (path · SHA-256 when read · frame); a candidate fits only when
+    every number in the row has exactly one record in 판독 상태 with that reading's original (판독 ID = path|SHA|d#),
+    the same column heading, the same value and the same unit.  One fitting original: its approved readings are
+    values, the rest 재확인 with their reason.  None or several (rows re-sorted with look-alike values, an edited
+    cell, a lost or doubled reading ID): every number of the row goes to 재확인.  An export without states or
+    identities approves nothing."""
+    from collections import Counter, defaultdict
+    counts = Counter(s["rid"] for s in states)
+    by_source = defaultdict(list)
+    for st in states:
+        by_source[st["rid"].rsplit("|", 1)[0]].append(st)
+    taken = set()
+    for row in rows:
+        row["review"] = OrderedDict()
+        row["source"] = None
+        if not has_states or not ident:
+            why = "판독 상태 기록 없음 (이전 형식) · 재확인" if not has_states else "원본 식별 기록 없음 · 재확인"
+            for header in list(row["values"]):
+                _to_review(row, header, why)
+            continue
+        fits = []
+        for n, c in enumerate(ident):
+            if n in taken or c["name"].casefold() != row["file"].casefold():
+                continue
+            readings = by_source.get(f"{c['path']}|{c['sha256']}", [])
+            match = {}
+            for header, (value, _) in row["values"].items():
+                hit = [st for st in readings if st["header"] == header and st["value"] is not None
+                       and abs(st["value"] - value) <= 1e-9 * max(1.0, abs(value))
+                       and _unit_key(st["unit"]) == _unit_key(_header_unit(header))]
+                if len(hit) != 1:
+                    break
+                match[header] = hit[0]
+            else:
+                fits.append((n, c, match))
+        if len(fits) != 1:
+            why = ("행을 판독 기록에 다시 연결할 수 없음 (값·원본이 맞는 기록이 "
+                   + ("없음" if not fits else "여럿") + ") · 재확인")
+            for header in list(row["values"]):
+                _to_review(row, header, why)
+            continue
+        n, c, match = fits[0]
+        taken.add(n)
+        row["source"] = dict(path=c["path"], sha256=c["sha256"], frame=c["frame"])
+        for header in list(row["values"]):
+            st = match[header]
+            if counts[st["rid"]] != 1:
+                _to_review(row, header, "판독 ID가 중복됨 · 재확인")
+            elif st["state"] != "승인":
+                _to_review(row, header, (st["why"] or st["state"]) + " · " + st["state"])
+
+
+def verify_current(rows, images):
+    """Each reconnected row against the originals as they are now (path, SHA-256, frame 1 = the photo).  A row
+    whose original changed, is gone, or can be several files — or two rows that land on one file — keeps no
+    approved value: everything goes to 재확인 with the reason.  row['target']: the image key it belongs to."""
+    keys = {image_key(p): Path(p) for p in images}
+    shas = {}
+
+    def sha(key):
+        if key not in shas:
+            try:
+                shas[key] = file_sha256(keys[key])
+            except OSError:
+                shas[key] = None
+        return shas[key]
+
+    def demote(row, why):
+        for header in list(row["values"]):
+            _to_review(row, header, why)
+
+    targets = {}
+    for row in rows:
+        row["target"] = None
+        src = row.get("source")
+        if not src:
+            continue
+        key = image_key(src["path"])
+        if Path(src["path"]).exists():
+            try:
+                now = file_sha256(src["path"])
+            except OSError:
+                now = None
+            if now != src["sha256"]:
+                demote(row, f"원본이 판독 뒤 바뀜 · {RECHECK}")
+                row["changed"] = key
+                continue
+            if int(src.get("frame") or 1) != 1:
+                demote(row, f"{src['frame']}번째 프레임 값 · 사진(1번째)과 다름 · {RECHECK}")
+                continue
+            row["target"] = key if key in keys else None
+        else:
+            same = [k for k in keys if sha(k) == src["sha256"]]
+            if len(same) == 1 and int(src.get("frame") or 1) == 1:
+                row["target"] = same[0]
+            else:
+                demote(row, ("원본과 같은 파일이 여럿 · 어느 것인지 모름" if same else "원본을 찾을 수 없음") + f" · {RECHECK}")
+                continue
+        if row["target"]:
+            targets.setdefault(row["target"], []).append(row)
+    for target, group in targets.items():
+        paths = {r["source"]["path"] for r in group}
+        if len(paths) > 1:
+            for r in group:
+                demote(r, f"원본 기록 {len(paths)}개가 이 파일 하나로 모임 · 어느 값인지 모름 · {RECHECK}")
+                r["target"] = None
+    return rows
+
+
+def latest_ocr(project, images=None):
+    """The newest OCR export, its rows reconnected to their reading records and checked against the originals as
+    they are now: the one verified reading list the photo ledger, the OCR sheet and the slides all use."""
     for path in reversed(_files(project, "ocr", "*.xlsx")):
         try:
             headers, rows = read_ocr_table(path)
         except Exception:
             continue
         if rows:
+            verify_current(rows, image_inputs(project) if images is None else images)
             return path, headers, rows
     return None, [], []
 
@@ -220,8 +336,10 @@ def measurement_records(project):
     headers.extend(ocr_headers)
     for row in ocr_rows:
         src = row.get("source") or {}
+        review = row.get("review") or OrderedDict()
         records.append(dict(source="OCR", path=src.get("path"), sha256=src.get("sha256"), frame=src.get("frame", 1),
-                            values=row["values"], review=row.get("review") or OrderedDict(), name=row["file"]))
+                            values=row["values"], review=review, name=row["file"],
+                            issue=next((why for _, why in review.values()), "")))
     latest = {}
     for record in metrology_records(project):  # oldest first: a later record of the same original version replaces
         key = (image_key(record.get("source_path", "")), record.get("source_sha256"), record.get("frame_1based", 1))
@@ -287,7 +405,8 @@ def link_values(records, images):
         else:
             for key, path in keys.items():   # an export without its originals recorded: name only is not enough
                 if path.name.casefold() == str(record.get("name", "")).casefold():
-                    note(key, f"{record['source']} 결과에 원본 식별 정보가 없음 · {RECHECK}")
+                    note(key, f"{record['source']} · {record['issue']}" if record.get("issue")
+                         else f"{record['source']} 결과에 원본 식별 정보가 없음 · {RECHECK}")
         if target is None:
             out.unlinked.append(record)
             continue
@@ -694,8 +813,8 @@ def write_ledger(workbook, images, values_by_file, headers, *, title="사진·�
                 if key not in formats:
                     formats[key] = workbook.add_format({"border": 1, "valign": "vcenter", "num_format": key})
                 sheet.write_number(row, col, value, formats[key])
-            elif header in waiting:     # read but not approved: shown as text, never a number or in the average
-                sheet.write_string(row, col, f"{RECHECK} ({waiting[header][0]:g})", wait)
+            elif header in waiting:     # read but not approved: its reason, never a number or in the average
+                sheet.write_string(row, col, f"{RECHECK} · {waiting[header][1]}"[:120], wait)
             else:
                 sheet.write_blank(row, col, None, cell)
     if ordered and used:
@@ -847,7 +966,7 @@ def build_report(project, titles=None, purpose=None):
                             fmts.setdefault(fmt, book.add_format({"border": 1, "num_format": fmt or "General"}))
                             o.write_number(r_i, c_i, value, fmts[fmt])
                         elif header in rec.get("review", {}):
-                            o.write_string(r_i, c_i, f"{RECHECK} ({rec['review'][header][0]:g})", cell)
+                            o.write_string(r_i, c_i, f"{RECHECK} · {rec['review'][header][1]}"[:120], cell)
                 last = len(ocr_rows) + 2
                 o.write(last, 1, "평균", head)
                 for c_i, header in enumerate(ocr_headers, 2):

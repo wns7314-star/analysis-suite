@@ -1582,136 +1582,41 @@ def _match_to_template(
     *,
     maximum_distance: float = 0.25,
 ) -> tuple[dict[str, MeasurementDetection], list[MeasurementDetection]]:
+    """Screen order by the template, by the same rule as the Excel columns: exact names reserved first, the rest
+    by one checked shift (place_unnamed).  A placement with a problem places nothing (those points stay unordered
+    at the end of their group, for the user to check)."""
     assignments: dict[str, MeasurementDetection] = {}
-    used_detections: set[int] = set()
-    used_points: set[int] = set()
-
-    # A unique OCR point name is stronger evidence than image position.
-    for point_index, point in enumerate(points):
+    used: set[str] = set()
+    taken: set[int] = set()
+    for point in points:
         key = point_name_key(point.point_name)
         if not key:
             continue
-        candidates = [
-            (
-                math.dist(
-                    (point.x_norm, point.y_norm), detection.center_normalized
-                ),
-                detection_index,
-            )
-            for detection_index, detection in enumerate(detections)
-            if detection_index not in used_detections
-            and point_name_key(detection.point_name) == key
-            and (point.group_key or measurement_group(point.expected_unit))
-            in ("unknown", detection.group_key)
-        ]
-        if not candidates:
-            continue
-        _, detection_index = min(candidates)
-        detection = detections[detection_index]
-        detection.column_key = point.slot_id
-        assignments[point.slot_id] = detection
-        used_points.add(point_index)
-        used_detections.add(detection_index)
-
-    pairs: list[tuple[float, int, int]] = []
-    for point_index, point in enumerate(points):
-        if point_index in used_points:
-            continue
-        point_group = point.group_key or measurement_group(point.expected_unit)
-        for detection_index, detection in enumerate(detections):
-            if detection_index in used_detections:
-                continue
-            if point_group != "unknown" and detection.group_key != point_group:
-                continue
-            # A different explicit point name is not a missing template point.
-            if (point_name_key(point.point_name) and point_name_key(detection.point_name)
-                    and point_name_key(point.point_name) != point_name_key(detection.point_name)):
-                continue
-            distance = math.dist(
-                (point.x_norm, point.y_norm), detection.center_normalized
-            )
-            if distance <= maximum_distance:
-                pairs.append((distance, point_index, detection_index))
-    for _, point_index, detection_index in sorted(pairs):
-        if point_index in used_points or detection_index in used_detections:
-            continue
-        point = points[point_index]
-        detection = detections[detection_index]
-        detection.column_key = point.slot_id
-        assignments[point.slot_id] = detection
-        used_points.add(point_index)
-        used_detections.add(detection_index)
-    unmatched = [
-        detection
-        for index, detection in enumerate(detections)
-        if index not in used_detections
-    ]
+        group = point.group_key or measurement_group(point.expected_unit)
+        candidates = [(math.dist((point.x_norm, point.y_norm), d.center_normalized), n)
+                      for n, d in enumerate(detections)
+                      if n not in taken and point_name_key(d.point_name) == key and group in ("unknown", d.group_key)]
+        if candidates:
+            _, n = min(candidates)
+            detections[n].column_key = point.slot_id
+            assignments[point.slot_id] = detections[n]
+            used.add(point.slot_id)
+            taken.add(n)
+    pool = [ExportColumn(key=p.slot_id, display_order=p.order, x_norm=p.x_norm, y_norm=p.y_norm, label=p.label,
+                         expected_unit=p.expected_unit, point_name="",
+                         group_key=p.group_key or measurement_group(p.expected_unit), points=[])
+            for p in points if not point_name_key(p.point_name) and p.slot_id not in used]
+    rest = [d for n, d in enumerate(detections) if n not in taken and not point_name_key(d.point_name)]
+    plan = place_unnamed(rest, pool)
+    if not plan.problem:
+        for d in rest:
+            column = plan.mapping.get(d.detection_id)
+            if column is not None:
+                d.column_key = column.key
+                assignments[column.key] = d
+                taken.add(next(n for n, x in enumerate(detections) if x is d))
+    unmatched = [d for n, d in enumerate(detections) if n not in taken]
     return assignments, unmatched
-
-
-MOVE_TOLERANCE = 0.05
-
-
-def follow_moved_layout(results: Sequence[ImageScanResult], columns: Sequence[ExportColumn]) -> None:
-    """Dimension lines that all moved together must not swap columns.
-
-    Columns are matched by place; when an image's values line up with the columns far better after one common
-    shift (another field of view, a cropped capture), they follow that shift — their order is kept — and each of
-    them is marked for a check (review_required).  A value the shift leaves without a column keeps its own place
-    when it is free, else it is left without a column and marked, but it is never dropped (it stays in the
-    detection list)."""
-    every = {c.key: (c.x_norm, c.y_norm, c.group_key or measurement_group(c.expected_unit)) for c in columns}
-    holders = {}
-    for i, result in enumerate(results):
-        for d in result.included_detections:
-            if d.column_key:
-                holders.setdefault(d.column_key, set()).add(i)
-    for i, result in enumerate(results):
-        # places set by the other images only: a column this image alone created is no reference for it
-        anchors = {k: v for k, v in every.items() if holders.get(k, set()) - {i}}
-        # an exact point name decides the column; a position correction never overrides it
-        cells = [d for d in result.included_detections if d.column_key and not point_name_key(d.point_name)]
-        if not cells or not anchors:
-            continue
-
-        def match(dx, dy):
-            pairs = []
-            for d in cells:
-                cx, cy = d.center_normalized
-                for key, (ax, ay, group) in anchors.items():
-                    if group and d.group_key and group != d.group_key:
-                        continue
-                    dist = math.hypot(cx - dx - ax, cy - dy - ay)
-                    if dist <= MOVE_TOLERANCE:
-                        pairs.append((dist, d.detection_id, key))
-            used_d, used_k, out, total = set(), set(), {}, 0.0
-            for dist, did, key in sorted(pairs):
-                if did in used_d or key in used_k:
-                    continue
-                used_d.add(did); used_k.add(key); out[did] = key; total += dist
-            return (len(out), -total), out
-
-        shifts = {(0.0, 0.0)}
-        for d in cells:
-            cx, cy = d.center_normalized
-            for ax, ay, _ in anchors.values():
-                shifts.add((cx - ax, cy - ay))
-        best = max(shifts, key=lambda sh: match(*sh)[0])
-        (n_best, _), moved = match(*best)
-        (n_still, _), _ = match(0.0, 0.0)
-        if n_best <= n_still or all(d.column_key == moved.get(d.detection_id) for d in cells if d.detection_id in moved):
-            continue
-        taken = set(moved.values())
-        for d in cells:
-            if d.detection_id in moved:
-                d.column_key = moved[d.detection_id]
-                d.review_required = True
-                d.note = (d.note + "; " if d.note else "") + "치수선 위치가 함께 이동 · 순서 확인 필요"
-            else:
-                if d.column_key in taken:
-                    d.column_key = ""
-                d.review_required = True
-                d.note = (d.note + "; " if d.note else "") + "이동 보정 후 칸이 겹침 · 미배정 (전체 검출 목록에 남음)"
 
 
 def changed_originals(results: Sequence[ImageScanResult]) -> set[int]:
@@ -1729,7 +1634,7 @@ def changed_originals(results: Sequence[ImageScanResult]) -> set[int]:
     return out
 
 
-PLACE_TOLERANCE = 0.02     # normalized distance a point may differ from its column after the common shift
+PLACE_TOLERANCE = 0.04     # normalized distance a point may differ from its column after the common shift
 
 
 @dataclass
@@ -1739,6 +1644,7 @@ class Placement:
     residual: float = 0.0
     moved: bool = False
     problem: str = ""
+    displaced: set = field(default_factory=set)   # left out by the shift, yet sitting on a column where it stands
 
 
 def place_unnamed(detections: Sequence[MeasurementDetection], columns: Sequence[ExportColumn]) -> Placement:
@@ -1764,7 +1670,7 @@ def place_unnamed(detections: Sequence[MeasurementDetection], columns: Sequence[
         for d in detections:
             cx, cy = d.center_normalized
             for column in columns:
-                if column.group_key != d.group_key:
+                if (column.group_key or "unknown") not in ("unknown", d.group_key):
                     continue
                 ax, ay = centre(column)
                 dist = math.hypot(cx - dx - ax, cy - dy - ay)
@@ -1781,7 +1687,7 @@ def place_unnamed(detections: Sequence[MeasurementDetection], columns: Sequence[
     for d in detections:
         cx, cy = d.center_normalized
         for column in columns:
-            if column.group_key == d.group_key:
+            if (column.group_key or "unknown") in ("unknown", d.group_key):
                 ax, ay = centre(column)
                 shifts.add((round(cx - ax, 6), round(cy - ay, 6)))
     tried = []
@@ -1803,6 +1709,9 @@ def place_unnamed(detections: Sequence[MeasurementDetection], columns: Sequence[
         (p1[0] - p2[0]) * (c1[0] - c2[0]) < 0 and abs(p1[0] - p2[0]) > PLACE_TOLERANCE
         or (p1[1] - p2[1]) * (c1[1] - c2[1]) < 0 and abs(p1[1] - p2[1]) > PLACE_TOLERANCE
         for i, (p1, c1) in enumerate(placed) for (p2, c2) in placed[i + 1:])
+    if out.moved:
+        still, _ = try_shift(0.0, 0.0)
+        out.displaced = {k for k in still if k not in mapping}
     if rivals:
         out.problem = "위치 매칭이 둘 이상 가능 · 순서 확인 필요"
     elif order_broken:
@@ -1815,7 +1724,10 @@ def place_unnamed(detections: Sequence[MeasurementDetection], columns: Sequence[
 def assign_export_columns(
     results: Sequence[ImageScanResult],
     template: MeasurementTemplate | None,
+    *,
+    moved_review: bool = False,
 ) -> list[ExportColumn]:
+    """moved_review: a placement that needed a shift is also sent for a check (the comparison tool's rule)."""
     selected = [result for result in results if result.selected and not result.error]
     columns: list[ExportColumn] = []
     template_points = (
@@ -1837,32 +1749,31 @@ def assign_export_columns(
             )
         )
 
-    unmatched_by_result: list[tuple[ImageScanResult, list[MeasurementDetection]]] = []
+    # One rule for every image, with or without a template:
+    #   1) an exact point name is reserved for the column of that name (never moved by a position correction);
+    #   2) the remaining unnamed points share one checked shift (place_unnamed) over the unnamed columns —
+    #      the template's unnamed points first, then the columns earlier images opened;
+    #   3) a point without a column opens a new one; one column never takes two points of one image.
+    extra_columns: list[ExportColumn] = []
     for result in selected:
         detections = result.included_detections
         for detection in detections:
             detection.column_key = ""
-        _, unmatched = _match_to_template(detections, template_points)
-        unmatched_by_result.append((result, unmatched))
-
-    extra_columns: list[ExportColumn] = []
-    for _, detections in unmatched_by_result:
         used_keys: set[str] = set()
         named = [d for d in detections if point_name_key(d.point_name)]
         unnamed = [d for d in detections if not point_name_key(d.point_name)]
-        # 1) a point name is matched to the column of exactly that name, never by position
         for detection in named:
             point = detection.center_normalized
             name_key = point_name_key(detection.point_name)
-            candidates = [
-                (math.dist((column.x_norm, column.y_norm), point), column)
-                for column in extra_columns
-                if column.key not in used_keys
-                and point_name_key(column.point_name) == name_key
-                and column.group_key == detection.group_key
-            ]
-            candidates.sort(key=lambda item: item[0])
-            column = candidates[0][1] if candidates else None
+            same = [c for c in columns + extra_columns
+                    if point_name_key(c.point_name) == name_key
+                    and (c.group_key or measurement_group(c.expected_unit)) in ("unknown", detection.group_key)]
+            free = [c for c in same if c.key not in used_keys]
+            if same and not free:          # the same name twice in one image: neither column nor guess
+                detection.review_required = True
+                detection.note = (detection.note + "; " if detection.note else "") + "같은 이름이 이 이미지에 둘 · 열 배정 안 함"
+                continue
+            column = min(free, key=lambda c: math.dist((c.x_norm, c.y_norm), point)) if free else None
             if column is None:
                 column = ExportColumn(key=f"E{len(extra_columns) + 1}", display_order=0, x_norm=point[0],
                                       y_norm=point[1], label=detection.point_name, expected_unit=detection.unit,
@@ -1871,12 +1782,11 @@ def assign_export_columns(
             column.points.append(point)
             detection.column_key = column.key
             used_keys.add(column.key)
-        # 2) points without a name: one common shift for the whole image, checked (residual, order, uniqueness)
-        free = [c for c in extra_columns if not c.point_name and c.key not in used_keys]
-        plan = place_unnamed(unnamed, free)
+        pool = [c for c in columns + extra_columns if not c.point_name and c.key not in used_keys]
+        plan = place_unnamed(unnamed, pool)
         for detection in unnamed:
             point = detection.center_normalized
-            here = (point[0] - plan.shift[0], point[1] - plan.shift[1])   # in the first image's frame
+            here = (point[0] - plan.shift[0], point[1] - plan.shift[1])   # in the reference frame
             column = plan.mapping.get(detection.detection_id)
             if column is None:
                 column = ExportColumn(key=f"E{len(extra_columns) + 1}", display_order=0, x_norm=here[0],
@@ -1889,9 +1799,15 @@ def assign_export_columns(
             if plan.problem:
                 detection.review_required = True
                 detection.note = (detection.note + "; " if detection.note else "") + plan.problem
-            elif plan.moved:
+            elif detection.detection_id in plan.displaced:
+                detection.review_required = True
                 detection.note = ((detection.note + "; " if detection.note else "")
-                                  + f"치수선 위치가 함께 이동 · 잔차 {plan.residual:.3f} · 순서 유지 확인")
+                                  + "이동 보정 뒤 제자리 칸과 겹침 · 순서 확인 필요 (값은 남김)")
+            elif plan.moved and detection.detection_id in plan.mapping:
+                detection.review_required = detection.review_required or moved_review
+                detection.note = ((detection.note + "; " if detection.note else "")
+                                  + f"치수선 위치가 함께 이동 · 잔차 {plan.residual:.3f} · 순서 "
+                                  + ("확인 필요" if moved_review else "유지 확인"))
 
     columns.extend(extra_columns)
     if template and template.group_order:
@@ -2032,8 +1948,6 @@ def _write_workbook_cells(
             d.column_key = ""
     # 2) candidate matching over the rows whose original is the one read
     columns = assign_export_columns(kept, template)
-    if template:
-        follow_moved_layout(kept, columns)
     units = _column_units(kept, columns)
     review_count = sum(
         detection.status != "정상"

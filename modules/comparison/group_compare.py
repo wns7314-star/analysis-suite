@@ -134,7 +134,7 @@ def align(entries, reference=None):
     if not ref.included_detections:
         return [], values, None
     template = o.create_template_from_result(ref)
-    columns = o.assign_export_columns([r for _, r in pairs], template)
+    columns = o.assign_export_columns([r for _, r in pairs], template, moved_review=True)
     items = []
     for c in columns:
         group = c.group_key or o.measurement_group(c.expected_unit)
@@ -152,9 +152,9 @@ def align(entries, reference=None):
                 value *= 1000.0  # lengths are compared in nm
             j = int(d.detection_id.split('-')[1])   # this reading in its image: the measurement's own identity
             values[i][d.column_key] = dict(value=value, review=d.review_required, unit=unit,
+                                           moved='순서 확인' in (d.note or ''),
                                            box=[d.box.x, d.box.y, d.box.w, d.box.h], det=j,
                                            id=reading_id(entries[i], j))
-    _follow_moved_layout(entries, items, values, reference)
     # Each item is named after a reading, not after its place in the order (T1, T2 change with the reference
     # image): the reference image's reading in it, else the first image's.  members: every reading it holds.
     order = [reference] + [i for i in range(len(entries)) if i != reference]
@@ -174,90 +174,6 @@ def align(entries, reference=None):
     return items, values, reference
 
 
-MOVE_TOLERANCE = 0.05   # of the picture's width / height
-
-
-def _centre(entry, cell):
-    x, y, w, h = cell['box']
-    return (x + w / 2) / max(entry.get('width') or 1, 1), (y + h / 2) / max(entry.get('height') or 1, 1)
-
-
-def _kind(cell):
-    return 'angle' if cell.get('unit') == '°' else 'length'
-
-
-def _match(entry, cells, anchors, dx, dy):
-    """Readings → reference anchors after moving the readings by (-dx, -dy): one to one, nearest first."""
-    pairs = []
-    for rk, cell in cells.items():
-        cx, cy = _centre(entry, cell)
-        for ak, (ax, ay, kind) in anchors.items():
-            if kind != _kind(cell):
-                continue
-            d = math.hypot(cx - dx - ax, cy - dy - ay)
-            if d <= MOVE_TOLERANCE:
-                pairs.append((d, rk, ak))
-    used_r, used_a, out, total = set(), set(), {}, 0.0
-    for d, rk, ak in sorted(pairs):
-        if rk in used_r or ak in used_a:
-            continue
-        used_r.add(rk); used_a.add(ak); out[rk] = ak; total += d
-    return out, total
-
-
-def _follow_moved_layout(entries, items, values, reference):
-    """Dimension lines that all moved together (another field of view, a cropped capture) must not swap items.
-
-    Matching by place alone would give a moved CD the Depth's place.  For each image the readings are matched to
-    the reference image's readings after the shift that lines up most of them; when that differs from the
-    matching by place, the readings follow the shift (their order is kept) and each moved reading asks for a
-    check before it is used (review), since a changed layout is never taken on trust."""
-    ref = entries[reference]
-    anchors = {k: (*_centre(ref, c), _kind(c)) for k, c in values[reference].items()}
-    if not anchors:
-        return
-    for i, e in enumerate(entries):
-        if i == reference or not values[i]:
-            continue
-        cells = values[i]
-        shifts = {(0.0, 0.0)}
-        for cell in cells.values():
-            cx, cy = _centre(e, cell)
-            for ax, ay, kind in anchors.values():
-                if kind == _kind(cell):
-                    shifts.add((cx - ax, cy - ay))
-        def score(shift):
-            m, total = _match(e, cells, anchors, *shift)
-            return (len(m), -total), m
-        best = max(shifts, key=lambda sh: score(sh)[0])
-        (n_best, _), moved = score(best)
-        (n_still, _), _still = score((0.0, 0.0))
-        if n_best <= n_still or not moved:
-            continue
-        current = {rk: rk for rk in cells if rk in anchors}
-        if all(current.get(rk) == ak for rk, ak in moved.items()):
-            continue
-        new = {}
-        for rk, ak in moved.items():
-            new[ak] = dict(cells[rk], review=True, moved=True)
-        for rk, cell in cells.items():
-            if rk in moved:
-                continue
-            if rk not in new:
-                new[rk] = cell
-            else:   # its place went to a moved reading: it gets an item of its own, never dropped
-                extra = f'M{i}-{rk}'
-                new[extra] = dict(cell, review=True, moved=True)
-                if not any(it['key'] == extra for it in items):
-                    src = next((it for it in items if it['key'] == rk), {})
-                    items.append(dict(key=extra, order=10 ** 6, label='', group=src.get('group', 'length'),
-                                      unit=src.get('unit', cell.get('unit', ''))))
-        values[i] = new
-    used = {k for v in values for k in v}
-    items[:] = [it for it in items if it['key'] in used]
-
-
-# --------------------------------------------------------------------------- statistics
 def describe(values):
     n = len(values)
     if not n:

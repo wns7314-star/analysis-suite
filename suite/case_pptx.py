@@ -283,7 +283,7 @@ def build_pptx(project, titles=None, purpose=None):
             fmt = next((r["values"][h][1] for r in ocr_rows if h in r["values"]), "0.000")
             avg.append(_value_text(sum(nums) / len(nums), fmt) if nums else "")
         body = [[r["sample"], r["file"], *[_value_text(*r["values"][h]) if h in r["values"] else
-                                          (f"{cr.RECHECK} ({r['review'][h][0]:g})" if h in r.get("review", {}) else "")
+                                          (cr.RECHECK if h in r.get("review", {}) else "")
                                           for h in ocr_headers]]
                 for r in ocr_rows]
         waiting = sum(len(r.get("review", {})) for r in ocr_rows)

@@ -38,8 +38,8 @@ MUTATIONS = [
      "    if edit.get('item') == item['id'] or edit.get('item') in item.get('members', ()):",
      "    if True:",
      ["test_data_accuracy.GroupReadings.test_confirmation_does_not_follow_a_reading_into_another_item"]),
-    ("함께 이동한 치수선을 위치로만 매칭", "modules/comparison/group_compare.py",
-     "    _follow_moved_layout(entries, items, values, reference)\n",
+    ("함께 이동한 치수선을 확인 없이 승인 (비교 도구)", "modules/ocr/measurement_ocr_v2.py",
+     "                detection.review_required = detection.review_required or moved_review\n",
      "",
      ["test_data_accuracy.GroupReadings.test_dimension_lines_moved_together_keep_order_or_ask"]),
     ("EDS 머리글 순서 무시", "modules/eds/eds_engine.py",
@@ -86,11 +86,11 @@ MUTATIONS = [
      ["test_data_accuracy.StandaloneOCRExcel.test_changed_original_gets_neither_new_picture_nor_old_values",
       "test_data_accuracy.ReadingStates.test_changed_original_has_one_state_in_every_sheet_and_does_not_block_units"]),
     ("단독 OCR 위치만 매칭", "modules/ocr/measurement_ocr_v2.py",
-     "        plan = place_unnamed(unnamed, free)\n", "        plan = Placement()\n",
+     "        plan = place_unnamed(unnamed, pool)\n", "        plan = Placement()\n",
      ["test_data_accuracy.StandaloneOCRExcel.test_moved_lines_keep_their_order_or_ask"]),
-    ("그룹 판독 누락", "modules/comparison/group_compare.py",
-     "            if rk not in new:\n                new[rk] = cell\n            else:",
-     "            if rk not in new:\n                new[rk] = cell\n            elif False:",
+    ("그룹 판독 누락 (칸을 못 찾은 판독 버림)", "modules/ocr/measurement_ocr_v2.py",
+     "            if column is None:\n                column = ExportColumn(key=f\"E{len(extra_columns) + 1}\", display_order=0, x_norm=here[0],",
+     "            if column is None:\n                continue\n                column = ExportColumn(key=f\"E{len(extra_columns) + 1}\", display_order=0, x_norm=here[0],",
      ["test_data_accuracy.GroupReadingsAccounted"]),
     ("EDS 공통 상태 불일치", "suite/case_results.py",
      "item.get(\"presence\") in (\"both\", None)", "item.get(\"presence\") == \"common\"",
@@ -112,12 +112,13 @@ MUTATIONS = [
      "                pass",
      ["test_data_accuracy.ReadingStates.test_near_dimensions_keep_their_order"]),
     ("정확한 이름 매칭 덮어쓰기", "modules/ocr/measurement_ocr_v2.py",
-     "        cells = [d for d in result.included_detections if d.column_key and not point_name_key(d.point_name)]",
-     "        cells = [d for d in result.included_detections if d.column_key]",
-     ["test_data_accuracy.ReadingStates.test_exact_names_win_over_a_position_shift"]),
+     "        unnamed = [d for d in detections if not point_name_key(d.point_name)]",
+     "        unnamed = list(detections)",
+     ["test_data_accuracy.ReadingStates.test_exact_names_win_over_a_position_shift",
+      "test_data_accuracy.ReadingStates.test_names_reserved_first_and_unnamed_points_never_share_a_column"]),
     ("확인 상태 누락 (승인 전 판독을 값으로)", "suite/case_results.py",
-     "                if not ok:\n                    row[\"review\"][header]",
-     "                if False:\n                    row[\"review\"][header]",
+     "            elif st[\"state\"] != \"승인\":",
+     "            elif False:",
      ["test_data_accuracy.ReadingStates.test_integrated_excel_and_slides_use_only_approved_readings"]),
     ("소수점 앞 0 무시 (0,125를 천 단위로)", "modules/statistics_tool/data_input.py",
      "GROUPED = re.compile(r\"^\\s*[+-]?[1-9]\\d{0,2}(?:,\\d{3})+",
@@ -131,6 +132,19 @@ MUTATIONS = [
      "        for name in RUNTIME_REQUIRED:\n            data = read(name)",
      "        for name in ():\n            data = read(name)",
      ["test_packaging.FinalZip.test_whole_zip_passes_and_any_missing_piece_fails_by_name"]),
+    ("템플릿 보정 생략 (템플릿 열은 위치 그대로)", "modules/ocr/measurement_ocr_v2.py",
+     "        pool = [c for c in columns + extra_columns if not c.point_name and c.key not in used_keys]",
+     "        pool = [c for c in extra_columns if not c.point_name and c.key not in used_keys]",
+     ["test_data_accuracy.ReadingStates.test_near_dimensions_keep_their_order_with_an_unnamed_template"]),
+    ("보고 시 원본 재검증 생략", "suite/case_results.py",
+     "            verify_current(rows, image_inputs(project) if images is None else images)\n",
+     "",
+     ["test_data_accuracy.ReadingStates.test_original_replaced_after_saving_leaves_every_report"]),
+    ("행 번호만으로 승인 복구", "suite/case_results.py",
+     "            if n in taken or c[\"name\"].casefold() != row[\"file\"].casefold():",
+     "            if n in taken or c[\"line\"] != row[\"line\"]:",
+     ["test_data_accuracy.ReadingStates.test_reordered_rows_keep_their_own_originals"]),
+
 ]
 
 
@@ -145,9 +159,7 @@ def child(root, tests=(), imports=()):
     env = {k: v for k, v in os.environ.items() if k != "PYTHONPATH"}
     env.update(PYTHONDONTWRITEBYTECODE="1", ANALYSIS_PRELAUNCH="0")
     cmd = [sys.executable, "-I", "-B", "-X", "utf8", str(root / "checks" / "mutation_child.py"), "--root", str(root),
-           "--checks", str(root / "checks"), "--report", str(report)]
-    for part in ("suite", "modules", "tools", "checks"):    # the original's code: the runtime and stdlib may live there too
-        cmd += ["--forbid", str(BASE / part)]
+           "--checks", str(root / "checks"), "--report", str(report), "--original", str(BASE)]
     for name in imports:
         cmd += ["--import", name]
     proc = subprocess.run(cmd + list(tests), cwd=root / "checks", env=env, capture_output=True, text=True,
@@ -208,7 +220,8 @@ def main():
         print(f"MUTATION copy root · {copy}")
         print(f"MUTATION copy checks · {copy / 'checks'}")
         files, outside, info = probe(copy)
-        print(f"MUTATION child · {info.get('executable')} · sys.path {info.get('sys_path')}")
+        print(f"MUTATION child · {info.get('executable')} · sys.path {info.get('sys_path')} · "
+              f"runtime modules {info.get('runtime_modules')} (e.g. {info.get('runtime_sample', [''])[:1]})")
         print("MUTATION product modules · " + " · ".join(files))
         if outside:
             print("MUTATION 복사본 밖·누락: " + "; ".join(outside))
@@ -217,7 +230,8 @@ def main():
         code, out, info = run(tests, copy)
         loaded = sorted(f for n, f in info["loaded"].items() if n.startswith("test_"))
         print(f"MUTATION baseline (no change) · {'통과' if code == 0 else '실패'} · 검사 {len(tests)}개 · "
-              f"검사 파일 {len(loaded)}개 모두 복사본: {all(Path(f).is_relative_to(copy.resolve()) for f in loaded)}")
+              f"검사 파일 {len(loaded)}개 모두 복사본: {all(Path(f).is_relative_to(copy.resolve()) for f in loaded)} · "
+              f"원본 코드 로드 {len(info.get('outside') or [])}건")
         if code != 0:
             print(out[-3000:])
             return 2
@@ -237,6 +251,8 @@ def main():
                 code, out, info = run(checks, copy)
             finally:
                 file.write_text(text, "utf-8")
+            if info.get("outside"):
+                print(f"MUTATION {name} · 원본 코드가 섞임: " + "; ".join(info["outside"][:3]))
             result = verdict(code, out)
             missed += result != "검출"
             failed = [line for line in out.splitlines() if line.startswith(("FAIL:", "ERROR:"))]

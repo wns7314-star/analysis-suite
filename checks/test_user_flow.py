@@ -66,7 +66,12 @@ def fake_ocr_workbook(path, rows, sources=None, states=None):
                     state, why = (states or {}).get((r - 1, header), ("승인", ""))
                     marks.write_number(line, 0, r + 1)
                     marks.write(line, 1, header)
-                    marks.write(line, 2, f"{name}|d{line}")
+                    if sources:
+                        src = Path(sources[name]) if not isinstance(sources, (list, tuple)) else Path(sources[r - 1])
+                        rid = f"{src.resolve()}|{hashlib.sha256(src.read_bytes()).hexdigest()}|d{line}"
+                    else:
+                        rid = f"{name}|d{line}"
+                    marks.write(line, 2, rid)
                     marks.write_number(line, 3, value)
                     marks.write(line, 4, unit)
                     marks.write(line, 5, state)

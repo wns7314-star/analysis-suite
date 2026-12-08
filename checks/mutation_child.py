@@ -5,7 +5,11 @@ sys.path.  So the child is told where the copy's checks and project root are, pu
 named checks, and records — in this same run — which files the checks and the product modules were loaded from.
 Any of them coming from outside the copy (for example the original repository) makes the run invalid.
 
-    python mutation_child.py --root COPY --checks COPY/checks --report OUT.json [--forbid ORIGINAL] test ...
+    python -I mutation_child.py --root COPY --checks COPY/checks --report OUT.json --original REPO test ...
+
+Only the original's own code is forbidden (REPO/checks, modules, suite, tools and the entry points start.py,
+run_module.py): the interpreter's standard library and dependencies may live anywhere, even under REPO (the CI
+copies the portable runtime there) — they are recorded apart, as 'runtime'.
 """
 import argparse
 import json
@@ -15,6 +19,8 @@ import unittest
 from pathlib import Path
 
 PRODUCT = ("suite", "modules", "tools")
+ORIGINAL_CODE = ("checks", "modules", "suite", "tools")
+ENTRY_POINTS = ("start.py", "run_module.py")
 
 
 def main(argv=None):
@@ -22,7 +28,7 @@ def main(argv=None):
     ap.add_argument("--root", required=True)
     ap.add_argument("--checks", required=True)
     ap.add_argument("--report", required=True)
-    ap.add_argument("--forbid", action="append", default=[])
+    ap.add_argument("--original", help="the repository the copy was made from: its code must not be loaded")
     ap.add_argument("--import", dest="imports", action="append", default=[])
     ap.add_argument("tests", nargs="*")
     a = ap.parse_args(argv)
@@ -40,8 +46,11 @@ def main(argv=None):
         suite = unittest.defaultTestLoader.loadTestsFromNames(a.tests)
         result = unittest.TextTestRunner(stream=sys.stderr, verbosity=1).run(suite)
         code = 0 if result.wasSuccessful() else 1
-    loaded, outside = {}, []
-    forbid = [Path(f).resolve() for f in a.forbid]
+    loaded, outside, runtime = {}, [], []
+    forbid = []
+    if a.original:
+        original = Path(a.original).resolve()
+        forbid = [original / d for d in ORIGINAL_CODE] + [original / f for f in ENTRY_POINTS]
     for name, mod in list(sys.modules.items()):
         f = getattr(mod, "__file__", None)
         if not f:
@@ -49,12 +58,15 @@ def main(argv=None):
         p = Path(f).resolve()
         if p.is_relative_to(root):
             part = p.relative_to(root).parts[0]
-            if part in PRODUCT or part == "checks":
+            if part in PRODUCT or part == "checks" or part in ENTRY_POINTS:
                 loaded[name] = str(p)
-        elif any(p.is_relative_to(x) for x in forbid):
+        elif any(p == x or p.is_relative_to(x) for x in forbid):
             outside.append(f"{name} → {p}")
+        else:
+            runtime.append(str(p))
     Path(a.report).write_text(json.dumps(dict(root=str(root), checks=str(checks), executable=sys.executable,
                                               sys_path=sys.path[:4], loaded=loaded, outside=outside,
+                                              runtime_modules=len(runtime), runtime_sample=sorted(runtime)[:3],
                                               import_errors=failed),
                                          ensure_ascii=False, indent=1), "utf-8")
     if outside:
