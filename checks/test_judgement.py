@@ -432,6 +432,15 @@ class Round2(unittest.TestCase):
         self.assertIn("설계 미확정", r["test"]["state"])
         self.assertNotIn(verdict(r)["label"], ("차이 있음", "실무적으로 동등"))
         self.assertFalse(r["chart"]["independent"])
+        from unittest import mock
+        from matplotlib.axes import Axes
+        for independent, drawn in ((False, False), (True, True)):    # the 95% CI bars only over independent units
+            rr = run(dataset(["ID", "구분", "CD (nm)"], rows), GROUP, ["CD (nm)"], x="구분", independent=independent,
+                     unit="nm", delta="2")
+            with mock.patch.object(Axes, "errorbar", autospec=True) as bars:
+                for kind in choices(rr):
+                    render(rr, kind)
+            self.assertEqual(bars.called, drawn, independent)
         with tempfile.TemporaryDirectory() as d:
             kind = choices(r)[0]
             html = (export(Project.create(d, "미확정"), r, render(r, kind), kind) / "분석보고서.html").read_text("utf-8")
