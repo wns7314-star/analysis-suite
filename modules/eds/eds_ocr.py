@@ -212,15 +212,21 @@ def number_of(text):
 
 
 def role_of(header):
+    """Column role from its header text: element / mass / norm_mass / norm_atomic / skip / None (not known)."""
     h = header.casefold().replace(" ", "")
-    if re.search(r"sigma|error|err\.?|σ|±|ratio|apparent|series|line|^an$|^z$|^k$|cps|count|intensity|net", h):
+    if not h:
+        return None
+    if re.search(r"sigma|error|err\.|σ|±|ratio|apparent|series|line|cps|count|intensity|netto|^net|k-?ratio", h):
         return "skip"
-    if re.search(r"element|^el\.?$|원소", h):
+    # atomic number column: At. No., AN, Z, Ordnungszahl
+    if re.search(r"^at\.?no\.?|atomicno|^an\.?$|^z$|^no\.?$|ordnungs", h):
+        return "skip"
+    if re.search(r"^el(e|i|é)m|^eiem|^elm|element|^el\.?$|원소|^elt\.?$", h):
         return "element"
-    if "norm" in h and re.search(r"mass|wt|weight|질량", h):
-        return "norm_mass"
     if re.search(r"atom|at\.?%|at\.\]|\[at|^at$|원자", h):
         return "norm_atomic"
+    if "norm" in h or "정규" in h:
+        return "norm_mass"
     if re.search(r"unn|mass|wt|weight|conc|질량|함량", h):
         return "mass"
     return None
@@ -267,123 +273,314 @@ def _lines(items):
     return rows
 
 
-def _header(lines):
-    """Find the header line(s): returns [(x0, x1, role, text)] cells, or None."""
-    for i, line in enumerate(lines[:8]):
-        cells = [(it[0], it[2], role_of(it[4]), it[4]) for it in line["items"]]
-        roles = [c[2] for c in cells if c[2] not in (None,)]
-        if sum(r in FIELDS for r in roles) >= 1 and (len(roles) >= 2 or any(r == "element" for r in roles)):
-            # A header can wrap onto the next line ("Norm. mass" / "Concentration/%").
-            if i + 1 < len(lines) and not any(element_of(it[4]) for it in lines[i + 1]["items"][:1]) \
-                    and not any(number_of(it[4]) is not None for it in lines[i + 1]["items"]):
-                for it in lines[i + 1]["items"]:
-                    for k, (a, b, role, text) in enumerate(cells):
-                        if min(b, it[2]) - max(a, it[0]) > 0:
-                            merged = text + " " + it[4]
-                            cells[k] = (min(a, it[0]), max(b, it[2]), role_of(merged) or role, merged)
-                            break
-                return cells, i + 2
-            return cells, i + 1
-    return None, 0
+ROLE_LABEL = {"mass": "Mass", "norm_mass": "Norm. mass", "norm_atomic": "Norm. atomic"}
+
+
+def _clusters(spans):
+    """Group (x0, x1, payload) spans that overlap horizontally into columns, left to right."""
+    out = []
+    for x0, x1, payload in sorted(spans, key=lambda t: t[0]):
+        if out and x0 <= out[-1]["x1"] + 1:
+            c = out[-1]
+            c["x1"] = max(c["x1"], x1)
+            c["items"].append(payload)
+        else:
+            out.append(dict(x0=x0, x1=x1, items=[payload]))
+    for c in out:
+        c["cx"] = (c["x0"] + c["x1"]) / 2
+    return out
+
+
+def _is_data_line(toks):
+    """An element word and (mostly) numbers after it.  Header words such as '(1 sigma)' or '[%]' do not count."""
+    numbers = sum(number_of(t["text"]) is not None and not t["text"].startswith("(") for t in toks)
+    if not numbers or numbers < 0.5 * (len(toks) - 1):
+        return False
+    if any(number_of(t["text"]) is None and element_of(t["text"]) for t in toks) or toks[0]["text"] in ("0", "o", "0K"):
+        return True
+    # a blurred symbol ('!S', 'AI') among the numbers: the element is read again from the picture
+    return numbers >= 2 and any(_blurred(t["text"]) for t in toks)
+
+
+def _blurred(text):
+    return number_of(text) is None and len(text) <= 3 and re.search(r"[A-Za-z]", text) is not None \
+        and not re.search(r"[\[\]%().:]", text)
+
+
+def _header_columns(header_lines):
+    """Header boxes of the lines above the data, stacked boxes (wrapped headers) joined into one column each."""
+    spans = []
+    for k, line in enumerate(header_lines):
+        for it in line["items"]:
+            spans.append((it[0], it[2], (k, it[0], it[4])))
+    cols = _clusters(spans)
+    for c in cols:
+        c["text"] = " ".join(t for _, _, t in sorted(c["items"]))
+        c["role"] = role_of(c["text"])
+    return cols
+
+
+def _split_header_words(header_lines):
+    """Same, but with every OCR box cut into words: for boxes that ran several headers together."""
+    spans = []
+    for k, line in enumerate(header_lines):
+        for n, it in enumerate(line["items"]):
+            for t in _tokens([it]):
+                spans.append((t["x0"], t["x1"], (k, t["x0"], t["text"]), (k, n)))
+    return spans
+
+
+def _map_headers(data_cols, header_lines):
+    """Header text for each data column, using the header names AND their positions.
+    Returns a list (one per data column) of header text or None when it cannot be told."""
+    if not header_lines:
+        return [None] * len(data_cols)
+    hcols = _header_columns(header_lines)
+    n = len(data_cols)
+    centers = [c["cx"] for c in data_cols]
+
+    def window(i):
+        lo = centers[i - 1] if i > 0 else -1e9
+        hi = centers[i + 1] if i + 1 < n else 1e9
+        return lo, hi
+    # 1) as many header columns as data columns, each lying between its neighbours: pair them in order
+    if len(hcols) == n and all(window(i)[0] < h["cx"] < window(i)[1] for i, h in enumerate(hcols)):
+        return [h["text"] for h in hcols]
+    # 2) otherwise (header boxes run together, or a header missing): split the header into words and cut the
+    #    word sequence, left to right, into one group per data column so that the groups read as known
+    #    column names AND lie over their columns.  A group that does not read as one name stays unknown.
+    units = sorted(_split_header_words(header_lines), key=lambda u: ((u[0] + u[1]) / 2, u[2][0]))
+    m = len(units)
+    spacing = statistics.median([centers[i + 1] - centers[i] for i in range(n - 1)]) if n > 1 else 100.0
+    kinds = [c.get("kind", "number") for c in data_cols]
+
+    def group_text(a, b):
+        return " ".join(t for _, _, t in sorted(u[2] for u in units[a:b]))
+
+    names_in_box = {}
+    for u in units:
+        names_in_box[u[3]] = names_in_box.get(u[3], 0) + (role_of(u[2][2]) in ("element", "mass", "norm_atomic", "skip"))
+
+    def cut_inside(at):
+        """A cut between two words of one OCR box that holds a single column name."""
+        return 0 < at < m and units[at - 1][3] == units[at][3] and names_in_box[units[at][3]] < 2
+
+    def score(a, b, i):
+        if a == b:
+            return 0.0
+        text = group_text(a, b)
+        role = role_of(text)
+        cx = sum((u[0] + u[1]) / 2 for u in units[a:b]) / (b - a)
+        value = -2.0 * abs(cx - centers[i]) / spacing
+        anchors = sum(role_of(u[2][2]) in ("element", "mass", "norm_atomic") for u in units[a:b])
+        if anchors >= 2:
+            value -= 4.0 * (anchors - 1)
+        value -= 6.0 * (cut_inside(a) + cut_inside(b))
+        if role is None:
+            value -= 1.0
+        elif kinds[i] == "element":
+            value += 4.0 if role == "element" else -6.0
+        else:
+            value += -6.0 if role == "element" else 4.0
+        return value
+    NEG = float("-inf")
+    best = [[NEG] * (n + 1) for _ in range(m + 1)]
+    back = [[0] * (n + 1) for _ in range(m + 1)]
+    best[0][0] = 0.0
+    for i in range(1, n + 1):
+        for b in range(m + 1):
+            for a in range(b + 1):
+                if best[a][i - 1] == NEG:
+                    continue
+                v = best[a][i - 1] + score(a, b, i - 1)
+                if v > best[b][i]:
+                    best[b][i], back[b][i] = v, a
+    out, b = [None] * n, m
+    for i in range(n, 0, -1):
+        a = back[b][i]
+        text = group_text(a, b)
+        out[i - 1] = text or None
+        b = a
+    return out
 
 
 def read_table(items, image=None):
-    """OCR items → dict(rows, mode, text, warnings, header).  image lets unclear element cells be read again."""
+    """OCR items → dict(rows, columns, unresolved, mode, text, warnings, header, lines).
+
+    Columns are found from the header NAMES and the POSITIONS of the header and of the numbers.  A number
+    column whose header cannot be read or matched is NOT guessed from its order: its values stay out of
+    the rows and the column is listed in `columns` with role None for the user to assign (or capture again)."""
     lines = _lines(items)
-    header, start = _header(lines)
-    warnings = []
-    rows = []
-    low = []
-    for line in lines[start:]:
+    data = []
+    for k, line in enumerate(lines):
         toks = _tokens(line["items"])
-        if not toks:
+        if not toks or any(t["text"].casefold().strip(":") in TOTAL_WORDS for t in toks[:2]):
             continue
-        if any(t["text"].casefold().strip(":") in TOTAL_WORDS for t in toks[:2]):
+        if _is_data_line(toks):
+            data.append((k, line, toks))
+    if not data:
+        raise OCRError("이미지에서 원소와 함유량을 찾지 못했습니다. 원소 표 부분만 선명하게 다시 캡처해 주세요.")
+    # 'O' read as zero where the element column is: that line is data too.
+    el_spans = [(t["x0"], t["x1"]) for _, _, toks in data for t in toks
+                if number_of(t["text"]) is None and (element_of(t["text"]) or _blurred(t["text"]))]
+    if el_spans:
+        lo, hi = min(a for a, _ in el_spans) - 4, max(b for _, b in el_spans) + 4
+        known = {k for k, _, _ in data}
+        for k, line in enumerate(lines):
+            toks = _tokens(line["items"])
+            if k in known or not toks or k < data[0][0] - 1:
+                continue
+            zero = [t for t in toks if t["text"] in ("0", "0K", "o") and lo <= t["cx"] <= hi]
+            blur = [t for t in toks if _blurred(t["text"]) and lo <= t["cx"] <= hi]
+            rest = sum(number_of(t["text"]) is not None for t in toks if t not in zero)
+            if (zero and rest >= 2) or (blur and rest >= 1 and toks[0] in blur):
+                for t in zero:
+                    t["text"] = "O"
+                data.append((k, line, toks))
+        data.sort(key=lambda d: d[0])
+    # Header: the lines just above the first data line (a title further up is left out).
+    first = data[0][0]
+    header_lines = []
+    h = statistics.median([it[3] - it[1] for it in items] or [10])
+    prev_cy = lines[first]["cy"]
+    for k in range(first - 1, max(-1, first - 5), -1):
+        if prev_cy - lines[k]["cy"] > h * (3.0 if not header_lines else 1.6):
+            break
+        header_lines.insert(0, lines[k])
+        prev_cy = lines[k]["cy"]
+    # Data columns from every word of the data lines.
+    spans = []
+    for r, (_, line, toks) in enumerate(data):
+        for it in line["items"]:
+            words = [t for t in toks if t["box"] == (it[0], it[2]) and t["cy"] == (it[1] + it[3]) / 2]
+            if len(words) > 1 and all(number_of(t["text"]) is None and not element_of(t["text"]) or LINE_NAMES.match(t["text"].strip("."))
+                                      for t in words[1:]) and number_of(words[0]["text"]) is None \
+                    and (LINE_NAMES.match(words[0]["text"].strip(".")) or not element_of(words[0]["text"])):
+                # one text cell ('K series', 'Line Type'): kept whole
+                whole = dict(words[0], x0=it[0], x1=it[2], cx=(it[0] + it[2]) / 2, text=" ".join(t["text"] for t in words))
+                spans.append((it[0], it[2], (r, whole)))
+            else:
+                for t in words:
+                    spans.append((t["x0"], t["x1"], (r, t)))
+    cols = _clusters(spans)
+    for c in cols:
+        words = [t for _, t in c["items"]]
+        c["numbers"] = sum(number_of(t["text"]) is not None for t in words)
+        c["elements"] = sum(number_of(t["text"]) is None and not LINE_NAMES.match(t["text"].strip(".").replace(" ", ""))
+                            and bool(element_of(t["text"]) or element_guess(t["text"]) or t["text"] in ("0", "0K")
+                                     or _blurred(t["text"]))
+                            for t in words)
+    for c in cols:
+        c["kind"] = "element" if c["elements"] > c["numbers"] else "number"
+    headers = _map_headers(cols, header_lines)
+    for c, h in zip(cols, headers):
+        c["header"] = h
+        c["role"] = role_of(h) if h else None
+    # Element column: named so, else the one holding the most element words.
+    named = [c for c in cols if c["role"] == "element"]
+    el_col = named[0] if named else max(cols, key=lambda c: (c["elements"] - c["numbers"], -c["x0"]))
+    num_cols = [c for c in cols if c is not el_col and c["numbers"] >= max(1, (c["numbers"] + c["elements"]) * 0.6)]
+    warnings, low, rows, values = [], [], [], []
+    for r, (_, line, toks) in enumerate(data):
+        words = [t for rr, t in el_col["items"] if rr == r]
+        if not words:
             continue
-        # element: first token (or first two: 'Si K' is fine, 'Oxygen' etc.)
-        zero_as_o = toks[0]["text"] in ("0", "o", "O0", "0K")  # 'O' is often read as zero
-        if (number_of(toks[0]["text"]) is not None and not zero_as_o) \
-                or not any(number_of(t["text"]) is not None for t in toks[1:]):
-            continue
-        el = element_of(toks[0]["text"])
-        used = 1
-        first = line["items"][0]
-        if image is not None and len(toks[0]["text"]) <= 3:
-            # Element symbols are short: check every one on its own crop.
-            again, score = reread(image, _token_box(first, toks[0]))
+        word = words[0]
+        el = element_of(word["text"]) if word["text"] not in ("0", "0K") else "O"
+        if image is not None and len(word["text"]) <= 3:
+            src = next((it for it in line["items"] if it[0] - 1 <= word["x0"] and word["x1"] <= it[2] + 1), line["items"][0])
+            again, score = reread(image, _token_box(src, word))
             if again and again != el:
                 if el is not None or score < 0.9:
                     low.append(again)
                 el = again
         if el is None:
-            el = element_guess(toks[0]["text"])
+            el = element_guess(word["text"])
             if el is None:
                 continue
             low.append(el)
-        while used < len(toks) and LINE_NAMES.match(toks[used]["text"].strip(".")):
-            used += 1  # line names after the element: Si K, O K series, Fe Ka
-        nums = [(t, number_of(t["text"])) for t in toks[used:]]
-        nums = [(t, v) for t, v in nums if v is not None]
-        if not nums:
+        vals = []
+        for c in num_cols:
+            here = [t for rr, t in c["items"] if rr == r and number_of(t["text"]) is not None]
+            if len(here) == 1:
+                vals.append(number_of(here[0]["text"]))
+                if here[0]["score"] < 0.85:
+                    low.append(el)
+            else:
+                vals.append(None)
+        if all(v is None for v in vals):
             continue
-        row = dict(element=el, mass=None, norm_mass=None, norm_atomic=None)
-        if header:
-            fields = [c for c in header if c[2] in FIELDS]
-            for t, v in nums:
-                inside = [c for c in header if c[0] - 4 <= t["cx"] <= c[1] + 4]
-                cell = inside[0] if inside else min(header, key=lambda c: abs((c[0] + c[1]) / 2 - t["cx"]))
-                if cell[2] in FIELDS and row[cell[2]] is None:
-                    row[cell[2]] = v
-                    if t["score"] < 0.85:
-                        low.append(el)
-            if not fields:
-                header = None
-        if not header:
-            values = [v for t, v in nums]
-            if values and float(values[0]).is_integer() and Z.get(el) == int(values[0]) and len(values) > 1:
-                values = values[1:]  # Bruker 'AN' column
-            for f, v in zip(("mass", "norm_mass", "norm_atomic") if len(values) >= 3 else
-                            ("mass", "norm_atomic") if len(values) == 2 else ("mass",), values):
-                row[f] = v
-            if any(t["score"] < 0.85 for t, _ in nums):
-                low.append(el)
-        if row["mass"] is None and row["norm_mass"] is not None:
-            row["mass"] = row["norm_mass"]
-        if row["mass"] is None and row["norm_atomic"] is None:
-            continue
-        rows.append(row)
+        rows.append(el)
+        values.append(vals)
     if not rows:
         raise OCRError("이미지에서 원소와 함유량을 찾지 못했습니다. 원소 표 부분만 선명하게 다시 캡처해 주세요.")
-    if not header:
-        warnings.append("표 머리글(Element, Wt%, Atomic% 등)을 찾지 못해 숫자 순서로 열을 추정했습니다. 값을 꼭 확인하세요.")
+    columns = []
+    for k, c in enumerate(num_cols):
+        col = [v[k] for v in values]
+        role = c["role"]
+        note = ""
+        present = [v for v in col if v is not None]
+        if present and all(float(v).is_integer() and Z.get(e) == int(v) for e, v in zip(rows, col) if v is not None):
+            role, note = "skip", "원자번호"
+        columns.append(dict(header=c["header"] or "", role=role, values=col, note=note))
+    # The same concentration named twice: neither is taken on trust.
+    for f in FIELDS:
+        same = [c for c in columns if c["role"] == f]
+        if len(same) > 1:
+            for c in same:
+                c["role"] = None
+                c["note"] = "같은 이름의 열이 여러 개"
+    unresolved = [c for c in columns if c["role"] is None]
+    if not any(c["role"] in FIELDS for c in columns):
+        warnings.append("농도 열의 머리글(Mass·Norm. mass·Atom 등)을 읽지 못했습니다. 숫자 순서로 채우지 않았으니 "
+                        "아래에서 각 열이 무엇인지 지정하거나, 머리글까지 포함해 다시 캡처하세요.")
+    elif unresolved:
+        warnings.append(f"머리글을 확인하지 못한 숫자 열 {len(unresolved)}개는 비워 두었습니다. 필요하면 아래에서 열을 지정하세요.")
     seen, dup = set(), []
-    for r in rows:
-        if r["element"] in seen:
-            dup.append(r["element"])
-        seen.add(r["element"])
+    for e in rows:
+        if e in seen:
+            dup.append(e)
+        seen.add(e)
     if dup:
         warnings.append("같은 원소가 두 번 읽혔습니다: " + ", ".join(dict.fromkeys(dup)) + " — 한 행을 지워 주세요.")
+    result = assemble(rows, columns)
     for f, name in (("mass", "Mass"), ("norm_atomic", "Atomic")):
-        vals = [r[f] for r in rows if r[f] is not None]
+        vals = [r[f] for r in result["rows"] if r[f] is not None]
         if vals and any(v < 0 or v > 100 for v in vals):
             warnings.append(f"{name} 값 중 0~100%를 벗어난 값이 있습니다. 소수점이 빠졌는지 확인하세요.")
         if len(vals) == len(rows) and f == "norm_atomic" and abs(sum(vals) - 100) > 1.5:
             warnings.append(f"Atomic 합계가 {sum(vals):.2f}%입니다. 빠진 원소나 잘못 읽은 값이 없는지 확인하세요.")
     if low:
         warnings.append("글자가 흐려 확인이 필요한 행: " + ", ".join(dict.fromkeys(low)))
-    has_norm = any(r["norm_mass"] is not None or r["norm_atomic"] is not None for r in rows)
-    mode = "advanced" if has_norm else "simple"
+    result.update(elements=rows, columns=columns, unresolved=bool(unresolved) or not any(c["role"] in FIELDS for c in columns),
+                  warnings=warnings, header=[c["header"] for c in cols if c.get("header")],
+                  lines=[" | ".join(it[4] for it in line["items"]) for line in lines][:60])
+    return result
+
+
+def assemble(elements, columns):
+    """Rows and box text from the columns the way they are assigned (only real values: nothing copied
+    from one field to another)."""
+    rows = []
+    for i, e in enumerate(elements):
+        row = dict(element=e, mass=None, norm_mass=None, norm_atomic=None)
+        for c in columns:
+            if c["role"] in FIELDS and c["values"][i] is not None:
+                row[c["role"]] = c["values"][i]
+        rows.append(row)
+    used = [f for f in FIELDS if any(c["role"] == f for c in columns)]
+    mode = "advanced" if any(f != "mass" for f in used) else "simple"
 
     def cell(v):
         return "" if v is None else f"{v:g}"
-    if has_norm:
+    if mode == "advanced":
         text = "Element\tMass\tNorm. mass\tNorm. atomic\n" + "\n".join(
             f"{r['element']}\t{cell(r['mass'])}\t{cell(r['norm_mass'])}\t{cell(r['norm_atomic'])}" for r in rows)
-    else:
+    elif used:
         text = "Element\tMass\n" + "\n".join(f"{r['element']}\t{cell(r['mass'])}" for r in rows)
-    return dict(rows=rows, mode=mode, text=text, warnings=warnings,
-                header=[c[3] for c in header] if header else [],
-                lines=[" | ".join(it[4] for it in line["items"]) for line in lines][:60])
+    else:
+        text = ""      # nothing assigned yet: no numbers go into the box by guess
+    return dict(rows=rows, mode=mode, text=text)
 
 
 def read_image(data):

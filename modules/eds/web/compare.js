@@ -37,7 +37,7 @@
    <div class="cmp-fields"><label>공정<select data-context="stage">${options(config.stages,s.context.stage)}</select></label><label>가속전압 / kV<input data-context="kv" inputmode="decimal" value="${esc(s.context.kv)}" placeholder="예: 10"></label><label>기판<select data-context="substrate">${options(['미지정','유리','Si','폴리머','금속','없음'],s.context.substrate)}</select></label><label>코팅<select data-context="coating">${options(['미지정','없음','Carbon','Au/Pd','Pt','기타'],s.context.coating)}</select></label><label>라인 · 설비 / Lot<input data-context="process" maxlength="160" value="${esc(s.context.process)}"></label></div><label class="note-label">측정 메모<input data-context="note" maxlength="2000" value="${esc(s.context.note)}"></label>${s.context.exclude?`<p class="warning">이전 제외 가정: ${esc(s.context.exclude)}. 비교는 전체 조성 기준입니다.</p>`:''}</details>`;
   updateSums(host,s);
  }
- function rowHTML(r,i,s){const e=getElement(r.element||'');return `<tr data-row="${i}"><td><input class="cmp-element" data-field="element" list="elements" autocomplete="off" aria-label="원소 선택" value="${esc(e?.label||r.element||'')}" placeholder="Si · 규소 / Silicon"></td>${fields.map(f=>`<td><input data-field="${f}" aria-label="${f}" inputmode="decimal" ${s.mode==='simple'&&f!=='mass'?'readonly':''} value="${esc(r[f]??'')}" placeholder="${s.mode==='simple'&&f!=='mass'?'자동':'값'}"></td>`).join('')}<td><button data-action="remove-row" data-row-index="${i}" aria-label="원소 행 삭제">×</button></td></tr>`;}
+ function rowHTML(r,i,s){const e=getElement(r.element||'');return `<tr data-row="${i}"><td><input class="cmp-element" data-field="element" role="combobox" aria-autocomplete="list" autocomplete="off" aria-label="원소 선택" value="${esc(e?.label||r.element||'')}" placeholder="Si · 규소 / Silicon"></td>${fields.map(f=>`<td><input data-field="${f}" aria-label="${f}" inputmode="decimal" ${s.mode==='simple'&&f!=='mass'?'readonly':''} value="${esc(r[f]??'')}" placeholder="${s.mode==='simple'&&f!=='mass'?'자동':'값'}"></td>`).join('')}<td><button data-action="remove-row" data-row-index="${i}" aria-label="원소 행 삭제">×</button></td></tr>`;}
  function updateSums(host,s){
   const data=s.rows.filter(r=>r.element||r.mass!==''&&r.mass!=null);
   const total=data.reduce((v,r)=>v+(numeric(r.mass)??0),0);
@@ -134,7 +134,10 @@
   if(action==='basis'){C.basis=b.dataset.value;renderComparison();}
   if(action==='save-history'){await api('comparison_save',{id:C.result.result_id});C.dirty=false;$('#cmp-save-status').textContent='비교 이력 저장 완료';await loadCmpHistory();toast('정상부와 모든 불량부를 비교 이력에 저장했습니다.');}
   if(action==='export'){const f=await api('comparison_export',{id:C.result.result_id,format:b.dataset.format});finishExport(f);}
-  if(action==='single'){const a=b.dataset.id===C.result.normal.sample_id?C.result.normal:C.result.comparisons.find(c=>c.sample_id===b.dataset.id).analysis;populate(a.input.rows,a.input.mode,a.context);$('#basis').value=a.input.basis;go('input');await run();}
+  if(action==='single'){const a=b.dataset.id===C.result.normal.sample_id?C.result.normal:C.result.comparisons.find(c=>c.sample_id===b.dataset.id).analysis;
+   // the individual sample page may hold the user's own work: ask before it is replaced (취소·Esc: nothing changes)
+   if(!(await replacement()))return;
+   populate(a.input.rows,a.input.mode,a.context);$('#basis').value=a.input.basis;dirty=false;go('input');await run();}
  }
  async function initComparison(){
   await window.edsReady;

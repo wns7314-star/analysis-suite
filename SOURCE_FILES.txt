@@ -5,6 +5,7 @@ BUILD_WINDOWS.cmd
 CHECK_WINDOWS.cmd
 README.md
 SOURCE_FILES.txt
+checks/eds_real_flow.py
 checks/real_input.py
 checks/samples/Comparison/A_Normal.png
 checks/samples/Comparison/B_Defect.png
