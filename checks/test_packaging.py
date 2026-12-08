@@ -53,7 +53,7 @@ class FinalZip(unittest.TestCase):
             if name != "checks/release_files.json":
                 (out / name).parent.mkdir(parents=True, exist_ok=True)
                 (out / name).write_bytes(b"stand-in " + name.encode())
-        (out / "runtime/python312._pth").write_text(pth or b.PTH, "ascii")
+        (out / "runtime/python312._pth").write_bytes((pth or b.PTH).replace("\n", "\r\n").encode("ascii"))  # as on Windows
         for name in absent:                     # never built: missing from the manifest as well as the ZIP
             (out / name).unlink()
         files = {q.relative_to(out).as_posix(): hashlib.sha256(q.read_bytes()).hexdigest()

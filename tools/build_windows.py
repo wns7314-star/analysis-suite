@@ -139,7 +139,8 @@ def verify_zip(archive, root=ROOT, prefix="AnalysisSuite/", listing=None):
             elif name != "checks/release_files.json" and name not in listed:
                 problems.append(f"{name}: 배포 목록(release_files.json)에 없음")
         pth = read("runtime/python312._pth")
-        if pth is not None and pth.decode("ascii", "replace") != PTH:
+        # written with write_text on Windows: CRLF line ends there; the lines are what count
+        if pth is not None and pth.decode("ascii", "replace").replace("\r\n", "\n") != PTH:
             problems.append("runtime/python312._pth: 빌드 때와 다름")
     if problems:
         raise PackagingError("최종 ZIP 검증 실패:\n  " + "\n  ".join(problems))
