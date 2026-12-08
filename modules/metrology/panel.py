@@ -596,7 +596,7 @@ class Metrology:
                                                 defaultextension=kind,filetypes=types)
             if not target:return None
         try:
-            saved=save_image(self.raster,self.draft,target)
+            saved=save_image(self.raster,self.draft,target,[self.path],self.project)
         except (OSError,ValueError,OverflowError) as exc:
             self.note.set(f'이미지 저장 실패 · {exc}');return None
         try:

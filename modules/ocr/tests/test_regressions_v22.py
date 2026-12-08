@@ -156,7 +156,7 @@ class SimpleExcelTests(unittest.TestCase):
             export_excel(self.results(), p)
             verify_xlsx(p)
             values, names, root = workbook_values(p)
-        self.assertEqual(names, ["측정 데이터", "전체 검출 목록"])
+        self.assertEqual(names, ["측정 데이터", "전체 검출 목록", "원본 식별"])
         self.assertEqual([values[x] for x in ["A1", "B1", "C1"]], ["시료번호", "파일명", "H1 (nm)"])
         self.assertEqual(values["C2"], 10)
         self.assertEqual(values["C3"], 12)
@@ -240,7 +240,7 @@ class SimpleExcelTests(unittest.TestCase):
             export_excel(self.results(), p, compact=False)
             verify_xlsx(p)
             values, names, root = workbook_values(p)
-        self.assertEqual(len(names), 4)
+        self.assertEqual(len(names), 5)   # + 원본 식별
         self.assertEqual(values["C1"], "데이터 이미지")
         self.assertEqual(values["D4"], 11)
 

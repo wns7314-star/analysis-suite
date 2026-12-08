@@ -17,6 +17,7 @@ from datetime import datetime
 from pathlib import Path
 
 from .core import BASE, IMAGE_TYPES
+from .safe_output import check_output
 
 STEPS = [
     # (group label, tool id) - the order a structure analysis usually follows.
@@ -105,7 +106,16 @@ def read_ocr_table(path):
                 cell = cells[i] if i < len(cells) else None
                 if cell is not None and isinstance(cell.value, (int, float)):
                     values[names[i]] = (cell.value, cell.number_format)
-            rows.append(dict(sample=str(first or ""), file=str(cells[file_col].value or ""), values=values))
+            rows.append(dict(sample=str(first or ""), file=str(cells[file_col].value or ""), values=values,
+                             line=cells[0].row, source=None))
+        # which original each row was read from (path, SHA-256 when read, frame); older exports have none
+        if "원본 식별" in book.sheetnames:
+            ident = {}
+            for cells in book["원본 식별"].iter_rows(min_row=2, values_only=True):
+                if cells and isinstance(cells[0], (int, float)) and len(cells) >= 6 and cells[3] and cells[4]:
+                    ident[int(cells[0])] = dict(path=str(cells[3]), sha256=str(cells[4]), frame=int(cells[5] or 1))
+            for row in rows:
+                row["source"] = ident.get(row["line"])
         return headers, rows
     finally:
         book.close()
@@ -138,26 +148,134 @@ def _metrology_label(row, index):
     return f"직접 {index}. {row.get('mode', '')}{axis} ({row.get('unit', '')})"
 
 
-def measurement_map(project):
-    """filename (case-folded) -> OrderedDict(header -> (value, number_format)) from OCR + direct measurement."""
-    result = OrderedDict()
-    headers = []
+def file_sha256(path):
+    import hashlib
+    digest = hashlib.sha256()
+    with open(path, "rb") as f:
+        for block in iter(lambda: f.read(1 << 20), b""):
+            digest.update(block)
+    return digest.hexdigest()
+
+
+def image_key(path):
+    """One image of the case: the file itself (resolved), never its name alone."""
+    import os
+    return os.path.normcase(os.path.realpath(str(path)))
+
+
+def display_names(paths):
+    """How each image is named to a reader: its file name, with as many parent folders as it takes to tell
+    apart files of the same name (정상/측정.png, 불량/측정.png)."""
+    paths = [Path(p) for p in paths]
+    names = {}
+    for depth in range(0, 8):
+        names = {image_key(p): "/".join(p.parts[-1 - depth:]) for p in paths}
+        if len(set(names.values())) == len(set(names)):
+            break
+    return names
+
+
+# States of a set of measured values against an image (shown in the ledger and the slides)
+LINKED = "보고 가능"
+RECHECK = "재확인 필요"
+
+
+class Linked(dict):
+    """image_key -> OrderedDict(header -> (value, number_format)); .issues: image_key -> reasons."""
+
+    def __init__(self):
+        super().__init__()
+        self.issues = {}
+        self.unlinked = []
+
+
+def measurement_records(project):
+    """Every saved set of values with the original it was taken from: (headers, records).
+
+    record: source ('OCR'|'직접 측정'), path, sha256 (version of the original when read/measured), frame,
+    values OrderedDict(header -> (value, fmt)), name (file name, for messages only)."""
+    headers, records = [], []
     _, ocr_headers, ocr_rows = latest_ocr(project)
     headers.extend(ocr_headers)
     for row in ocr_rows:
-        result.setdefault(row["file"].casefold(), OrderedDict()).update(row["values"])
+        src = row.get("source") or {}
+        records.append(dict(source="OCR", path=src.get("path"), sha256=src.get("sha256"), frame=src.get("frame", 1),
+                            values=row["values"], name=row["file"]))
     latest = {}
-    for record in metrology_records(project):  # oldest first: later records replace earlier ones
-        latest[Path(record.get("source_path", "")).name.casefold()] = record
-    for name, record in latest.items():
-        values = result.setdefault(name, OrderedDict())
+    for record in metrology_records(project):  # oldest first: a later record of the same original version replaces
+        key = (image_key(record.get("source_path", "")), record.get("source_sha256"), record.get("frame_1based", 1))
+        latest[key] = record
+    for record in latest.values():
+        values = OrderedDict()
         for index, row in enumerate(record["measurements"], 1):
             label = _metrology_label(row, index)
             if label not in headers:
                 headers.append(label)
             if isinstance(row.get("value"), (int, float)):
                 values[label] = (row["value"], "0.000")
-    return headers, result
+        records.append(dict(source="직접 측정", path=record.get("source_path"), sha256=record.get("source_sha256"),
+                            frame=int(record.get("frame_1based") or 1), values=values,
+                            name=Path(record.get("source_path", "")).name))
+    return headers, records
+
+
+def link_values(records, images):
+    """Values for each image, only where the record was taken from that very file in its present version.
+
+    - same file (resolved path) and the same SHA-256 and frame 1 (the frame the photo shows): linked;
+    - same file but changed since (or another frame): not linked, the image is marked 재확인 필요;
+    - the recorded file is gone and exactly one image has its SHA-256 (moved or copied): linked;
+    - anything else (no record of the original, several candidates): not linked, never guessed by file name.
+    """
+    images = [Path(p) for p in images]
+    keys = {image_key(p): p for p in images}
+    shas = {}
+    def sha(key):
+        if key not in shas:
+            try:
+                shas[key] = file_sha256(keys[key])
+            except OSError:
+                shas[key] = None
+        return shas[key]
+    out = Linked()
+    def note(key, text):
+        out.issues.setdefault(key, [])
+        if text not in out.issues[key]:
+            out.issues[key].append(text)
+    for record in records:
+        if not record.get("values"):
+            continue
+        target = None
+        if record.get("path") and record.get("sha256"):
+            key = image_key(record["path"])
+            if key in keys:
+                if sha(key) != record["sha256"]:
+                    note(key, f"{record['source']} 이후 원본이 바뀜 · {RECHECK}")
+                elif int(record.get("frame") or 1) != 1:
+                    note(key, f"{record['source']} 값은 {record['frame']}번째 프레임 · 사진(1번째)과 다름 · {RECHECK}")
+                else:
+                    target = key
+            elif not Path(record["path"]).exists():
+                same = [k for k in keys if sha(k) == record["sha256"]]
+                if len(same) == 1 and int(record.get("frame") or 1) == 1:
+                    target = same[0]
+        else:
+            for key, path in keys.items():   # an export without its originals recorded: name only is not enough
+                if path.name.casefold() == str(record.get("name", "")).casefold():
+                    note(key, f"{record['source']} 결과에 원본 식별 정보가 없음 · {RECHECK}")
+        if target is None:
+            out.unlinked.append(record)
+            continue
+        values = out.setdefault(target, OrderedDict())
+        for header, value in record["values"].items():
+            values[header] = value
+    return out
+
+
+def measurement_map(project, images=None):
+    """(headers, Linked) for the case's images (or the given ones): see link_values."""
+    headers, records = measurement_records(project)
+    return headers, link_values(records, image_inputs(project) if images is None else images)
 
 
 # ------------------------------------------------------------------- comparison
@@ -464,9 +582,10 @@ def write_ledger(workbook, images, values_by_file, headers, *, title="사진·�
     cell = workbook.add_format({"border": 1, "valign": "vcenter", "text_wrap": True})
     big = workbook.add_format({"bold": True, "font_size": 14})
     avg = workbook.add_format({"bold": True, "border": 1, "bg_color": "#F4F8F6", "num_format": "0.000"})
-    used = [h for h in headers if any(h in values_by_file.get(Path(p).name.casefold(), {}) for p in images)]
+    used = [h for h in headers if any(h in values_by_file.get(image_key(p), {}) for p in images)]
+    issues = getattr(values_by_file, "issues", {})
     sheet.write(0, 0, f"{title} 대장 (사진 1장당 1행)", big)
-    columns = ["시료", "사진", "파일명", *used]
+    columns = ["시료", "사진", "파일명", *used, "값 연결"]
     for col, name in enumerate(columns):
         sheet.write(1, col, name, bold)
     sheet.set_column(0, 0, 10)
@@ -478,13 +597,14 @@ def write_ledger(workbook, images, values_by_file, headers, *, title="사진·�
     _print_setup(sheet, 1)
     cell_w, cell_h = _cell_pixels(column_width, row_height)
     ordered = [item for _, items in org.organize_paths(images) for item in items]
+    shown_names = display_names([item.path for item in ordered])
     inserted = 0
     formats = {}
     for index, item in enumerate(ordered):
         row = index + 2
         sheet.set_row(row, row_height)
         sheet.write_string(row, 0, item.group, cell)
-        sheet.write_string(row, 2, item.path.name, cell)
+        sheet.write_string(row, 2, shown_names[image_key(item.path)], cell)
         try:
             data, (w, h) = _png_bytes(item.path)
             sheet.insert_image(row, 1, item.path.stem + ".png", {
@@ -492,7 +612,10 @@ def write_ledger(workbook, images, values_by_file, headers, *, title="사진·�
             inserted += 1
         except Exception as exc:  # keep going; the cell says what happened
             sheet.write_string(row, 1, f"사진 삽입 실패\n{exc}"[:200], cell)
-        values = values_by_file.get(item.path.name.casefold(), {})
+        values = values_by_file.get(image_key(item.path), {})
+        problems = issues.get(image_key(item.path), [])
+        sheet.write_string(row, 3 + len(used), " / ".join(problems) if problems else (LINKED if values else "저장된 값 없음"),
+                           cell)
         for col, header in enumerate(used, 3):
             if header in values:
                 value, fmt = values[header]
@@ -506,7 +629,7 @@ def write_ledger(workbook, images, values_by_file, headers, *, title="사진·�
         last = len(ordered) + 2
         sheet.write_string(last, 2, "평균", avg)
         for col, header in enumerate(used, 3):
-            column = [values_by_file.get(item.path.name.casefold(), {}).get(header) for item in ordered]
+            column = [values_by_file.get(image_key(item.path), {}).get(header) for item in ordered]
             fmt = next((c[1] for c in column if c), "0.000") or "0.000"
             key = ("avg", fmt)
             if key not in formats:
@@ -543,7 +666,7 @@ def _col_letter(index):
 
 def ledger_extension(project, *, column_width=17.0, row_height=80.0):
     """Return a create_excel(extend_workbook=...) callable, or None when no values are saved."""
-    headers, values = measurement_map(project)
+    headers, records = measurement_records(project)
     if not headers:
         return None
 
@@ -551,6 +674,7 @@ def ledger_extension(project, *, column_width=17.0, row_height=80.0):
         images = [r.path for r in results if getattr(r, "success", False)]
         if not images:
             return 0
+        values = link_values(records, images)
         return write_ledger(workbook, images, values, headers, column_width=column_width, row_height=row_height)
 
     return extend
@@ -567,7 +691,7 @@ def build_report(project, titles=None, purpose=None):
     out_dir = project.output_dir(REPORT_TOOL)
     stamp = datetime.now().strftime("%Y%m%d_%H%M%S")
     safe = re.sub(r'[\\/:*?"<>|]', "_", project.name)[:40]
-    target = out_dir / f"통합보고서_{safe}_{stamp}.xlsx"
+    target = check_output(out_dir / f"통합보고서_{safe}_{stamp}.xlsx", (), project)
     temp = out_dir / f".{target.stem}.tmp.xlsx"
     images = image_inputs(project)
     headers, values = measurement_map(project)

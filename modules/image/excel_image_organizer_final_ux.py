@@ -750,6 +750,16 @@ def verify_xlsx_package(path: Path, expected_image_anchors: int) -> None:
         raise RuntimeError("생성 파일이 올바른 XLSX ZIP 패키지가 아닙니다.") from exc
 
 
+def _check_output(target, sources=()):
+    """The suite's one save check (never onto an original), also when this tool runs on its own."""
+    try:
+        from suite.safe_output import check_output
+    except ImportError:
+        sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
+        from suite.safe_output import check_output
+    return check_output(target, sources)
+
+
 def create_excel(
     paths: Sequence[str | os.PathLike[str]],
     output_path: str | os.PathLike[str],
@@ -794,9 +804,10 @@ def create_excel(
             "한 행의 이미지 수가 너무 많아 이미지 표와 검증표를 한 시트에 함께 배치할 수 없습니다."
         )
 
-    output = Path(output_path).expanduser().resolve()
+    output = Path(output_path).expanduser()
     if output.suffix.casefold() != ".xlsx":
         output = output.with_suffix(".xlsx")
+    output = _check_output(output, paths).resolve()
     validate_output_filename(output.name)
     output.parent.mkdir(parents=True, exist_ok=True)
     if output.exists() and not overwrite:

@@ -15,6 +15,12 @@ import uuid
 from dataclasses import dataclass, field
 from datetime import datetime
 from pathlib import Path
+try:
+    from suite.safe_output import check_output
+except ImportError:  # the tool started on its own
+    import sys as _sys
+    _sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
+    from suite.safe_output import check_output
 
 import numpy as np
 from PIL import Image, ImageDraw, ImageFont
@@ -452,7 +458,7 @@ def save_pair(project, a: Picture, b: Picture, ratio, offset, rows, threshold, n
                           a_points=row.a, b_points=row.b, confirmed=row.confirmed, **r))
     root = project.output_dir('comparison')
     ident = uuid.uuid4().hex
-    target = root / (datetime.now().strftime('%Y%m%d_%H%M%S') + '_겹쳐_' + ident[:6])
+    target = check_output(root / (datetime.now().strftime('%Y%m%d_%H%M%S') + '_겹쳐_' + ident[:6]), [a.path, b.path], project)
     temp = root / ('.' + ident)
     temp.mkdir(parents=True)
     try:

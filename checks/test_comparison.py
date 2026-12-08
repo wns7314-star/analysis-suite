@@ -742,7 +742,7 @@ class GroupComparison(unittest.TestCase):
                 self.assertGreater(values[i][second]['value'],290)
                 self.assertGreater(values[i][third]['value'],80)
             self.assertAlmostEqual(values[4][second]['value'],338.5)  # µm → nm
-            names={first:'CD',second:'Depth',third:'Taper'}
+            names={items[0]['id']:'CD',items[1]['id']:'Depth',items[2]['id']:'Taper'}
             results,c=gc.analyze(entries,items,values,names,{})
             by={r['name']:r for r in results}
             self.assertEqual(by['Depth']['level'],'diff')
@@ -757,7 +757,8 @@ class GroupComparison(unittest.TestCase):
             extra=next(r for r in results if r['name'] not in names.values())
             self.assertEqual(extra['level'],'na')              # only in one defect image: not compared
             # The user's corrections: one wrong reading fixed, one value left out.
-            edits={gc.edit_key(entries[3],second):301.0,gc.edit_key(entries[4],second):None}
+            edits={}
+            gc.set_edit(edits,entries[3],items[1],values,3,301.0);gc.set_edit(edits,entries[4],items[1],values,4,None)
             results,c=gc.analyze(entries,items,values,names,edits)
             depth=next(r for r in results if r['name']=='Depth')
             self.assertEqual((depth['normal']['n'],depth['defect']['n']),(3,2))
@@ -813,7 +814,7 @@ class GroupComparison(unittest.TestCase):
             entries[-1]['detections'][0]['review']=True             # an unsure reading makes a big difference
             items,values,_=gc.align(entries)
             key=items[0]['key']
-            results,c=gc.analyze(entries,items,values,{key:'CD'},{})
+            results,c=gc.analyze(entries,items,values,{items[0]['id']:'CD'},{})
             r=results[0]
             self.assertEqual(r['defect']['n'],3)
             self.assertNotIn(180.0,r['defect_values'])
@@ -821,13 +822,13 @@ class GroupComparison(unittest.TestCase):
             self.assertEqual([(x['file'],x['value'],x['reason']) for x in r['excluded']],[('불량_3.png',180.0,'판독 확인 전')])
             self.assertTrue(any('확인되지 않은 판독값 1개는 비교에서 뺐습니다' in n and '불량_3.png' in n for n in c['notes']))
             # The user checks the picture and confirms the same value → included, recalculated.
-            confirmed={gc.edit_key(entries[-1],key):180.0}
-            r=gc.analyze(entries,items,values,{key:'CD'},confirmed)[0][0]
+            confirmed={};gc.set_edit(confirmed,entries[-1],items[0],values,len(entries)-1,180.0)
+            r=gc.analyze(entries,items,values,{items[0]['id']:'CD'},confirmed)[0][0]
             self.assertEqual((r['defect']['n'],r['excluded']),(4,[]))
             self.assertIn(180.0,r['defect_values'])
             # …or corrects it to what the picture shows.
-            fixed={gc.edit_key(entries[-1],key):100.2}
-            r=gc.analyze(entries,items,values,{key:'CD'},fixed)[0][0]
+            fixed={};gc.set_edit(fixed,entries[-1],items[0],values,len(entries)-1,100.2)
+            r=gc.analyze(entries,items,values,{items[0]['id']:'CD'},fixed)[0][0]
             self.assertEqual(r['defect']['n'],4);self.assertIn(100.2,r['defect_values'])
 
     def test_same_headline_numbers_and_exclusions_in_excel_and_slides(self):
@@ -841,7 +842,7 @@ class GroupComparison(unittest.TestCase):
             entries+=[entry('defect',f'불량_{i}.png',[(v,'nm',400,120)],t) for i,v in enumerate((100.0,110.0,120.0,300.0))]
             entries[-1]['detections'][0]['review']=True
             items,values,ref=gc.align(entries)
-            folder,results,c=gc.save_report(project,entries,items,values,{items[0]['key']:'CD'},{},ref)
+            folder,results,c=gc.save_report(project,entries,items,values,{items[0]['id']:'CD'},{},ref)
             book=load_workbook(folder/'정상불량_측정값_비교.xlsx')
             self.assertEqual(book['결론']['A3'].value,c['headline'])
             sheet=book['항목별 비교']
@@ -887,7 +888,7 @@ class GroupComparison(unittest.TestCase):
             for e in unsure:e['detections'][0]['review']=True
             entries+=unsure
             items,values,ref=gc.align(entries)
-            folder,results,c=gc.save_report(project,entries,items,values,{items[0]['key']:'CD'},{},ref)
+            folder,results,c=gc.save_report(project,entries,items,values,{items[0]['id']:'CD'},{},ref)
             self.assertEqual((results[0]['defect']['n'],len(results[0]['excluded'])),(3,12))
             sheet=load_workbook(cr.build_report(project))['여러장 비교 제외값']
             listed=[[c.value for c in row] for row in sheet.iter_rows(min_row=4)]
@@ -907,7 +908,7 @@ class GroupComparison(unittest.TestCase):
             project=Project.create(t,'여러장 비교')
             entries=self.cases(t)
             items,values,ref=gc.align(entries)
-            names={items[1]['key']:'Depth'}
+            names={items[1]['id']:'Depth'}
             folder,results,c=gc.save_report(project,entries,items,values,names,{},ref)
             self.assertEqual({p.name for p in folder.iterdir()},{'그룹비교기록.json','정상불량_측정값_비교.xlsx','항목별_비교.png'})
             from openpyxl import load_workbook

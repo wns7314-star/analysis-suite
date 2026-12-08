@@ -6,6 +6,12 @@ import shutil
 import uuid
 from dataclasses import dataclass
 from pathlib import Path
+try:
+    from suite.safe_output import check_output
+except ImportError:  # the tool started on its own
+    import sys as _sys
+    _sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
+    from suite.safe_output import check_output
 from datetime import datetime
 from PIL import Image, ImageDraw, ImageFont
 from measure_math import Scale, MODES, segments, measure, display
@@ -163,7 +169,7 @@ def save_report(project,sides,images,observation):
     result=summary(*sides,observation)
     root=project.output_dir('comparison')
     ident=uuid.uuid4().hex
-    target=root/(datetime.now().strftime('%Y%m%d_%H%M%S')+'_'+ident[:8])
+    target=check_output(root/(datetime.now().strftime('%Y%m%d_%H%M%S')+'_'+ident[:8]),(),project)
     temp=root/('.'+ident)
     temp.mkdir()
     try:

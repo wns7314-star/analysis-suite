@@ -1,9 +1,11 @@
 from __future__ import annotations
 
 import hashlib
+import io
 import json
 import math
 import os
+import sys
 import re
 import tempfile
 import time
@@ -196,6 +198,9 @@ class ImageScanResult:
     used_full_fallback: bool = False
     identity_inferred: bool = False
     error: str = ""
+    # which original was read: its SHA-256 when it was read (the same bytes the reading used) and the frame
+    source_sha256: str = ""
+    frame: int = 1
 
     @property
     def included_detections(self) -> list[MeasurementDetection]:
@@ -1359,7 +1364,8 @@ def scan_image(
 ) -> ImageScanResult:
     started = time.perf_counter()
     try:
-        with Image.open(identity.path) as source:
+        data = Path(identity.path).read_bytes()   # read once: the values and the recorded version are one
+        with Image.open(io.BytesIO(data)) as source:
             image = ImageOps.exif_transpose(source).convert("RGB")
             rgb = np.asarray(image)
         height, width = rgb.shape[:2]
@@ -1370,6 +1376,8 @@ def scan_image(
             image_width=width,
             image_height=height,
             identity_inferred=identity.inferred,
+            source_sha256=hashlib.sha256(data).hexdigest(),
+            frame=1,
         )
         regions, threshold = detect_colored_measurement_regions(rgb)
         result.color_threshold = threshold
@@ -1533,8 +1541,19 @@ def order_result_by_template(
         detection.order = index
 
 
+def _check_output(target, sources=()):
+    """The suite's one save check (never onto an original), also when this tool runs on its own."""
+    try:
+        from suite.safe_output import check_output
+    except ImportError:
+        sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
+        from suite.safe_output import check_output
+    return check_output(target, sources)
+
+
 def save_template(template: MeasurementTemplate, path: str | os.PathLike[str]) -> Path:
-    destination = Path(path).expanduser().resolve()
+    destination = _check_output(Path(path).expanduser())
+    destination = destination.resolve()
     destination.parent.mkdir(parents=True, exist_ok=True)
     temporary = destination.with_name(destination.name + ".tmp")
     temporary.write_text(
@@ -2041,6 +2060,21 @@ def _write_workbook_cells(
         sheet.set_landscape()
         sheet.fit_to_pages(1, 0)
 
+        def write_identity():
+            # Which original each row was read from (the suite links values to images by this, not by file name).
+            ident = workbook.add_worksheet("원본 식별")
+            for col, heading in enumerate(["측정 데이터 행", "시료번호", "파일명", "원본 경로", "원본 SHA-256(판독 시점)", "프레임"]):
+                ident.write_string(0, col, heading, header)
+            for line, item in enumerate(selected, 1):
+                ident.write_number(line, 0, line + 1, center)
+                ident.write_string(line, 1, item.sample_id, center)
+                ident.write_string(line, 2, item.path.name, normal)
+                ident.write_string(line, 3, str(Path(item.path).resolve()), normal)
+                ident.write_string(line, 4, item.source_sha256 or "", normal)
+                ident.write_number(line, 5, item.frame, center)
+            ident.set_column(0, 2, 16)
+            ident.set_column(3, 4, 60)
+
         detail = workbook.add_worksheet("전체 검출 목록")
         detail_headers = [
             "시료번호",
@@ -2133,6 +2167,7 @@ def _write_workbook_cells(
         detail.hide_gridlines(2)
 
         if compact:
+            write_identity()
             return measurement_count, review_count, len(columns)
 
         review = workbook.add_worksheet("검토 필요")
@@ -2211,6 +2246,7 @@ def _write_workbook_cells(
         info.set_column(0, 0, 24)
         info.set_column(1, 1, 70)
         info.hide_gridlines(2)
+        write_identity()
 
     return measurement_count, review_count, len(columns)
 
@@ -2238,7 +2274,7 @@ def verify_xlsx(path: str | os.PathLike[str]) -> None:
             tag = "{http://schemas.openxmlformats.org/spreadsheetml/2006/main}sheet"
             names = [node.attrib.get("name", "") for node in workbook.iter(tag)]
             expected = ["측정 데이터", "전체 검출 목록", "검토 필요", "설정 정보"]
-            if names not in (expected, expected[:2]):
+            if names not in (expected + ["원본 식별"], expected[:2] + ["원본 식별"]):
                 raise MeasurementError(f"시트 검증 실패: {names}")
     except zipfile.BadZipFile as exc:
         raise MeasurementError("올바른 XLSX 파일이 아닙니다.") from exc
@@ -2255,9 +2291,10 @@ def export_excel(
     compact: bool = True,
     image_cell: tuple[float, float] | None = None,
 ) -> ExportSummary:
-    destination = Path(output_path).expanduser().resolve()
+    destination = Path(output_path).expanduser()
     if destination.suffix.lower() != ".xlsx":
         destination = destination.with_suffix(".xlsx")
+    destination = _check_output(destination, [r.path for r in results]).resolve()
     if destination.exists() and not overwrite:
         raise FileExistsError(f"이미 존재하는 파일입니다: {destination}")
     destination.parent.mkdir(parents=True, exist_ok=True)

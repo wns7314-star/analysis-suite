@@ -237,6 +237,56 @@ class MetrologyWorkflow(unittest.TestCase):
                 with patch('tkinter.messagebox.askyesno',return_value=True):hub.request_close()
 
 
+class SourceProtection(unittest.TestCase):
+    """측정 표시 이미지 저장(ZEISS TIFF 주석)은 원본·같은 파일의 다른 이름에 쓰지 않음 · 다른 경로는 정상 저장."""
+    def zeiss_tiff(self,file):
+        import numpy as np
+        arr=(np.arange(360*600,dtype=np.uint32).reshape(360,600)*7%65536).astype(np.uint16)
+        Image.fromarray(arr).save(file,save_all=True,append_images=[Image.fromarray(arr[::-1].copy())])
+    def facts(self,file):
+        with Image.open(file) as im:
+            return hashlib.sha256(file.read_bytes()).hexdigest(),im.mode,getattr(im,'n_frames',1)
+    def test_annotated_save_never_onto_original_or_alias(self):
+        import tkinter as tk
+        from suite.ui import Hub
+        with tempfile.TemporaryDirectory(prefix='원본 보호 ') as t:
+            t=Path(t);root=tk.Tk()
+            p=Project.create(t,'원본 보호')
+            src=t/'ZEISS_단면.tif';self.zeiss_tiff(src);before=self.facts(src)
+            self.assertEqual(before[1:],('I;16',2))
+            p.add_inputs([src])
+            aliases=[t/'ZEISS_단면.TIF' if os.name=='nt' else t/'sub'/'..'/'ZEISS_단면.tif',t/'hard_link.tif']
+            os.link(src,aliases[1])
+            if os.name!='nt':
+                (t/'sub').mkdir();os.symlink(src,t/'sym_link.tif');aliases.append(t/'sym_link.tif')
+            hub=Hub(root,t)
+            try:
+                with patch('scale_footer.analyze_footer',return_value={'candidates':[],'texts':[]}):
+                    hub.tool_tree.selection_set('metrology');root.update()
+                    app=hub.active.app
+                    app.open(src,0);root.update()
+                    app.draft.scale=Scale.make('수동 스케일바',[(350,340),(550,340)],100,'nm')
+                    app.draft.dirty=False;app.draft.rows=[(CD,AXES[0],[(100,60),(200,60)])]
+                    with patch('suite.core.user_dir',return_value=t/'prefs'):
+                        for target in [src,*aliases]:
+                            # the save dialog's own "replace?" was answered yes: still refused
+                            with patch('tkinter.filedialog.asksaveasfilename',return_value=str(target)):
+                                self.assertIsNone(app.save_picture(),target)
+                            self.assertIn('원본 파일에는 저장할 수 없습니다',app.note.get())
+                            self.assertEqual(self.facts(src),before,target)
+                        other=t/'결과'/'ZEISS_단면_측정.tif';other.parent.mkdir()
+                        with patch('tkinter.filedialog.asksaveasfilename',return_value=str(other)):
+                            self.assertEqual(app.save_picture(),other)
+                        with Image.open(other) as saved:self.assertEqual(saved.size,(600,360))
+                    self.assertEqual(self.facts(src),before)
+                    from measure_io import save_image
+                    from suite.safe_output import ProtectedOutput
+                    with self.assertRaises(ProtectedOutput):save_image(app.raster,app.draft,src,[src])
+            finally:
+                with patch('tkinter.messagebox.askyesno',return_value=True):hub.request_close()
+            self.assertEqual(self.facts(src),before)
+
+
 class GreenMarkerCalibration(unittest.TestCase):
     line={'points':[(600,450),(800,450)], 'clipped':False}
 

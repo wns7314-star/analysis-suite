@@ -13,6 +13,8 @@ import re
 from datetime import datetime
 from pathlib import Path
 
+from .safe_output import check_output
+
 from pptx import Presentation
 from pptx.dml.color import RGBColor
 from pptx.enum.shapes import MSO_SHAPE
@@ -240,6 +242,7 @@ def build_pptx(project, titles=None, purpose=None):
     if images:
         org = cr.organizer()
         ordered = [item for _, items in org.organize_paths(images) for item in items]
+        shown_names = cr.display_names([item.path for item in ordered])
         per = 6
         groups = sorted({item.group for item in ordered})
         for page, items in _chunks(ordered, per):
@@ -255,11 +258,14 @@ def build_pptx(project, titles=None, purpose=None):
             for i, item in enumerate(items):
                 left = MARGIN + (cell_w + gap) * (i % cols)
                 top = BODY_TOP + (cell_h + gap) * (i // cols)
-                vals = values.get(item.path.name.casefold(), {})
-                lines = [(f"{item.group} · {item.path.name}", dict(size=11, bold=True))]
+                vals = values.get(cr.image_key(item.path), {})
+                problems = values.issues.get(cr.image_key(item.path), [])
+                lines = [(f"{item.group} · {shown_names[cr.image_key(item.path)]}", dict(size=11, bold=True))]
                 shown = [_short_value(h, vals[h]) for h in headers if h in vals][:3]
                 if shown:
                     lines.append(("  /  ".join(shown), dict(size=11, color=RED, bold=True)))
+                if problems:
+                    lines.append((problems[0], dict(size=10, color=MUTED)))
                 text_h = Inches(0.62)
                 try:
                     data, _ = cr._png_bytes(item.path)
@@ -468,7 +474,7 @@ def build_pptx(project, titles=None, purpose=None):
     out_dir = project.output_dir(cr.REPORT_TOOL)
     stamp = datetime.now().strftime("%Y%m%d_%H%M%S")
     safe = re.sub(r'[\\/:*?"<>|]', "_", project.name)[:40]
-    target = out_dir / f"통합보고서_{safe}_{stamp}.pptx"
+    target = check_output(out_dir / f"통합보고서_{safe}_{stamp}.pptx", (), project)
     temp = out_dir / f".{target.stem}.tmp.pptx"
     try:
         deck.prs.save(str(temp))

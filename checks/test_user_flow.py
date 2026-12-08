@@ -33,8 +33,10 @@ def wait(condition, root, timeout=20):
     raise AssertionError("작업 대기시간 초과")
 
 
-def fake_ocr_workbook(path, rows):
-    """Same layout as the OCR tool's compact export (측정 데이터 sheet)."""
+def fake_ocr_workbook(path, rows, sources=None):
+    """Same layout as the OCR tool's compact export (측정 데이터 sheet, and 원본 식별 when sources are given:
+    name -> the original read, recorded with its SHA-256 as the OCR tool does)."""
+    import hashlib
     import xlsxwriter
 
     with xlsxwriter.Workbook(str(path)) as book:
@@ -51,6 +53,18 @@ def fake_ocr_workbook(path, rows):
             if top is not None:
                 sheet.write_number(r, 3, top, two)
         sheet.write(len(rows) + 1, 0, "평균")
+        if sources:
+            ident = book.add_worksheet("원본 식별")
+            for col, name in enumerate(["측정 데이터 행", "시료번호", "파일명", "원본 경로", "원본 SHA-256(판독 시점)", "프레임"]):
+                ident.write(0, col, name)
+            for r, (sample, name, *_rest) in enumerate(rows, 1):
+                src = Path(sources[name]) if not isinstance(sources, (list, tuple)) else Path(sources[r - 1])
+                ident.write_number(r, 0, r + 1)
+                ident.write(r, 1, sample)
+                ident.write(r, 2, src.name)
+                ident.write(r, 3, str(src.resolve()))
+                ident.write(r, 4, hashlib.sha256(src.read_bytes()).hexdigest())
+                ident.write_number(r, 5, 1)
 
 
 def make_case(root, *, ocr=True, didov=False, eds=False):
@@ -64,7 +78,7 @@ def make_case(root, *, ocr=True, didov=False, eds=False):
     if ocr:
         fake_ocr_workbook(case.output_dir("ocr") / "측정값.xlsx",
                           [("LotA", "LotA_01.png", 428.0, None), ("LotA", "LotA_02.png", None, 2.35),
-                           ("LotB", "LotB_01.png", 431.5, None)])
+                           ("LotB", "LotB_01.png", 431.5, None)], {p.name: p for p in images})
     if didov:
         from test_data_analysis import paired
         from data_charts import choices, render

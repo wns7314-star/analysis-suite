@@ -309,7 +309,7 @@ class GroupPanel:
             self.reference_choice.set('')
 
     def name(self, item):
-        return self.state['names'].get(item['key']) or item['label']
+        return gc.item_name(item, self.state['names'])
 
     def fill_items(self):
         tree = self.item_tree
@@ -346,9 +346,9 @@ class GroupPanel:
                     continue
                 cells, review = [], False
                 for it in self.items:
-                    v = gc.cell_value(self.values, self.state['edits'], i, it['key'], e)
-                    edited = gc.edit_key(e, it['key']) in self.state['edits']
-                    waiting = gc.needs_review(self.values, self.state['edits'], i, it['key'], e)
+                    v = gc.cell_value(self.values, self.state['edits'], i, it, e)
+                    edited = gc.is_edited(self.values, self.state['edits'], i, it, e)
+                    waiting = gc.needs_review(self.values, self.state['edits'], i, it, e)
                     review |= waiting
                     cells.append('' if v is None else gc.num(v) + (' ?' if waiting else ' ✎' if edited else ''))
                 tags = (('review',) if review else ()) + (('defect',) if side == 'defect' else ())
@@ -384,10 +384,10 @@ class GroupPanel:
         if text is None:
             return
         text = text.strip()
+        for m in [item['id'], *item.get('members', ())]:   # the name follows the readings, not the order number
+            self.state['names'].pop(m, None)
         if text:
-            self.state['names'][key] = text[:40]
-        else:
-            self.state['names'].pop(key, None)
+            self.state['names'][item['id']] = text[:40]
         self.persist()
         self.refresh()
 
@@ -402,21 +402,20 @@ class GroupPanel:
             return
         i = int(row)
         entry = self.entries()[i]
-        current = gc.cell_value(self.values, self.state['edits'], i, item['key'], entry)
+        current = gc.cell_value(self.values, self.state['edits'], i, item, entry)
         text = simpledialog.askstring(
             '측정값 확인·고치기', f"{Path(entry['path']).name}\n{item['order']}. {self.name(item)} ({item['unit']})\n"
             + ('판독 확인 전 값이라 비교에서 빠져 있습니다. 이미지와 같으면 그대로 확인을 누르세요.\n'
-               if gc.needs_review(self.values, self.state['edits'], i, item['key'], entry) else '')
+               if gc.needs_review(self.values, self.state['edits'], i, item, entry) else '')
             + '비우면 이 값을 비교에서 뺍니다. ‘원래’를 입력하면 읽은 값으로 돌아갑니다.',
             initialvalue='' if current is None else gc.num(current, 6), parent=self.frame)
         if text is None:
             return
-        key = gc.edit_key(entry, item['key'])
         text = text.strip().replace(',', '.')
         if text == '원래':
-            self.state['edits'].pop(key, None)
+            gc.set_edit(self.state['edits'], entry, item, self.values, i, ...)
         elif not text:
-            self.state['edits'][key] = None
+            gc.set_edit(self.state['edits'], entry, item, self.values, i, None)
         else:
             try:
                 value = float(text)
@@ -425,7 +424,7 @@ class GroupPanel:
             except ValueError:
                 self.status.set(f'숫자가 아닙니다: {text}')
                 return
-            self.state['edits'][key] = value
+            gc.set_edit(self.state['edits'], entry, item, self.values, i, value)
         self.persist()
         self.refresh()
 
