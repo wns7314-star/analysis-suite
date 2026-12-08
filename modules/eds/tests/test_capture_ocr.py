@@ -81,7 +81,7 @@ class TableReading(unittest.TestCase):
         self.assertEqual([(x["mass"], x["norm_mass"], x["norm_atomic"]) for x in r["rows"]], [(None, None, None)] * 2)
         self.assertTrue(r["unresolved"])
         self.assertEqual(r["text"], "")
-        self.assertEqual([(c["role"], c["note"]) for c in r["columns"]][0], ("skip", "원자번호"))   # 26, 13 = Z
+        self.assertEqual([(c["role"], c["note"]) for c in r["columns"]][0], (None, "원자번호로 보임"))   # 26, 13 = Z: a hint
         self.assertEqual([c["values"] for c in r["columns"][1:]], [[70.12, 29.88], [70.69, 29.31], [66.57, 33.43]])
         self.assertTrue(any("숫자 순서로 채우지 않았" in w for w in r["warnings"]))
         self.assertTrue(any("확인이 필요한 행" in w and "Al" in w for w in r["warnings"]))
@@ -169,6 +169,36 @@ class ColumnsByNameAndPlace(unittest.TestCase):
         r = eds_ocr.read_table(self.table(head, [[x[0], x[3], x[4]] for x in self.ROWS], [0, 90, 170], [60, 60, 60]))
         self.assertEqual([c["role"] for c in r["columns"]], [None, None])
         self.assertTrue(all(x["mass"] is None for x in r["rows"]))
+
+    def test_concentrations_equal_to_atomic_numbers_keep_their_headers(self):
+        """Si·O·Fe·Te: At. No. 14·8·26·52 and Mass, Norm. mass also 14·8·26·52 %: only At. No. is left out."""
+        rows = [["Si", "14", "14", "14", "30"], ["O", "8", "8", "8", "40"], ["Fe", "26", "26", "26", "20"], ["Te", "52", "52", "52", "10"]]
+        head = ["Element", "At. No.", "Mass[%]", "Mass Norm.[%]", "Atom[%]"]
+        xs, ws = [0, 90, 170, 260, 380], [60, 55, 60, 95, 55]
+        r = eds_ocr.read_table(self.table(head, rows, xs, ws))
+        self.assertEqual([(c["header"], c["role"]) for c in r["columns"]],
+                         [("At. No.", "skip"), ("Mass[%]", "mass"), ("Mass Norm.[%]", "norm_mass"), ("Atom[%]", "norm_atomic")])
+        self.assertEqual(self.got(r), [("Si", 14, 14, 30), ("O", 8, 8, 40), ("Fe", 26, 26, 20), ("Te", 52, 52, 10)])
+        self.assertFalse(r["unresolved"])
+        # Atom column with a single readable cell that happens to equal the atomic number (26 for Fe)
+        rows2 = [["Si", "14", "40", "42.5", ""], ["O", "8", "35", "37.2", ""], ["Fe", "26", "19.1", "20.3", "26"]]
+        items = self.table(head, [[c or "x" for c in r] for r in rows2], xs, ws)
+        items = [it for it in items if it[4] != "x"]
+        r = eds_ocr.read_table(items)
+        self.assertEqual([c["role"] for c in r["columns"]], ["skip", "mass", "norm_mass", "norm_atomic"])
+        self.assertEqual(r["rows"][2]["norm_atomic"], 26)
+        # no At. No. column but the Mass values equal the atomic numbers: kept as named, the user is asked to check
+        r = eds_ocr.read_table(self.table(["Element", "Mass[%]", "Atom[%]"], [[x[0], x[2], x[4]] for x in rows],
+                                          [0, 90, 170], [60, 60, 55]))
+        self.assertEqual([c["role"] for c in r["columns"]], ["mass", "norm_atomic"])
+        self.assertEqual([x["mass"] for x in r["rows"]], [14, 8, 26, 52])
+        self.assertTrue(r["columns"][0]["check"])
+        self.assertTrue(r["unresolved"])
+        self.assertTrue(any("원자번호와 같" in w for w in r["warnings"]))
+        # no header at all: numbers equal to the atomic numbers are only a hint, not a decision
+        r = eds_ocr.read_table(self.table(["", "", ""], [[x[0], x[1], x[4]] for x in rows], [0, 90, 170], [60, 55, 55]))
+        self.assertEqual([(c["role"], c["note"]) for c in r["columns"]], [(None, "원자번호로 보임"), (None, "")])
+        self.assertTrue(r["unresolved"])
 
     def test_plain_two_column_and_excel_text(self):
         r = eds_ocr.read_table(self.table(["Element", "Wt%"], [["O", "53.26"], ["Si", "46.74"]], [0, 90], [60, 60]))
@@ -290,6 +320,16 @@ class CaptureOCR(unittest.TestCase):
         head = ["At. No.", "Element", "Atom\n[%]", "Mass Norm.\n[%]", "Mass\n[%]", "Netto"]
         rows = [[r[1], r[0], r[5], r[4], r[3], r[2]] for r in self.ESPRIT]
         self.exact(self.reported(head, rows, [80, 100, 80, 110, 80, 80]), self.WANT)
+
+    def test_concentrations_equal_to_atomic_numbers_in_a_capture(self):
+        """PNG: Si·O·Fe·Te, At. No. 14·8·26·52 and Mass, Norm. mass also 14·8·26·52 %: only At. No. is left out."""
+        rows = [["Si", "14", "1520", "14", "14", "21"], ["O", "8", "2210", "8", "8", "21"], ["Fe", "26", "812", "26", "26", "20"],
+                ["Te", "52", "410", "52", "52", "17"]]
+        head = ["Element", "At. No.", "Netto", "Mass\n[%]", "Mass Norm.\n[%]", "Atom\n[%]"]
+        r = self.exact(self.reported(head, rows, [110, 70, 80, 80, 110, 80]),
+                       {"Si": (14, 14, 21), "O": (8, 8, 21), "Fe": (26, 26, 20), "Te": (52, 52, 17)})
+        self.assertEqual([c["role"] for c in r["columns"]], ["skip", "skip", "mass", "norm_mass", "norm_atomic"])
+        self.assertFalse(r["unresolved"])
 
     def test_reported_table_without_mass_and_without_header(self):
         rows = [[r[0], r[4], r[5]] for r in self.ESPRIT]

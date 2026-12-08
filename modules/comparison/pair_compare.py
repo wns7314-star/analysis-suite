@@ -142,6 +142,8 @@ class PairRow:
     match: str = 'user'            # 'user': paired by the user · 'position': same place after alignment · '': not paired
     pair_note: str = ''            # why a measurement was left without a partner
     auto: bool = False             # paired (or left alone) by place from 직접 측정 기록: redone when the alignment changes
+    src_a: tuple | None = None     # which saved measurement the A side is (image side, record, row, kind, direction)
+    src_b: tuple | None = None
 
     @property
     def axis_a(self):
@@ -236,9 +238,11 @@ def line_key(points):
 
 
 def taken_lines(rows):
-    """Measurements the user already placed (paired by hand, confirmed or unpaired): (A keys, B keys)."""
+    """The saved measurements the user already placed (paired by hand, confirmed or unpaired), each
+    named by its image side, record, row, kind and direction — not by its points: two different
+    measurements (가로 and 세로) can share the same points."""
     mine = [r for r in rows if not r.auto]
-    return {line_key(r.a) for r in mine if r.a}, {line_key(r.b) for r in mine if r.b}
+    return {r.src_a for r in mine if r.a and r.src_a}, {r.src_b for r in mine if r.b and r.src_b}
 
 
 def rows_from_records(records, a: Picture, b: Picture, ratio=1.0, offset=(0.0, 0.0), taken=(set(), set())):
@@ -246,12 +250,23 @@ def rows_from_records(records, a: Picture, b: Picture, ratio=1.0, offset=(0.0, 0
     the same place once B is put on A (A = ratio·B + offset) and nothing else is near: the order number
     alone is never enough, because a line can be missing or measured in another order.  Anything
     unclear is left unpaired for the user to pair (or not)."""
-    def lines(picture):
+    def lines(picture, name):
         found = records.get((picture.digest, 1, picture.image.size), [])
-        return [r for r in found[0].rows if len(r['points']) == 2] if found else []
-    # a measurement the user already placed is not brought back a second time
-    la = [r for r in lines(a) if line_key(r['points']) not in taken[0]]
-    lb = [r for r in lines(b) if line_key(r['points']) not in taken[1]]
+        if not found:
+            return []
+        out, seen = [], {}
+        for r in found[0].rows:
+            if len(r['points']) == 2:
+                # the measurement itself (kind, direction, points), not its place in the list: the record can
+                # be listed in another order.  Identical repeats are told apart by their count.
+                what = (r.get('mode') or DISTANCE, r.get('axis') or '', line_key(r['points']))
+                seen[what] = seen.get(what, 0) + 1
+                src = (name, picture.digest, str(r['id']) if r.get('id') is not None else seen[what]) + what
+                out.append(dict(r, _src=src))
+        return out
+    # a measurement the user already placed is not brought back a second time (that one only)
+    la = [r for r in lines(a, 'a') if r['_src'] not in taken[0]]
+    lb = [r for r in lines(b, 'b') if r['_src'] not in taken[1]]
     return pair_lines(la, lb, a, ratio, offset)
 
 
@@ -293,12 +308,13 @@ def pair_lines(la, lb, a: Picture, ratio=1.0, offset=(0.0, 0.0), source='직접 
         out.append(PairRow(axis=ra.get('axis') or AXES[2], a=ra['points'], b=rb['points'] if rb else None,
                            source=source, axis_b=(rb.get('axis') or AXES[2]) if rb else None,
                            kind_a=kind(ra), kind_b=kind(rb) if rb else None,
-                           match='position' if rb else '', pair_note='' if rb else note_a[i], auto=True))
+                           match='position' if rb else '', pair_note='' if rb else note_a[i], auto=True,
+                           src_a=ra.get('_src'), src_b=rb.get('_src') if rb else None))
     for j, rb in enumerate(lb):
         if j not in paired_b:
             out.append(PairRow(axis=rb.get('axis') or AXES[2], a=None, b=rb['points'], source=source,
                                axis_b=rb.get('axis') or AXES[2], kind_a=kind(rb), kind_b=kind(rb),
-                               match='', pair_note=note_b[j], auto=True))
+                               match='', pair_note=note_b[j], auto=True, src_b=rb.get('_src')))
     return out
 
 
@@ -309,8 +325,8 @@ def repair(rows, a: Picture, b: Picture, ratio, offset):
     auto = [r for r in rows if r.auto]
     if not auto:
         return rows
-    la = [dict(points=r.a, axis=r.axis_a, mode=r.kind_a) for r in auto if r.a is not None]
-    lb = [dict(points=r.b, axis=r.b_axis, mode=r.b_kind) for r in auto if r.b is not None]
+    la = [dict(points=r.a, axis=r.axis_a, mode=r.kind_a, _src=r.src_a) for r in auto if r.a is not None]
+    lb = [dict(points=r.b, axis=r.b_axis, mode=r.b_kind, _src=r.src_b) for r in auto if r.b is not None]
     fresh = pair_lines(la, lb, a, ratio, offset, auto[0].source)
     out, placed = [], False
     for r in rows:
@@ -329,10 +345,11 @@ def side(row: PairRow, name):
     return row.b, row.b_axis, row.b_kind
 
 
-def single(name, points, axis, kind, source, note):
+def single(name, points, axis, kind, source, note, src=None):
     if name == 'a':
-        return PairRow(axis=axis, a=points, source=source, kind_a=kind, match='', pair_note=note)
-    return PairRow(axis=axis, b=points, source=source, axis_b=axis, kind_a=kind, kind_b=kind, match='', pair_note=note)
+        return PairRow(axis=axis, a=points, source=source, kind_a=kind, match='', pair_note=note, src_a=src)
+    return PairRow(axis=axis, b=points, source=source, axis_b=axis, kind_a=kind, kind_b=kind, match='', pair_note=note,
+                   src_b=src)
 
 
 def join(rows, first, second):
@@ -353,12 +370,12 @@ def join(rows, first, second):
     pa, axa, ka = side(ra, 'a')
     pb, axb, kb = side(rb, 'b')
     new = PairRow(axis=axa, a=pa, b=pb, source=ra.source, axis_b=axb, kind_a=ka, kind_b=kb,
-                  confirmed=True, match='user')
+                  confirmed=True, match='user', src_a=ra.src_a, src_b=rb.src_b)
     left = []
     if ra.b is not None:
-        left.append(single('b', *side(ra, 'b'), ra.source, NO_A))
+        left.append(single('b', *side(ra, 'b'), ra.source, NO_A, ra.src_b))
     if rb.a is not None:
-        left.append(single('a', *side(rb, 'a'), rb.source, NO_B))
+        left.append(single('a', *side(rb, 'a'), rb.source, NO_B, rb.src_a))
     out = []
     for n, r in enumerate(rows):
         if r is ra:
@@ -373,8 +390,8 @@ def split(rows, index):
     row = rows[index]
     if row.a is None or row.b is None:
         return rows
-    a_row = single('a', *side(row, 'a'), row.source, '짝 풀림: 비교하려면 B 측정과 짝지으세요')
-    b_row = single('b', *side(row, 'b'), row.source, '짝 풀림: 비교하려면 A 측정과 짝지으세요')
+    a_row = single('a', *side(row, 'a'), row.source, '짝 풀림: 비교하려면 B 측정과 짝지으세요', row.src_a)
+    b_row = single('b', *side(row, 'b'), row.source, '짝 풀림: 비교하려면 A 측정과 짝지으세요', row.src_b)
     return rows[:index] + [a_row, b_row] + rows[index + 1:]
 
 

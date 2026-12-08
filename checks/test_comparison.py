@@ -547,6 +547,88 @@ class OverlayPairRules(unittest.TestCase):
             try:root.destroy()
             except tk.TclError:pass
 
+    def test_reimport_keeps_other_measurements_at_the_same_place(self):
+        """같은 좌표의 가로 30 px만 직접 확정 → 다시 가져와도 세로 20 px는 남음 (측정 기록·행 단위로 판단)."""
+        from types import SimpleNamespace
+        srt=lambda x:sorted(x,key=repr)
+        a,b=self.pics()
+        key=lambda pic:(pic.digest,1,pic.image.size)
+        same=[[10,100],[40,120]]                                   # one pair of points, measured twice
+        recA=[SimpleNamespace(rows=[dict(mode=CD,axis='가로',points=same),dict(mode=CD,axis='세로',points=same)])]
+        recB=[SimpleNamespace(rows=[dict(mode=CD,axis='가로',points=same),dict(mode=CD,axis='세로',points=same)])]
+        records={key(a):recA,key(b):recB}
+        rows=self.pc.rows_from_records(records,a,b)
+        vals=lambda rs:srt((r['a_value'],r['b_value'],r['axis_a'],r['axis_b']) for r in (self.pc.compare_row(x,a,b) for x in rs))
+        self.assertEqual(len(rows),4)                              # two measurements at one place → user decides
+        # the user pairs A 가로 with B 가로 by hand
+        ia=next(i for i,r in enumerate(rows) if r.a and r.axis_a=='가로')
+        ib=next(i for i,r in enumerate(rows) if r.b and r.b_axis=='가로')
+        rows=self.pc.join(rows,ia,ib)
+        for n in range(3):                                           # import again, several times
+            fresh=self.pc.rows_from_records(records,a,b,taken=self.pc.taken_lines(rows))
+            rows=[r for r in rows if not r.auto]+fresh
+            got=vals(rows)
+            self.assertEqual(got,srt([(30,30,'가로','가로'),(20,20,'세로','세로')]),n)
+        # records listed in another order: still each measurement once
+        recA[0].rows.reverse();recB[0].rows.reverse()
+        fresh=self.pc.rows_from_records(records,a,b,taken=self.pc.taken_lines(rows))
+        rows=[r for r in rows if not r.auto]+fresh
+        self.assertEqual(vals(rows),srt([(30,30,'가로','가로'),(20,20,'세로','세로')]))
+        # undo the pair: the two 가로 come back as single rows, never twice
+        k=next(i for i,r in enumerate(rows) if r.match=='user')
+        rows=self.pc.split(rows,k)
+        fresh=self.pc.rows_from_records(records,a,b,taken=self.pc.taken_lines(rows))
+        rows=[r for r in rows if not r.auto]+fresh
+        self.assertEqual(srt((r.a is not None,r.b is not None,r.axis_a if r.a else r.b_axis) for r in rows),
+                         srt([(True,False,'가로'),(False,True,'가로'),(True,True,'세로')]))
+        project=Project.create(self.dir/'same-place','같은 좌표')
+        _,_,table=self.pc.save_pair(project,a,b,1.0,(0,0),rows,76.5,'')
+        self.assertEqual(srt((t['a_value'],t['b_value'],t['axis_a']) for t in table),
+                         srt([(30,None,'가로'),(None,30,'가로'),(20,20,'세로')]))
+
+    def test_screen_reimport_with_two_measurements_at_one_place(self):
+        """화면: 같은 좌표의 가로 30·세로 20 — 가로만 직접 짝지은 뒤 여러 번 다시 가져와도 세로가 남고 중복 없음."""
+        sys.path.insert(0,str(BASE/'modules/metrology'))
+        from measure_io import export,load_raster
+        from types import SimpleNamespace
+        root=tk.Tk();root.geometry('1400x900')
+        try:
+            folder=self.dir/'same-screen';project=Project.create(folder,'같은 좌표 화면')
+            project.add_inputs(self.paths)
+            one=Scale.make('bar',[(0,0),(100,0)],100,'nm')
+            for path in self.paths:
+                raster,digest,_=load_raster(path,0)
+                lines=[(CD,'가로',[(10,100),(40,120)]),(CD,'세로',[(10,100),(40,120)])]
+                export(project,path,0,digest,raster,SimpleNamespace(scale=one,dirty=False,rows=lines,footer={}))
+            hub=Hub(root,folder)
+            try:
+                hub.tool_tree.selection_set('comparison');root.update()
+                app=hub.active.app;app.show_pair();root.update()
+                p=app.pair
+                p.nudge(-p.offset[0],-p.offset[1]);root.update()
+                table=lambda:sorted((v[0],v[1],v[2],v[3]) for v in (p.table.item(k,'values') for k in p.table.get_children()))
+                p.import_records();root.update()
+                self.assertEqual(len(p.table.get_children()),4)                 # two at one place: the user decides
+                ia=next(str(i+1) for i,r in enumerate(p.rows) if r.a and r.axis_a=='가로')
+                ib=next(str(i+1) for i,r in enumerate(p.rows) if r.b and r.b_axis=='가로')
+                p.table.selection_set((ia,ib));p.pair_rows();root.update()
+                want=sorted([('가로','30 nm','30 nm','+0'),('세로','20 nm','20 nm','+0')])
+                for _ in range(3):
+                    p.import_records();root.update()
+                    self.assertEqual(table(),want)
+                self.assertEqual(sorted(r.match for r in p.rows),['position','user'])
+                saved=p.save()
+                record=json.loads((saved/'겹쳐비교기록.json').read_text('utf-8'))
+                self.assertEqual(sorted((t['axis'],t['a_value'],t['b_value'],t['match']) for t in record['measurements']),
+                                 [('가로',30,30,'user'),('세로',20,20,'position')])
+                with (saved/'측정값_비교.csv').open(encoding='utf-8-sig') as f:
+                    self.assertEqual(len(list(csv.reader(f)))-1,2)
+            finally:
+                with patch('tkinter.messagebox.askyesno',return_value=True):hub.request_close()
+        finally:
+            try:root.destroy()
+            except tk.TclError:pass
+
     def test_slides_hold_every_overlay_row(self):
         """여섯 번째 이후 측정도 PPT에: 6번째가 가장 큰 변화인 7개 측정 → 전체 행·사유가 다음 슬라이드에."""
         from suite import case_results as cr

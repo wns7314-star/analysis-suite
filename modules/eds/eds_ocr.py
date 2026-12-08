@@ -232,6 +232,11 @@ def role_of(header):
     return None
 
 
+def is_atomic_number_header(header):
+    h = header.casefold().replace(" ", "")
+    return re.search(r"^at\.?no\.?|atomicno|^an\.?$|^z$|^no\.?$|ordnungs", h) is not None
+
+
 def _tokens(items):
     """Split OCR boxes into word tokens with an estimated x position each."""
     out = []
@@ -517,12 +522,20 @@ def read_table(items, image=None):
     columns = []
     for k, c in enumerate(num_cols):
         col = [v[k] for v in values]
-        role = c["role"]
-        note = ""
         present = [v for v in col if v is not None]
-        if present and all(float(v).is_integer() and Z.get(e) == int(v) for e, v in zip(rows, col) if v is not None):
-            role, note = "skip", "원자번호"
-        columns.append(dict(header=c["header"] or "", role=role, values=col, note=note))
+        z_like = bool(present) and all(float(v).is_integer() and Z.get(e) == int(v) for e, v in zip(rows, col) if v is not None)
+        # Values equal to the atomic numbers are only a hint: a clear header (Mass, Atom …) is never
+        # overruled by them, and without a header the column is left for the user to name.
+        columns.append(dict(header=c["header"] or "", role=c["role"], values=col, check=False, z_like=z_like,
+                            note="원자번호로 보임" if c["role"] is None and z_like else "",
+                            an=bool(c["header"]) and is_atomic_number_header(c["header"])))
+    an_found = any(c["an"] for c in columns)
+    for c in columns:
+        if c["role"] in FIELDS and c["z_like"] and not an_found:
+            # header and numbers disagree, and no atomic-number column was found: kept as named, user checks
+            c["check"], c["note"] = True, "값이 원자번호와 같음 · 머리글대로 넣었으니 확인"
+    for c in columns:
+        del c["z_like"], c["an"]
     # The same concentration named twice: neither is taken on trust.
     for f in FIELDS:
         same = [c for c in columns if c["role"] == f]
@@ -530,12 +543,15 @@ def read_table(items, image=None):
             for c in same:
                 c["role"] = None
                 c["note"] = "같은 이름의 열이 여러 개"
-    unresolved = [c for c in columns if c["role"] is None]
+    unresolved = [c for c in columns if c["role"] is None or c["check"]]
+    if any(c["check"] for c in columns):
+        warnings.append("머리글은 농도인데 값이 모두 원자번호와 같은 열이 있습니다. 머리글대로 넣었으니 캡처 원본과 맞는지 확인한 뒤 적용하세요.")
     if not any(c["role"] in FIELDS for c in columns):
         warnings.append("농도 열의 머리글(Mass·Norm. mass·Atom 등)을 읽지 못했습니다. 숫자 순서로 채우지 않았으니 "
                         "아래에서 각 열이 무엇인지 지정하거나, 머리글까지 포함해 다시 캡처하세요.")
-    elif unresolved:
-        warnings.append(f"머리글을 확인하지 못한 숫자 열 {len(unresolved)}개는 비워 두었습니다. 필요하면 아래에서 열을 지정하세요.")
+    elif any(c["role"] is None for c in columns):
+        n = sum(c["role"] is None for c in columns)
+        warnings.append(f"머리글을 확인하지 못한 숫자 열 {n}개는 비워 두었습니다. 필요하면 아래에서 열을 지정하세요.")
     seen, dup = set(), []
     for e in rows:
         if e in seen:
