@@ -136,6 +136,11 @@ class ColumnsByNameAndPlace(unittest.TestCase):
                 item(660, 8, "(1 sigma) [%]", w=120)]
         r = eds_ocr.read_table(self.table(None, self.ROWS, self.X, self.W, head_items=head))
         self.assertEqual(self.got(r), self.WANT)
+        # several names in one box on a single line (before: Mass 42.5 / Norm 42.5 / Atom missing)
+        head = [item(0, 0, "Element", w=60), item(90, 0, "At. No. Netto Mass[%]", w=210),
+                item(320, 0, "Mass Norm.[%] Atom[%]", w=165), item(520, 0, "abs. error[%](1 sigma) rel. error[%](1 sigma)", w=260)]
+        r = eds_ocr.read_table(self.table(None, self.ROWS, self.X, self.W, head_items=head))
+        self.assertEqual(self.got(r), self.WANT)
 
     def test_element_column_not_first_and_columns_reordered(self):
         order = [5, 0, 4, 3, 2]                                     # Atom, Element, Mass Norm, Mass, Netto
