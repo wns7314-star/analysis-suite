@@ -34,6 +34,10 @@ jobs:
           Copy-Item -Recurse dist/AnalysisSuite/runtime runtime
           ./runtime/python.exe -X utf8 tools/test_modules.py
 
+      - name: Mutation checks (each known data error must be caught)
+        shell: pwsh
+        run: ./runtime/python.exe -X utf8 checks/mutations.py
+
       - name: Launcher check
         shell: pwsh
         run: |

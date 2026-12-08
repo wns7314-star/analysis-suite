@@ -578,6 +578,7 @@ def _png_bytes(path):
         except (AttributeError, EOFError):
             pass
         frame = image.copy()
+    frame, _ = org.preview_8bit(frame)        # 16-bit: a stretched preview, never a clipped white picture
     if frame.mode not in ("RGB", "RGBA", "L", "LA"):
         frame = frame.convert("RGBA" if "A" in frame.getbands() else "RGB")
     buffer = io.BytesIO()

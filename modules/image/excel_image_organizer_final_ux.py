@@ -121,6 +121,8 @@ class ImageResult:
     frame_count: int | None = None
     source_format: str | None = None
     note: str = ""
+    bit_depth: int | None = None
+    lossless_copy: str = ""
 
 
 @dataclass(frozen=True)
@@ -562,7 +564,48 @@ def _open_image_any_format(path: Path) -> Image.Image:
             ) from pillow_error
 
 
-def convert_to_lossless_png(source: Path, destination: Path) -> tuple[int, int, int, str]:
+HIGH_BIT_MODES = {"I;16", "I;16L", "I;16B", "I;16N", "I", "F"}
+
+
+def preview_8bit(image: Image.Image) -> tuple[Image.Image, dict[str, object]]:
+    """An image Excel and slides can show, and what was done to get it.
+
+    16-bit (and 32-bit) images become an 8-bit grey preview by a linear stretch of their own value range
+    (lowest → 0, highest → 255): never by clipping, which turns most of a 16-bit picture white.
+    The values themselves are kept apart in a lossless copy (see create_excel)."""
+    if image.mode not in HIGH_BIT_MODES:
+        return image, {"bits": 1 if image.mode == "1" else 8, "preview": ""}
+    import numpy as np
+
+    values = np.asarray(image, dtype=np.float64)
+    lo, hi = float(values.min()), float(values.max())
+    scaled = np.zeros(values.shape, dtype=np.uint8) if hi <= lo else \
+        np.clip(np.rint((values - lo) * 255.0 / (hi - lo)), 0, 255).astype(np.uint8)
+    bits = 16 if image.mode.startswith("I;16") else 32
+    return Image.fromarray(scaled, "L"), {
+        "bits": bits, "range": (lo, hi),
+        "preview": f"{bits}비트 원본 · 삽입 그림은 8비트 미리보기(값 {lo:g}~{hi:g} → 0~255 선형)"}
+
+
+def lossless_copy(source: Path, destination: Path) -> str:
+    """The first frame's values unchanged, as a 16-bit PNG (or TIFF for 32-bit/float).  Returns the file name."""
+    image = _open_image_any_format(source)
+    try:
+        if getattr(image, "n_frames", 1) > 1:
+            image.seek(0)
+        frame = image.copy()
+    finally:
+        image.close()
+    if frame.mode.startswith("I;16"):
+        target = destination.with_suffix(".png")
+        frame.save(target, format="PNG")
+    else:
+        target = destination.with_suffix(".tif")
+        frame.save(target, format="TIFF", compression="tiff_lzw")
+    return target.name
+
+
+def convert_to_lossless_png(source: Path, destination: Path, info: dict | None = None) -> tuple[int, int, int, str]:
     """이미지를 리사이즈하지 않고 Excel 호환 PNG로 변환한다.
 
     반환값은 ``(가로 픽셀, 세로 픽셀, 프레임 수, 원본 형식)``이다.
@@ -582,6 +625,9 @@ def convert_to_lossless_png(source: Path, destination: Path) -> tuple[int, int, 
 
         oriented = ImageOps.exif_transpose(image)
         oriented.load()
+        oriented, depth = preview_8bit(oriented)
+        if info is not None:
+            info.update(depth)
 
         has_transparency = oriented.mode in {"RGBA", "LA"} or (
             oriented.mode == "P" and "transparency" in oriented.info
@@ -663,6 +709,8 @@ def _write_result_sheet(workbook, results: Sequence[ImageResult]) -> None:
         "상태",
         "비고",
         "원본 경로",
+        "원본 비트 깊이",
+        "원본값 사본",
     ]
     for col, value in enumerate(headings):
         sheet.write_string(0, col, value, header)
@@ -684,6 +732,8 @@ def _write_result_sheet(workbook, results: Sequence[ImageResult]) -> None:
             "성공" if result.success else "실패",
             result.note,
             str(result.path),
+            result.bit_depth if result.bit_depth is not None else "",
+            result.lossless_copy or ("삽입 그림이 원본값 그대로" if result.success else ""),
         ]
         for col, value in enumerate(values):
             if col == 8:
@@ -694,7 +744,7 @@ def _write_result_sheet(workbook, results: Sequence[ImageResult]) -> None:
                 sheet.write_string(row, col, str(value), normal)
 
     sheet.set_row(0, 24)
-    widths = [10, 12, 12, 28, 10, 18, 10, 12, 10, 45, 60]
+    widths = [10, 12, 12, 28, 10, 18, 10, 12, 10, 45, 60, 12, 40]
     for col, width in enumerate(widths):
         sheet.set_column(col, col, width)
     sheet.freeze_panes(1, 0)
@@ -814,6 +864,9 @@ def create_excel(
         raise FileExistsError(f"이미 존재하는 파일입니다: {output}")
 
     temporary_output = output.with_name(f".{output.stem}.{uuid.uuid4().hex}.tmp.xlsx")
+    # lossless copies of 16-bit originals go to a folder beside the workbook (moved in place with it)
+    lossless_dir_name = f"{output.stem}_원본값"
+    lossless_root = output.with_name(f".{output.stem}.{uuid.uuid4().hex}.원본값")
     results: list[ImageResult] = []
     inserted_count = 0
     extra_images = 0
@@ -821,6 +874,7 @@ def create_excel(
     try:
         with tempfile.TemporaryDirectory(prefix="excel_image_organizer_") as conversion_dir:
             conversion_root = Path(conversion_dir)
+            lossless_root.mkdir()
             with xlsxwriter.Workbook(str(temporary_output)) as workbook:
                 sheet = workbook.add_worksheet("이미지 정리")
                 sheet.set_tab_color("#4472C4")
@@ -982,9 +1036,10 @@ def create_excel(
                         converted_path = conversion_root / f"{overall_order:08d}.png"
                         note = ""
 
+                        depth: dict[str, object] = {}
                         try:
                             width, height, frame_count, source_format = convert_to_lossless_png(
-                                item.path, converted_path
+                                item.path, converted_path, depth
                             )
                             if width <= 0 or height <= 0:
                                 raise ImageConversionError("이미지 픽셀 크기가 0입니다.")
@@ -1008,6 +1063,11 @@ def create_excel(
 
                             if frame_count > 1:
                                 note = f"다중 프레임 {frame_count}개 중 첫 프레임 사용"
+                            copy_name = ""
+                            if depth.get("preview"):
+                                # the values are kept as they are, beside the workbook; the cell shows a preview
+                                copy_name = lossless_copy(item.path, lossless_root / f"{overall_order:04d}_{item.path.stem}")
+                                note = "; ".join(x for x in (note, f"{depth['preview']} · 원본값 사본 {lossless_dir_name}/{copy_name}") if x)
                             sheet.write_string(
                                 excel_row,
                                 validation_col,
@@ -1031,6 +1091,8 @@ def create_excel(
                                 frame_count=frame_count,
                                 source_format=source_format,
                                 note=note,
+                                bit_depth=int(depth.get("bits") or 8),
+                                lossless_copy=(f"{lossless_dir_name}/{copy_name}" if copy_name else ""),
                             )
                         except Exception as exc:
                             error_text = str(exc).strip() or exc.__class__.__name__
@@ -1073,6 +1135,13 @@ def create_excel(
                 )
 
         verify_xlsx_package(temporary_output, expected_image_anchors=inserted_count + extra_images)
+        final_copies = output.with_name(lossless_dir_name)
+        if any(lossless_root.iterdir()):
+            _check_output(final_copies, paths)
+            if final_copies.exists():
+                import shutil
+                shutil.rmtree(final_copies)
+            lossless_root.rename(final_copies)
         os.replace(temporary_output, output)
     except Exception:
         try:
@@ -1080,6 +1149,10 @@ def create_excel(
         except OSError:
             pass
         raise
+    finally:
+        if lossless_root.exists():
+            import shutil
+            shutil.rmtree(lossless_root, ignore_errors=True)
 
     failed_count = selected_count - inserted_count
     return GenerationSummary(

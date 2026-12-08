@@ -152,6 +152,30 @@ class GroupReadings(unittest.TestCase):
                 shown = gc.cell_value(values, edits, 3, it, es[3])
                 self.assertEqual(shown == 101.0, gc.item_name(it, names) == "Depth", it)
 
+    def test_confirmation_does_not_follow_a_reading_into_another_item(self):
+        import group_compare as gc
+        from test_comparison import entry
+        with tempfile.TemporaryDirectory() as t:
+            es = [entry("normal", "A.png", [(11, "nm", 400, 120), (101, "nm", 700, 400)], t),
+                  entry("normal", "B.png", [(12, "nm", 405, 118), (99, "nm", 690, 405), (55, "nm", 770, 400)], t),
+                  entry("normal", "C.png", [(11.4, "nm", 402, 121), (100.5, "nm", 699, 402)], t),
+                  entry("defect", "D.png", [(11.6, "nm", 398, 122), (180, "nm", 748, 398)], t),
+                  entry("defect", "E.png", [(11.2, "nm", 398, 125), (100, "nm", 698, 395)], t)]
+            items, values, _ = gc.align(es, 0)
+            depth = self.item_of(items, values, 0, 101)
+            edits = {}
+            gc.set_edit(edits, es[3], depth, values, 3, 101.0)      # D's reading confirmed as Depth = 101
+            names = {depth["id"]: "Depth"}
+            items, values, _ = gc.align(es, 1)                     # B as reference: D's reading joins B's 55 item
+            other = self.item_of(items, values, 1, 55)
+            self.assertIn(3, [i for i in range(len(es)) if other["key"] in values[i]])
+            for it in items:
+                self.assertNotEqual(gc.cell_value(values, edits, 3, it, es[3]), 101.0, gc.item_name(it, names))
+            results, _ = gc.analyze(es, items, values, names, edits)
+            moved = next(r for r in results if r["key"] == other["key"])
+            self.assertEqual([(e["file"], e["value"]) for e in moved["excluded"]], [("D.png", 180)])
+            self.assertIn("재확인", moved["excluded"][0]["reason"])
+
     def test_dimension_lines_moved_together_keep_order_or_ask(self):
         import group_compare as gc
         with tempfile.TemporaryDirectory() as t:
@@ -298,6 +322,46 @@ class StatisticsInput(unittest.TestCase):
             self.assertNotIn("평균이 다름", html)
             record = json.loads((folder / "재현기록.json").read_text("utf-8"))
             self.assertEqual(record.get("test", {}).get("compares"), "순위·분포")
+
+
+class SixteenBitImages(unittest.TestCase):
+    """이미지 Excel: 16비트 값은 손실 없는 사본으로 그대로, 셀 그림은 하얗게 잘리지 않은 미리보기."""
+
+    def test_values_kept_and_preview_not_clipped(self):
+        import numpy as np
+        import excel_image_organizer_final_ux as organizer
+        from openpyxl import load_workbook
+        with tempfile.TemporaryDirectory() as d:
+            d = Path(d)
+            values = np.linspace(1000, 60000, 64 * 32).reshape(32, 64).astype(np.uint16)
+            src = d / "단면_01.tif"
+            Image.fromarray(values).save(src, save_all=True, append_images=[Image.fromarray(values[::-1].copy())])
+            before = hashlib.sha256(src.read_bytes()).hexdigest()
+            out = d / "결과" / "대장.xlsx"
+            summary = organizer.create_excel([src], out)
+            self.assertEqual(summary.inserted_count, 1)
+            result = summary.results[0]
+            self.assertEqual(result.bit_depth, 16)
+            copy = out.parent / result.lossless_copy
+            with Image.open(copy) as kept:
+                self.assertTrue(kept.mode.startswith("I"))
+                self.assertTrue(np.array_equal(np.asarray(kept).astype(np.uint16), values))
+            self.assertEqual(hashlib.sha256(src.read_bytes()).hexdigest(), before)
+            import zipfile, io
+            with zipfile.ZipFile(out) as z:
+                media = [n for n in z.namelist() if n.startswith("xl/media/")]
+                with Image.open(io.BytesIO(z.read(media[0]))) as shown:
+                    grey = np.asarray(shown.convert("L"))
+            self.assertLess(grey.min(), 5)              # a stretched preview: dark to light,
+            self.assertGreater(grey.max(), 250)
+            self.assertGreater(len(np.unique(grey)), 100)   # not a clipped all-white picture
+            book = load_workbook(out)
+            sheet = book[book.sheetnames[-1]] if "처리 결과" not in book.sheetnames else book["처리 결과"]
+            heads = [c.value for c in sheet[1]]
+            row = dict(zip(heads, [c.value for c in sheet[2]]))
+            self.assertEqual(row["원본 비트 깊이"], 16)
+            self.assertEqual(row["원본값 사본"], result.lossless_copy)
+            self.assertIn("8비트 미리보기", row["비고"])
 
 
 if __name__ == "__main__":
