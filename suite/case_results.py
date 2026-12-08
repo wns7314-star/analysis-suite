@@ -551,10 +551,11 @@ def overlay_rows(record):
     return out
 
 
-LEVEL_LABEL = {"diff": "차이 있음", "unclear": "차이 확인 못함", "hold": "판단 보류", "na": "비교 불가",
-               # records saved before 2026-12-07
-               "minor": "유의하나 변화 작음", "trend": "차이 경향", "same": "차이 없음"}
-GROUP_HEAD = ["순번", "항목", "단위", "정상 평균±편차 (n)", "불량 평균±편차 (n)", "관찰 차이", "변화율", "p값", "판정", "뺀 값"]
+LEVEL_LABEL = {"diff": "차이 있음", "equiv": "실무적으로 동등", "unclear": "판단 불가", "hold": "판단 보류", "na": "비교 불가",
+               # records saved before 2026-12-09 (p-value only): shown as they were judged then
+               "minor": "유의하나 변화 작음(이전 기준)", "trend": "차이 경향(이전 기준)", "same": "이전 기준 판정"}
+GROUP_HEAD = ["순번", "항목", "단위", "정상 평균±편차 (n)", "불량 평균±편차 (n)", "차이 (95% CI)", "검정", "p (보정 후)",
+              "Δ · 판정", "뺀 값"]
 
 
 def group_excluded(record):
@@ -587,13 +588,18 @@ def group_rows(record):
                 return "-"
             sd = f" ± {_fmt(s['sd'])}" if isinstance(s.get("sd"), (int, float)) else ""
             return f"{_fmt(s.get('mean'))}{sd} (n={s['n']})"
-        pct = r.get("percent")
-        p = r.get("p")
-        rows.append([str(r.get("order", "")), r.get("name", ""), r.get("unit", ""), stat("normal"), stat("defect"),
-                     f"{r['difference']:+.2f}" if isinstance(r.get("difference"), (int, float)) else "-",
-                     f"{pct:+.1f}%" if isinstance(pct, (int, float)) else "-",
-                     ("<0.001" if p < 0.001 else _fmt(p, 3)) if isinstance(p, (int, float)) else "-",
-                     LEVEL_LABEL.get(r.get("level"), ""), str(len(r.get("excluded") or [])) if r.get("excluded") else ""])
+        def pv(p):
+            return ("<0.001" if p < 0.001 else _fmt(p, 3)) if isinstance(p, (int, float)) else "-"
+        ci = r.get("ci95")
+        diff = (f"{r['difference']:+.3g}" if isinstance(r.get("difference"), (int, float)) else "-") + (
+            f" [{_fmt(ci[0], 2)}, {_fmt(ci[1], 2)}]" if ci else "")
+        p, adj = r.get("p"), r.get("p_adj")
+        delta = r.get("delta")
+        rows.append([str(r.get("order", "")), r.get("name", ""), r.get("unit", ""), stat("normal"), stat("defect"), diff,
+                     r.get("method") or "검정 안 함",
+                     pv(p) + (f" ({pv(adj)})" if isinstance(adj, (int, float)) and adj != p else ""),
+                     (f"±{_fmt(delta)} · " if isinstance(delta, (int, float)) else "") + LEVEL_LABEL.get(r.get("level"), ""),
+                     str(len(r.get("excluded") or [])) if r.get("excluded") else ""])
     return rows
 
 
