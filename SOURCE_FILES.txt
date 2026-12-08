@@ -23,6 +23,7 @@ checks/selfcheck.py
 checks/test_comparison.py
 checks/test_data_accuracy.py
 checks/test_data_analysis.py
+checks/test_judgement.py
 checks/test_metrology.py
 checks/test_mutation_harness.py
 checks/test_packaging.py
@@ -113,6 +114,7 @@ suite/case_pptx.py
 suite/case_results.py
 suite/core.py
 suite/guides.py
+suite/inference.py
 suite/panels.py
 suite/preview.py
 suite/report.py

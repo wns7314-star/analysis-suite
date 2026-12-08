@@ -144,7 +144,7 @@ def compare_two(a, b, *, paired=False, delta=None, unit="", min_n=3, method="aut
         ok, why = normal_enough(d)
         out["diagnostics"] = dict(differences=why)
         if method == "auto":
-            method = "paired t" if ok else "wilcoxon"
+            method = "paired t" if ok or len(d) < 3 else "wilcoxon"
         if method == "paired t":
             out["method"], out["estimate"] = "대응 t", "평균 차이(쌍별)"
             out["reason"] = f"쌍별 차이가 정규 근사 가능 ({why})"
@@ -173,11 +173,13 @@ def compare_two(a, b, *, paired=False, delta=None, unit="", min_n=3, method="aut
             out["effect"] = b[0] - a[0]
             out["estimate"] = "평균 차이(관찰값)"
             return out
+        few = min(len(a), len(b)) < 3
         if method == "auto":
-            method = "welch" if oka and okb else "mann-whitney"
+            method = "welch" if (oka and okb) or few else "mann-whitney"
         if method == "welch":
             out["method"], out["estimate"] = "웰치 t", "평균 차이"
-            out["reason"] = f"두 쪽 모두 정규 근사 가능 · 등분산을 가정하지 않음 ({wa} / {wb})"
+            out["reason"] = ("값이 적어 정규성을 판단할 수 없음 · 웰치 t (신뢰구간이 넓음)" if few else
+                             f"두 쪽 모두 정규 근사 가능 · 등분산을 가정하지 않음 ({wa} / {wb})")
             out["effect"], out["ci95"], out["p"] = _welch(a, b, .95)
             out["ci90"] = _welch(a, b, .90)[1]
             out["g"] = hedges_g(a, b)
@@ -250,7 +252,7 @@ def adjust(pvalues, how="holm"):
     return out
 
 
-def compare_many(groups, *, delta=None, unit="", reference=None, min_n=3):
+def compare_many(groups, *, delta=None, unit="", reference=None, min_n=3, method="auto"):
     """Three groups or more.  groups: {name: values}.  Overall test + every pair (b − a) with its interval,
     adjusted p and Δ verdict.  The pairwise method keeps the family-wise error: Games–Howell / Tukey HSD for
     normal data, Mann–Whitney with Holm otherwise."""
@@ -266,7 +268,7 @@ def compare_many(groups, *, delta=None, unit="", reference=None, min_n=3):
         out["reason"] = f"집단마다 {min_n}개 이상 필요 · 관찰된 평균만"
         return out
     checks = {k: normal_enough(v) for k, v in data.items()}
-    normal = all(ok for ok, _ in checks.values())
+    normal = all(ok for ok, _ in checks.values()) if method == "auto" else method in ("welch anova", "anova")
     spread = None
     if all(len(set(v)) > 1 for v in data.values()):
         spread = float(stats.levene(*data.values(), center="median").pvalue)
@@ -275,9 +277,10 @@ def compare_many(groups, *, delta=None, unit="", reference=None, min_n=3):
     pairs = [(a, b) for i, a in enumerate(names) for b in names[i + 1:]]
     out["family"] = f"{len(names)}개 조건의 모든 쌍 {len(pairs)}개"
     if normal:
-        alike = spread is not None and spread >= 0.05
+        alike = (spread is not None and spread >= 0.05) if method == "auto" else method == "anova"
         out["method"] = "Welch ANOVA" if not alike else "일원 ANOVA"
-        out["reason"] = "모든 집단 정규 근사 가능 · " + ("산포가 비슷함(Brown–Forsythe 참고)" if alike else "산포가 다를 수 있어 Welch")
+        out["reason"] = (("모든 집단 정규 근사 가능 · " + ("산포가 비슷함(Brown–Forsythe 참고)" if alike else "산포가 다를 수 있어 Welch"))
+                         if method == "auto" else f"사용자가 {out['method']}를 선택")
         out["overall"] = float(stats.f_oneway(*data.values(), equal_var=alike).pvalue) if all(
             len(set(v)) > 1 for v in data.values()) else None
         if alike:
@@ -301,7 +304,8 @@ def compare_many(groups, *, delta=None, unit="", reference=None, min_n=3):
                                          p_raw=None, p=p, verdict=equivalence(c90, delta, c95)))
     else:
         out["method"] = "Kruskal–Wallis"
-        out["reason"] = "정규 근사 어려운 집단이 있음 (" + "; ".join(f"{k}: {w}" for k, (ok, w) in checks.items() if not ok) + ")"
+        out["reason"] = ("정규 근사 어려운 집단이 있음 (" + "; ".join(f"{k}: {w}" for k, (ok, w) in checks.items() if not ok) + ")"
+                         if method == "auto" else "사용자가 Kruskal–Wallis를 선택")
         out["overall"] = float(stats.kruskal(*data.values()).pvalue)
         out["correction"] = "Holm (만-휘트니 쌍별 p) · 중앙값 차이 부트스트랩 CI는 보정 안 함"
         raw = []
