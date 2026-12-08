@@ -55,7 +55,7 @@ except AttributeError:
 
 VK = {'Backspace': 0x08, 'Tab': 0x09, 'Enter': 0x0D, 'Shift': 0x10, 'Control': 0x11, 'Escape': 0x1B,
       'End': 0x23, 'Home': 0x24, 'Left': 0x25, 'Up': 0x26, 'Right': 0x27, 'Down': 0x28, 'Delete': 0x2E, 'A': 0x41, 'V': 0x56,
-      'C': 0x43, 'X': 0x58}
+      'C': 0x43, 'X': 0x58, 'P': 0x50}
 
 
 class physical:
@@ -85,6 +85,15 @@ def click(x, y, pause=0.25):
         time.sleep(0.05)
         _send(INPUT(INPUT_MOUSE, _U(mi=MOUSEINPUT(0, 0, 0, MOUSEEVENTF_LEFTDOWN, 0, 0))),
               INPUT(INPUT_MOUSE, _U(mi=MOUSEINPUT(0, 0, 0, MOUSEEVENTF_LEFTUP, 0, 0))))
+    time.sleep(pause)
+
+
+def right_click(x, y, pause=0.25):
+    with physical():
+        user.SetCursorPos(int(x), int(y))
+        time.sleep(0.05)
+        _send(INPUT(INPUT_MOUSE, _U(mi=MOUSEINPUT(0, 0, 0, 0x0008, 0, 0))),     # MOUSEEVENTF_RIGHTDOWN
+              INPUT(INPUT_MOUSE, _U(mi=MOUSEINPUT(0, 0, 0, 0x0010, 0, 0))))     # MOUSEEVENTF_RIGHTUP
     time.sleep(pause)
 
 

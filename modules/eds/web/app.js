@@ -158,7 +158,7 @@ function setupCapture(dialogSel,textSel){
     keeps those corrections where the same column still feeds the cell, and asks before losing any. */
  const map=document.createElement('div');map.className='capture-columns';map.hidden=true;info.after(map);
  const apply=dialog.querySelector('.dialog-actions .primary'),LABEL={mass:'Mass',norm_mass:'Norm. mass',norm_atomic:'Norm. atomic'},FS=['mass','norm_mass','norm_atomic'];
- let cap=null,roles=[],confirmed=true,base=null,unlinked=[],readCount=0,captured=false,busy=false;
+ let cap=null,roles=[],confirmed=true,base=null,unlinked=[],readCount=0,captured=false,busy=false,pasted=false;
  /* Every input this box receives (a capture, a clipboard request, a pasted table) is one piece of work.
     Starting another, typing while one is still coming, or closing the box ends the earlier one: whatever
     it brings back later (text, picture, message, a reading) is dropped. */
@@ -237,20 +237,20 @@ function setupCapture(dialogSel,textSel){
   if(cap)validate()});
  /* Replacing a capture table by a hand-made one is a choice of its own (a button), never a side effect. */
  map.addEventListener('click',ev=>{if(!ev.target.classList.contains('map-discard'))return;
-  dialog.newWork(false,'discard');captured=false;preview.hidden=true;showColumns({});text.value='';
+  dialog.newWork(false,'discard');captured=false;pasted=false;preview.hidden=true;showColumns({});text.value='';
   note('good','캡처 표를 버렸습니다. 아래 칸에 표를 직접 입력하거나 붙여넣으세요.');text.focus()});
  dialog.captureState=()=>cap&&{roles:[...roles],confirmed,blocked:!!apply?.disabled,why:apply?.title||'',columns:cap.columns.map(c=>({header:c.header,role:c.role,check:!!c.check}))};
  function note(kind,message){info.hidden=false;info.className='capture-info '+kind;info.textContent=message}
  dialog.capture=read;watchPasteBox(dialog);
  /* A capture table whose columns are not confirmed yet is replaced only through its own button: a table that
-    comes from Ctrl+V, the delayed Ctrl+V fallback or 'clipboard' leaves it (picture, columns, check) as it is. */
+    comes from Ctrl+V (the browser's paste or this program's clipboard read) or the 'clipboard' button leaves it (picture, columns, check) as it is. */
  const guard=document.createElement('div');guard.className='capture-info warn capture-guard';guard.hidden=true;map.after(guard);
  dialog.putText=t=>{closings(watcher.takeRecords());if(cap&&!confirmed){busy=false;dialog.stage('blocked-putText');
    guard.textContent='열 지정을 확인하지 않은 캡처 표가 있어 새 표로 바꾸지 않았습니다. 새 표를 넣으려면 ‘캡처 표 버리고 직접 입력’을 먼저 누르세요.';guard.hidden=false;return false}
-  dialog.newWork(false,'putText');captured=false;showColumns({});text.value=trimBlankLines(t);preview.hidden=true;note('good','표를 붙여넣었습니다. 확인한 뒤 적용하세요.');text.focus();return true};
+  dialog.newWork(false,'putText');captured=false;pasted=true;showColumns({});text.value=trimBlankLines(t);preview.hidden=true;note('good','표를 붙여넣었습니다. 확인한 뒤 적용하세요.');text.focus();return true};
  dialog.note=note;
  dialog.addEventListener('paste',safe(async ev=>{dialog.stage('paste:'+(ev.target===text?'text':ev.target?.tagName)+':'+[...(ev.clipboardData?.types||[])].join('/'));const f=captureFile(ev);if(f){ev.preventDefault();await read(f);return}
-  const t=clipText(ev);if(t&&ev.target!==text){ev.preventDefault();dialog.putText(t)}}));
+  const t=clipText(ev);if(t&&ev.target!==text){ev.preventDefault();dialog.putText(t)}else if(t)pasted=true}));
  box.querySelector('.capture-clip').addEventListener('click',safe(()=>pasteFromSystem(dialog)));
  box.querySelector('.capture-open').addEventListener('click',()=>{file.value='';file.click()});
  file.addEventListener('change',safe(async()=>{if(file.files[0])await read(file.files[0])}));
@@ -264,7 +264,10 @@ function setupCapture(dialogSel,textSel){
     work in it (closed and reopened quickly), which that late cleanup would wipe.  The cleanup runs when the
     box actually closes instead (seen right after the change), and any work started before that is seen
     first ends the closed session (newWork reads the pending changes first). */
- const ended=()=>{if(captured||cap)text.value='';captured=false;dialog.querySelector('.capture-guard')?.setAttribute('hidden','');
+ /* A table that came in by pasting (Ctrl+V, the context menu, 'clipboard') goes with the box when it is closed
+    (취소, Esc, after applying): opened again, the box does not hold a cancelled table to be typed after. */
+ dialog.markPasted=()=>{pasted=true};
+ const ended=()=>{if(captured||cap||pasted)text.value='';captured=false;pasted=false;dialog.querySelector('.capture-guard')?.setAttribute('hidden','');
   preview.hidden=true;preview.removeAttribute('src');info.hidden=true;showColumns({})};
  const closings=records=>{for(const r of records)if(r.oldValue!==null){
    readCount++;if(dialog.ocrJob){api('ocr_cancel',{job:dialog.ocrJob}).catch(()=>{});dialog.ocrJob=null}busy=false;
@@ -305,8 +308,8 @@ document.addEventListener('paste',safe(async ev=>{
  if(f)await d.capture(f);else d.putText(t);
 }));
 function dataURLBlob(url){const [head,data]=url.split(',');const bytes=atob(data),out=new Uint8Array(bytes.length);for(let i=0;i<bytes.length;i++)out[i]=bytes.charCodeAt(i);return new Blob([out],{type:head.slice(5).split(';')[0]||'image/png'})}
-/* Read this PC's clipboard through the local server: for PCs where the embedded view gets no
-   usable paste (Ctrl+V not delivered, or the clipboard is handed only to approved programs). */
+/* Read this PC's clipboard through the local server: Ctrl+V in a paste box (Windows) and the 'clipboard' button.
+   It works where the embedded view gets no usable paste (the clipboard handed only to approved programs). */
 async function pasteFromSystem(dialog,target){
  /* The answer belongs to the box (and its current piece of work) or, with no box open, to the page and
     the field that asked: if the box was closed or reopened, another input started, or the page moved on,
@@ -320,7 +323,7 @@ async function pasteFromSystem(dialog,target){
   const table=/[\t\n]/.test(d.text.trim());
   if(target&&(target.matches?.('textarea')||(!table&&target.matches?.('input:not([type=file]):not([type=checkbox]):not([type=radio])')))){
    dialog?.done?.(ticket);
-   const s=target.selectionStart??target.value.length,e=target.selectionEnd??s;target.setRangeText(d.text.replace(/\r\n/g,'\n'),s,e,'end');target.dispatchEvent(new Event('input',{bubbles:true}));return true}
+   const s=target.selectionStart??target.value.length,e=target.selectionEnd??s;dialog?.markPasted?.();target.setRangeText(d.text.replace(/\r\n/g,'\n'),s,e,'end');target.dispatchEvent(new Event('input',{bubbles:true}));return true}
   dialog=dialog||pasteDialogFor();if(dialog)dialog.putText(d.text);return true}
  dialog?.done?.(ticket);
  if(dialog?.note)dialog.note('bad',d.message);else toast(d.message);return false}
@@ -361,25 +364,25 @@ const elementPicker=(()=>{
  document.addEventListener('scroll',ev=>{if(box&&!box.hidden&&input&&!box.contains(ev.target))place()},true);
  return {close,open:el=>open(el,'')};
 })();
-let inputSerial=0,stroke=null;
-/* any change the user makes in a box (typing, deleting, a real paste) after Ctrl+V was pressed means the
-   delayed fallback for that Ctrl+V is no longer wanted */
-document.addEventListener('input',ev=>{if(ev.isTrusted!==false)inputSerial++},true);
-/* One Ctrl+V, one table.  The browser's own paste and the delayed fallback (reading the clipboard through the
-   local server) are two ways the same key press may arrive; whichever starts first owns the key press:
-   - the browser's paste comes first: the fallback does nothing;
-   - the fallback has started (its request is out or already answered): the browser's paste of that key press,
-     arriving late, is dropped (no insertion into whatever box has the focus by then).
-   A key press ends with the next key or click, so a later paste (a new Ctrl+V, the context menu) is normal. */
-const strokeDialog=()=>document.activeElement?.closest?.('dialog[open]')||$('dialog[open]');
-document.addEventListener('keydown',ev=>{if(['Control','Meta','Shift','Alt'].includes(ev.key))return;
- if((ev.ctrlKey||ev.metaKey)&&!ev.altKey&&!ev.shiftKey&&(ev.code==='KeyV'||ev.key.toLowerCase()==='v'))return;stroke=null},true);
-document.addEventListener('pointerdown',()=>{stroke=null},true);
-function strokePaste(ev){
- const s=stroke,d=strokeDialog();if(!s)return true;
- if(s.owner==='fallback'){ev.preventDefault();ev.stopImmediatePropagation();stroke=null;d?.stage?.('late-paste-dropped');return false}
- if(!s.owner&&ev.clipboardData?.types?.length){s.owner='browser';d?.stage?.('paste-first')}  // an empty paste (blocked clipboard) still falls back
- return true}
+/* Ctrl+V takes one way only, chosen when the key is pressed, so a key press never writes twice:
+   - in a paste box (its text area or its capture area), and on an input page outside any text field, on a PC whose
+     clipboard this program reads itself (Windows): the browser's own paste is cancelled at the key and the clipboard
+     is read through the local server, which alone writes.  That key press makes no browser paste at all, so nothing
+     of it can arrive later (after a click, End, Esc, reopening the box or moving to another sample);
+   - in any other text field (sample name, element, numbers), or where the program cannot read the clipboard: the
+     browser's own paste only.
+   The context menu's paste is not a key press: the browser's own paste, as for any text box. */
+const pasteKey=ev=>(ev.ctrlKey||ev.metaKey)&&!ev.altKey&&!ev.shiftKey&&(ev.code==='KeyV'||ev.key.toLowerCase()==='v');
+document.addEventListener('keydown',ev=>{
+ if(!pasteKey(ev)||ev.defaultPrevented)return;
+ const target=document.activeElement,dialog=target?.closest?.('dialog[open]'),box=dialog?.newWork?dialog:null;
+ if(!ev.repeat)box?.stage?.('ctrl-v');
+ if(!(window.edsTestHooks?.serverClipboard??config?.clipboard))return;   // the browser's own paste
+ if(!box){
+  if($('dialog[open]')||target?.closest?.('input,textarea,select,[contenteditable]'))return;
+  if(!['input','compare'].includes(document.body.dataset.page))return}
+ ev.preventDefault();if(ev.repeat)return;
+ box?.stage?.('read-clipboard');pasteFromSystem(box,box?target:null).catch(error)},true);
 /* Checks only: hold the browser's paste for a while, then hand it to the page as the browser would (into the
    box that has the focus then), to reproduce a late paste at a chosen moment. */
 function heldPaste(ev){
@@ -395,21 +398,8 @@ function heldPaste(ev){
    const t=dt.getData('text/plain');if(t){const a=target.selectionStart??target.value.length,b=target.selectionEnd??a;
     target.setRangeText(t,a,b,'end');target.dispatchEvent(new InputEvent('input',{bubbles:true,inputType:'insertFromPaste'}))}}},hold*1000);
  return true}
-document.addEventListener('paste',ev=>{if(heldPaste(ev))return;strokePaste(ev)},true);
-document.addEventListener('keydown',ev=>{
- if(!(ev.ctrlKey||ev.metaKey)||ev.altKey||ev.shiftKey||(ev.code!=='KeyV'&&ev.key.toLowerCase()!=='v'))return;
- if(ev.repeat)return;
- const target=document.activeElement,dialog=target?.closest?.('dialog[open]')||$('dialog[open]');
- const mine={owner:null};stroke=mine;
- const ticket=dialog?.workToken?.(),page=document.body.dataset.page,serial=inputSerial;
- dialog?.stage?.('ctrl-v');
- setTimeout(()=>{dialog?.stage?.(`fallback?owner:${mine.owner},current:${stroke===mine},input:${inputSerial!==serial}`);
-  if(stroke!==mine||mine.owner||inputSerial!==serial)return;
-  // the box was closed/reopened or got other input, or the page moved on: this Ctrl+V is over
-  if(dialog?.isCurrent?(!dialog.isCurrent(ticket)):(dialog&&!dialog.open))return;
-  if(!dialog&&($('dialog[open]')||document.body.dataset.page!==page||document.activeElement!==target))return;
-  mine.owner='fallback';pasteFromSystem(dialog,target).catch(error)},400);
-},true);
+document.addEventListener('paste',ev=>{if(heldPaste(ev))return;strokeDialog()?.stage?.('browser-paste')},true);
+const strokeDialog=()=>document.activeElement?.closest?.('dialog[open]')||$('dialog[open]');
 setupCapture('#paste-dialog','#paste-text');
 window.edsReady=init().then(setupProjectFiles); window.edsReady.catch(error);
 /* In a normal browser tab the local server stops after 3 idle minutes; keep it alive while the tab is open. */
@@ -438,7 +428,7 @@ async function pageTest(c){
  const describe=el=>el?{tag:el.tagName,cls:el.className||'',field:el.dataset?.field||'',value:'value' in el?el.value:null,id:el.id||''}:null;
  const all=sel=>[...document.querySelectorAll(sel)];
  if(c.test==='setup_input'){go('input');populate(c.args.rows||[],c.args.mode||'simple',c.args.context||{});dirty=false;await new Promise(r=>setTimeout(r,100));return {ok:true}}
- if(c.test==='clip_script'){window.edsTestHooks={clipboard:c.args.answers||[],ocrDelay:c.args.ocr_delay||0,pasteHold:c.args.paste_hold||0,pasteText:c.args.paste_text||''};return {ok:true}}
+ if(c.test==='clip_script'){window.edsTestHooks={clipboard:c.args.answers||[],ocrDelay:c.args.ocr_delay||0,pasteHold:c.args.paste_hold||0,pasteText:c.args.paste_text||'',...(c.args.server_clipboard==null?{}:{serverClipboard:c.args.server_clipboard})};return {ok:true}}
  if(c.test==='go'){if(c.args.page==='compare'){go('compare')}else go(c.args.page);await new Promise(r=>setTimeout(r,150));return {ok:true}}
  if(c.test==='rect'){const el=all(c.args.selector)[c.args.index||0];if(!el)return {missing:c.args.selector};el.scrollIntoView({block:'center',inline:'nearest'});
   await new Promise(r=>setTimeout(r,120));const r=el.getBoundingClientRect();

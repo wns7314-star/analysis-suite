@@ -666,47 +666,83 @@ def type_new_table(drv, where):
     drv.type('Si,41'); drv.key('Enter'); drv.type('O,59'); drv.settle(.3)
 
 
-ANSWER = [{'delay': 0, 'kind': 'text', 'text': 'Si\t41\r\nO\t59\r\n'}]
-PASTE_CASES = {   # case: (focus, clipboard prepared for the browser, page hooks, steps expected in the box's work log)
-    # on the box: the browser's paste or the fallback, whichever comes (Edge may hand a box no text)
-    'browser first': ('box', True, {}, ['ctrl-v', 'putText']),
-    # in the text area: the browser's own paste, never also the fallback
-    'paste in text area': ('text', True, {}, ['ctrl-v', 'paste-first', 'fallback?owner:browser']),
-    'fallback only': ('box', False, {'answers': ANSWER}, ['ctrl-v', 'fallback?owner:null', 'clipboard+', 'clipboard-answer:text', 'putText']),
-    'browser during fallback request': ('box', True, {'paste_hold': .7, 'answers': [dict(ANSWER[0], delay=1.6)]},
-        ['ctrl-v', 'paste-held', 'fallback?owner:null', 'clipboard+', 'late-paste-dropped', 'clipboard-answer:text', 'putText']),
-    'browser after fallback done': ('box', True, {'paste_hold': 1.6, 'answers': ANSWER},
-        ['ctrl-v', 'paste-held', 'fallback?owner:null', 'clipboard+', 'clipboard-answer:text', 'putText', 'late-paste-dropped']),
-}
+TABLE = 'Si\t41\nO\t59'
+ANSWER = {'kind': 'text', 'text': 'Si\t41\r\nO\t59\r\n'}
+NEW_TYPED = [['Fe · 철 / Iron', '32'], ['O · 산소 / Oxygen', '68']]
+CANCEL_BUTTON = {'input': '#paste-cancel', 'normal': '#cmp-paste-cancel', 'defect': '#cmp-paste-cancel'}
 
 
-def paste_once(tc, drv, where, case, out=None):
-    """One real Ctrl+V: Si 41 / O 59 goes in once and is applied."""
-    focus, real, hooks, steps = PASTE_CASES[case]
-    drv.page('clip_script', answers=hooks.get('answers', []), paste_hold=hooks.get('paste_hold', 0),
-             paste_text='Si\t41\nO\t59' if hooks.get('paste_hold') else '')
-    if real:
-        drv.set_clipboard_text('Si\t41\nO\t59')
+def paste_cases(tc, drv, where, out, first=False):
+    """What a person does around one Ctrl+V: each ends with the table in once (or with only the new typed table).
+    The cases marked 'regression' replay, with delays set by the page's check hooks, the orders that wrote twice
+    before: the browser's own paste of that key press held back past a click / End / Esc and reopening."""
+    _, dialog, text, _, key = PLACES[where]
+    box = dialog + ' .capture-drop b'
+
+    def hooks(**args):
+        drv.page('clip_script', **{'answers': [], **args})
+
+    def look():
+        v = drv.page('inspect')[key]
+        return v, [w.split('@')[0] for w in (v.get('work') or [])]
+
+    def ends_once(case, want=TABLE, rows=WANT_41):
+        v, work = look()
+        tc.assertEqual((v['text'], v['state'], v.get('guard')), (want, None, None), (where, case, work))
+        out[f'{where}:{case}'] = work[-6:]
+        drv.page('clip_script', answers=[])
+        got = apply_and_read(tc, drv, where)
+        tc.assertEqual([r[:2] for r in got], rows, (where, case, got))
+
+    def start():
+        prepare(drv, where); open_box(drv, where)
+        v = drv.page('inspect')[key]
+        tc.assertEqual((v['text'], v.get('guard')), ('', None), (where, 'box opened again', v))
+
+    def type_new():   # into the box as it is when opened again (it should be empty), the caret at the end
+        drv.click(text); drv.ctrl('End'); drv.type('Fe,32'); drv.key('Enter'); drv.type('O,68')
+
+    if first:   # right after the capture table was thrown away with its own button
+        hooks(); drv.set_clipboard_text(TABLE)
+        drv.click(box); drv.ctrl('v'); drv.settle(1.2)
+        ends_once('after discard: Ctrl+V on the box')
+        return
+    # a person's orders
+    for case, steps in (
+            ('Ctrl+V on the box', lambda: (drv.click(box), drv.ctrl('v'))),
+            ('Ctrl+V in the text area', lambda: (drv.click(text), drv.ctrl('a'), drv.ctrl('v'))),
+            ('Ctrl+V on the box, then click the text area and End',
+             lambda: (drv.click(box), drv.ctrl('v'), drv.settle(.8), drv.click(text), drv.key('End'))),
+            ('Ctrl+V, then select all and Ctrl+V again',
+             lambda: (drv.click(box), drv.ctrl('v'), drv.settle(.8), drv.click(text), drv.ctrl('a'), drv.ctrl('v')))):
+        start(); hooks(); drv.set_clipboard_text(TABLE)
+        steps(); drv.settle(1.4)
+        ends_once(case)
+    for case, close in (('Ctrl+V, Esc at once, open again and type', lambda: drv.key('Escape')),
+                        ('Ctrl+V, cancel at once, open again and type', lambda: drv.click(CANCEL_BUTTON[where]))):
+        start(); hooks(); drv.set_clipboard_text(TABLE)
+        drv.click(box); drv.ctrl('v'); close(); open_box(drv, where); type_new(); drv.settle(1.5)
+        ends_once(case, 'Fe,32\nO,68', NEW_TYPED)
+    # the context menu's Paste in the text area (no key press: the browser's own paste)
+    start(); hooks(); drv.set_clipboard_text(TABLE)
+    drv.click(text); drv.ctrl('a'); drv.key('Backspace')
+    drv.context_paste(text); drv.settle(.8)
+    v, work = look()
+    if v['text'] == '' and getattr(drv, 'engine', '') == 'qt':
+        out[f'{where}:context menu paste'] = 'not reached: no Paste key in this Qt menu (Edge checks it)'
+        drv.key('Escape'); drv.key('Escape')
     else:
-        drv.clear_clipboard()                       # the page's own paste comes empty: only the fallback brings it
-    if focus == 'box':
-        drv.click(PLACES[where][1] + ' .capture-drop b')
-    else:
-        drv.click(PLACES[where][2]); drv.ctrl('a'); drv.key('Backspace')
-    drv.ctrl('v'); drv.settle(2.6)
-    v = drv.page('inspect')[PLACES[where][4]]
-    work = v.get('work') or []
-    seen = work[max(i for i, w in enumerate(work) if w.startswith('ctrl-v')):]
-    names = [w.split('@')[0] for w in seen]
-    tc.assertEqual((v['text'], v['state'], v.get('guard')), ('Si\t41\nO\t59', None, None), (where, case, names))
-    tc.assertLessEqual(sum(':putText' in n for n in names), 1, (where, case, names))
-    it = iter(names)                                 # the expected steps, in this order (others may come between)
-    tc.assertTrue(all(any(step in n for n in it) for step in steps), (where, case, names))
-    if out is not None:
-        out[f'{where}:{case}'] = names
-    drv.page('clip_script', answers=[])
-    rows = apply_and_read(tc, drv, where)
-    tc.assertEqual([r[:2] for r in rows], WANT_41, (where, case, rows))
+        ends_once('context menu paste')
+    # regression: the browser's paste of that key press held back (orders reported on a433046)
+    hold = dict(server_clipboard=True, paste_text=TABLE)
+    start(); hooks(answers=[dict(ANSWER, delay=0)], paste_hold=1.25, **hold); drv.set_clipboard_text(TABLE)
+    drv.click(box); drv.ctrl('v'); drv.settle(.7); drv.click(text); drv.key('End'); drv.settle(1.4)
+    ends_once('regression: late browser paste after click and End')
+    for case, wait, delay in (('regression: Esc before the answer, late browser paste', 0, .8),
+                              ('regression: Esc after the table came, late browser paste', .6, 0)):
+        start(); hooks(answers=[dict(ANSWER, delay=delay)], paste_hold=1.4, **hold); drv.set_clipboard_text(TABLE)
+        drv.click(box); drv.ctrl('v'); drv.settle(wait); drv.key('Escape'); open_box(drv, where); type_new(); drv.settle(2)
+        ends_once(case, 'Fe,32\nO,68', NEW_TYPED)
 
 
 def check_untouched_then_apply(tc, drv, where, label):
@@ -793,16 +829,16 @@ def same_box(tc, drv, report, conflict_png):
     from_part3, from_part5 = start == '3', start == '5'
     for where in ('input', 'normal', 'defect'):
       if not (from_part3 or from_part5):
-        # 1) Ctrl+V the page never receives, then typing before its fallback runs
+        # 1) Ctrl+V whose clipboard answer is slow (a busy clipboard), then typing: the typing stays
         prepare(drv, where)
-        drv.page('clip_script', answers=[{'delay': 0, 'kind': 'text', 'text': OLD_TABLE}])
+        drv.page('clip_script', answers=[{'delay': 1.5, 'kind': 'text', 'text': OLD_TABLE}], server_clipboard=True)
         drv.clear_clipboard()
         open_box(drv, where)
         drv.click(PLACES[where][2]); drv.ctrl('a'); drv.key('Backspace'); drv.settle(.2)
         drv.ctrl('v')
         drv.type('Si,41'); drv.key('Enter'); drv.type('O,59')
         drv.settle(2)
-        check_untouched_then_apply(tc, drv, where, 'typing before the Ctrl+V fallback')
+        check_untouched_then_apply(tc, drv, where, 'typing while the Ctrl+V answer is on its way')
         out[f'{where}_fallback_then_typing'] = 'Si 41 / O 59'
         # 2) an ordinary Ctrl+V of a table goes in once
         prepare(drv, where)
@@ -864,10 +900,10 @@ def same_box(tc, drv, report, conflict_png):
       drv.set_clipboard_text('Si\t41\nO\t59')
       drv.click(PLACES[where][1] + ' .capture-drop b'); drv.ctrl('v'); drv.settle(1.5)
       unchanged('Ctrl+V on the capture box')
-      drv.page('clip_script', answers=[{'delay': 0, 'kind': 'text', 'text': 'Si\t41\r\nO\t59\r\n'}])
-      drv.clear_clipboard()                                            # the page gets an empty paste: fallback
+      drv.page('clip_script', answers=[{'delay': .8, 'kind': 'text', 'text': 'Si\t41\r\nO\t59\r\n'}], server_clipboard=True)
+      drv.clear_clipboard()                                            # read through this program, slowly
       drv.click(PLACES[where][1] + ' .capture-drop b'); drv.ctrl('v'); drv.settle(1.5)
-      unchanged('Ctrl+V fallback')
+      unchanged('Ctrl+V read through the program')
       drv.page('clip_script', answers=[{'delay': 0, 'kind': 'text', 'text': 'Si\t41\r\nO\t59\r\n'}])
       drv.click(PLACES[where][1] + ' .capture-clip'); drv.settle(1.5)
       unchanged("'clipboard' button")
@@ -882,12 +918,9 @@ def same_box(tc, drv, report, conflict_png):
       # replacing it: its own button, then one Ctrl+V puts the table in once
       read_capture(drv, where, conflict_png)
       drv.click(PLACES[where][1] + ' .map-discard'); drv.settle(.3)
-      paste_once(tc, drv, where, 'browser first', report.setdefault('paste_paths', {}))
+      paste_cases(tc, drv, where, report.setdefault('paste_cases', {}), first=True)
       out[f'{where}_unchecked_kept_until_discard'] = 'Si 41 / O 59'
-      # One Ctrl+V, one table, whichever way it arrives first (delays set by the page's check hooks)
-      for case in ('paste in text area', 'fallback only', 'browser during fallback request', 'browser after fallback done'):
-          prepare(drv, where); open_box(drv, where)
-          paste_once(tc, drv, where, case, report.setdefault('paste_paths', {}))
-      out[f'{where}_one_table_per_ctrl_v'] = 'Si 41 / O 59 ×5'
+      paste_cases(tc, drv, where, report.setdefault('paste_cases', {}))
+      out[f'{where}_one_table_per_action'] = 'ok'
     drv.page('clip_script', answers=[])
     drv.page('go', page='input')

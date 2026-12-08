@@ -351,6 +351,7 @@ class Acceptance(unittest.TestCase):
                     Driver.type=lambda _,text:ri.type_text(text)
                     Driver.key=lambda _,name,times=1:(ri.key(name,times),pump(.05))
                     def click_at(x,y):ri.click(x,y,pause=0.05)
+                    def menu_at(x,y):ri.right_click(x,y,pause=0.6);ri.key('P')     # the context menu's Paste (&Paste)
                     Driver.set_clipboard_image=lambda _,path:ri.set_clipboard_image(path)
                     Driver.clear_clipboard=lambda _:ri.clear_clipboard()
                     Driver.set_clipboard_text=lambda _,t:ri.set_clipboard_text(t)
@@ -381,15 +382,22 @@ class Acceptance(unittest.TestCase):
                     Driver.type=lambda _,text:xd('type','--delay','40',text)
                     Driver.key=lambda _,name,times=1:xd('key','--repeat',str(times),'--delay','30',names[name])
                     def click_at(x,y):xd('mousemove','--sync',str(int(x)),str(int(y)),'click','1')
+                    def menu_at(x,y):xd('mousemove','--sync',str(int(x)),str(int(y)),'click','3');time.sleep(.6);xd('key','p')
                 def click(_,selector,index=0):
                     r=page('rect',selector=selector,index=index)
                     self.assertNotIn('missing',r,r)
                     left,top=origin()
                     click_at(left+(r['x']+min(r['w']/2,40))*r['dpr'],top+(r['y']+r['h']/2)*r['dpr'])
                     pump(.35)
+                def context_paste(_,selector):
+                    r=page('rect',selector=selector)
+                    left,top=origin()
+                    menu_at(left+(r['x']+min(r['w']/2,40))*r['dpr'],top+(r['y']+r['h']/2)*r['dpr'])
+                    pump(.6)
                 Driver.page=lambda _,name,**args:page(name,**args)
                 Driver.click=click
-                drv=Driver()
+                Driver.context_paste=context_paste
+                drv=Driver();drv.engine=engine
                 root.lift();root.focus_force();pump(.5)
                 only=os.environ.get('EDS_FLOW_ONLY')   # diagnosis on older code: one part only
                 if only=='SWAP':

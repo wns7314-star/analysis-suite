@@ -49,7 +49,7 @@ class Application:
   self.store=Store(directory);self.results={};self.comparisons={};self.running=True;self.last_seen=time.monotonic()
  def route(self,action,p):
   self.last_seen=time.monotonic()
-  if action=='init': return dict(version=VERSION,db_version=DB_VERSION,elements=ELEMENTS,stages=STAGES,sources=SOURCES,materials=builtins()+self.store.refs(),data_dir=str(self.store.path))
+  if action=='init': return dict(version=VERSION,db_version=DB_VERSION,elements=ELEMENTS,stages=STAGES,sources=SOURCES,materials=builtins()+self.store.refs(),data_dir=str(self.store.path),clipboard=os.name=='nt')
   if action=='heartbeat': return {'ok':True}
   if action=='demo': return {'rows':demo_rows(p.get('name','silica'))}
   if action=='parse': return parse_table(p.get('text',''))
