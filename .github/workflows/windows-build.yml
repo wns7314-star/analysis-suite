@@ -28,6 +28,13 @@ jobs:
         shell: pwsh
         run: python tools/build_windows.py --output dist/AnalysisSuite
 
+      - name: TEMP repeat EDS paste check (diagnosis)
+        if: always()
+        continue-on-error: true
+        shell: pwsh
+        run: |
+          for ($i=1; $i -le 6; $i++) { Write-Output "PASTE_REPEAT $i"; dist/AnalysisSuite/runtime/python.exe -B -X utf8 dist/AnalysisSuite/checks/selfcheck.py Acceptance.test_eds_paste_of_excel_table_and_capture 2>&1 | Select-String -Pattern 'AssertionError: \{|^OK|^FAILED|Ran ' }
+
       - name: Regression tests of image, OCR and EDS tools with the packaged runtime
         shell: pwsh
         run: |
