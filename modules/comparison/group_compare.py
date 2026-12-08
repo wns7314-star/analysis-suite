@@ -241,8 +241,17 @@ def _follow_moved_layout(entries, items, values, reference):
         for rk, ak in moved.items():
             new[ak] = dict(cells[rk], review=True, moved=True)
         for rk, cell in cells.items():
-            if rk not in moved and rk not in new:
+            if rk in moved:
+                continue
+            if rk not in new:
                 new[rk] = cell
+            else:   # its place went to a moved reading: it gets an item of its own, never dropped
+                extra = f'M{i}-{rk}'
+                new[extra] = dict(cell, review=True, moved=True)
+                if not any(it['key'] == extra for it in items):
+                    src = next((it for it in items if it['key'] == rk), {})
+                    items.append(dict(key=extra, order=10 ** 6, label='', group=src.get('group', 'length'),
+                                      unit=src.get('unit', cell.get('unit', ''))))
         values[i] = new
     used = {k for v in values for k in v}
     items[:] = [it for it in items if it['key'] in used]
@@ -442,6 +451,30 @@ def item_name(item, names):
     if names.get(item.get('id')):
         return names[item['id']]
     return next((names[m] for m in item.get('members', ()) if names.get(m)), None) or item['label']
+
+
+def account(entries, items, values, edits):
+    """Every included reading of every read image, in exactly one place:
+    '승인' (used in the comparison), '재확인' (waits for the user's look), '미매칭' (in no item).
+    Returns {reading id: (state, item key or None)}."""
+    out = {}
+    for i, e in enumerate(entries):
+        if e.get('status') != 'read':
+            continue
+        where = {cell.get('id'): key for key, cell in values[i].items() if cell.get('id')}
+        for j, d in enumerate(e.get('detections') or []):
+            if not d.get('included', True):
+                continue
+            rid = reading_id(e, j)
+            if rid in out:
+                raise ValueError(f'판독이 두 번 나옴: {rid}')
+            key = where.get(rid)
+            if key is None:
+                out[rid] = ('미매칭', None)
+                continue
+            item = next((it for it in items if it['key'] == key), None)
+            out[rid] = (('재확인' if item is None or needs_review(values, edits, i, item, e) else '승인'), key)
+    return out
 
 
 def needs_review(values, edits, i, item, entry):

@@ -407,8 +407,8 @@ def build_pptx(project, titles=None, purpose=None):
             if len(comps) > 1:   # the overview over every defect sample, then each sample in full
                 over = []
                 for comp in comps:
-                    common = [(i.get("element", ""), (i.get("mass") or {}).get("delta")) for i in comp.get("rows", [])
-                              if i.get("presence") == "common" and isinstance((i.get("mass") or {}).get("delta"), (int, float))]
+                    common = [(i.get("element", ""), cr.eds_common_delta(i)) for i in comp.get("rows", [])
+                              if cr.eds_common_delta(i) is not None]
                     big = max(common, key=lambda x: abs(x[1]), default=None)
                     only = [i.get("element", "") for i in comp.get("rows", []) if i.get("presence") == "defect_only"]
                     top = cr._top_candidate(comp.get("analysis"))

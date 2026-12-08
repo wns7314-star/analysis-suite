@@ -1228,8 +1228,11 @@ class Acceptance(unittest.TestCase):
 from test_data_analysis import MeasurementAnalysis, MeasurementPanel
 from test_comparison import ComparisonMath, OverlayComparison, OverlayPairRules, GroupComparison, GroupComparisonScreen
 from test_metrology import MetrologyGeometry, MetrologyWorkflow, GreenMarkerCalibration, SourceProtection
-from test_data_accuracy import SameNameImages, GroupReadings, EDSColumnsAndReports, StatisticsInput, SixteenBitImages
+from test_data_accuracy import (SameNameImages, GroupReadings, EDSColumnsAndReports, StatisticsInput, SixteenBitImages,
+                                OutputsKeepEarlierFiles, StandaloneOCRExcel, GroupReadingsAccounted, StatisticsDecimals)
 from test_user_flow import Verdicts, CaseResults, HubFlow, NoReferenceCycles, Warmup
 
 if __name__=='__main__':
+    import faulthandler
+    faulthandler.dump_traceback_later(20*60,repeat=True)   # a check stuck for 20 minutes shows where it is
     unittest.main(verbosity=2)

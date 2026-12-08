@@ -126,6 +126,7 @@ def header_roles(cells):
  names=[c.strip() for c in cells]
  roles=[role_of(n) if n else 'skip' for n in names]
  if 'element' not in roles or roles.index('element')!=next(i for i,n in enumerate(names) if n): return None
+ if roles.count('element')>1: raise InputError('Element 열이 둘 이상입니다. 원소 열 하나만 남겨 붙여넣으세요.')
  known=[r for r in roles if r in FIELDS]
  unknown=[n for n,r in zip(names,roles) if r is None]
  if unknown: raise InputError('머리글을 알 수 없는 열이 있습니다: '+', '.join(unknown[:3])+'. Mass·Norm. mass·Norm. atomic 열만 남기거나 이름을 확인하세요.')

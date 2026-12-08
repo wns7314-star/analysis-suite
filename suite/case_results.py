@@ -434,14 +434,22 @@ def _top_candidate(analysis):
     return c.get("material", {}).get("name", "?"), c.get("score")
 
 
+def eds_common_delta(item):
+    """Mass change of an element present on both sides (the engine's 'both'), else None."""
+    delta = (item.get("mass") or {}).get("delta")
+    return float(delta) if isinstance(delta, (int, float)) and item.get("presence") in ("both", None) else None
+
+
 def eds_largest_change(data):
     """The largest change of a common element over every defect sample: (sample_id, element, delta %p) or None.
-    Taken from each sample's rows (not its own summary), so no sample is left out."""
+    Taken from each sample's rows (not its own summary), so no sample is left out.  'Common' is the comparison
+    engine's own rule (modules/eds/comparison.py): an element whose mass change could be computed, i.e. present on
+    both sides (presence 'both'); the same rule as the engine's max_common_delta."""
     best = None
     for comp in data.get("comparisons") or []:
         for item in comp.get("rows") or []:
-            delta = (item.get("mass") or {}).get("delta")
-            if item.get("presence") == "common" and isinstance(delta, (int, float)):
+            delta = eds_common_delta(item)
+            if delta is not None:
                 if best is None or abs(delta) > abs(best[2]):
                     best = (str(comp.get("sample_id", "")), item.get("element", ""), delta)
     return best

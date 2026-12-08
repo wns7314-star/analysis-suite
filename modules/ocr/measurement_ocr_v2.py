@@ -1555,11 +1555,16 @@ def save_template(template: MeasurementTemplate, path: str | os.PathLike[str]) -
     destination = _check_output(Path(path).expanduser())
     destination = destination.resolve()
     destination.parent.mkdir(parents=True, exist_ok=True)
-    temporary = destination.with_name(destination.name + ".tmp")
-    temporary.write_text(
-        json.dumps(template.to_dict(), ensure_ascii=False, indent=2), encoding="utf-8"
-    )
-    os.replace(temporary, destination)
+    # a temporary file of this save only (created exclusively), never a fixed name another file may already use
+    handle, name = tempfile.mkstemp(prefix="." + destination.stem + "_", suffix=".tmp", dir=destination.parent)
+    temporary = Path(name)
+    try:
+        with os.fdopen(handle, "w", encoding="utf-8") as stream:
+            stream.write(json.dumps(template.to_dict(), ensure_ascii=False, indent=2))
+        os.replace(temporary, destination)
+    finally:
+        if temporary.exists():
+            temporary.unlink()
     return destination
 
 
@@ -1642,6 +1647,85 @@ def _match_to_template(
         if index not in used_detections
     ]
     return assignments, unmatched
+
+
+MOVE_TOLERANCE = 0.05
+
+
+def follow_moved_layout(results: Sequence[ImageScanResult], columns: Sequence[ExportColumn]) -> None:
+    """Dimension lines that all moved together must not swap columns.
+
+    Columns are matched by place; when an image's values line up with the columns far better after one common
+    shift (another field of view, a cropped capture), they follow that shift — their order is kept — and each of
+    them is marked for a check (review_required).  A value the shift leaves without a column keeps its own place
+    when it is free, else it is left without a column and marked, but it is never dropped (it stays in the
+    detection list)."""
+    every = {c.key: (c.x_norm, c.y_norm, c.group_key or measurement_group(c.expected_unit)) for c in columns}
+    holders = {}
+    for i, result in enumerate(results):
+        for d in result.included_detections:
+            if d.column_key:
+                holders.setdefault(d.column_key, set()).add(i)
+    for i, result in enumerate(results):
+        # places set by the other images only: a column this image alone created is no reference for it
+        anchors = {k: v for k, v in every.items() if holders.get(k, set()) - {i}}
+        cells = [d for d in result.included_detections if d.column_key]
+        if not cells or not anchors:
+            continue
+
+        def match(dx, dy):
+            pairs = []
+            for d in cells:
+                cx, cy = d.center_normalized
+                for key, (ax, ay, group) in anchors.items():
+                    if group and d.group_key and group != d.group_key:
+                        continue
+                    dist = math.hypot(cx - dx - ax, cy - dy - ay)
+                    if dist <= MOVE_TOLERANCE:
+                        pairs.append((dist, d.detection_id, key))
+            used_d, used_k, out, total = set(), set(), {}, 0.0
+            for dist, did, key in sorted(pairs):
+                if did in used_d or key in used_k:
+                    continue
+                used_d.add(did); used_k.add(key); out[did] = key; total += dist
+            return (len(out), -total), out
+
+        shifts = {(0.0, 0.0)}
+        for d in cells:
+            cx, cy = d.center_normalized
+            for ax, ay, _ in anchors.values():
+                shifts.add((cx - ax, cy - ay))
+        best = max(shifts, key=lambda sh: match(*sh)[0])
+        (n_best, _), moved = match(*best)
+        (n_still, _), _ = match(0.0, 0.0)
+        if n_best <= n_still or all(d.column_key == moved.get(d.detection_id) for d in cells if d.detection_id in moved):
+            continue
+        taken = set(moved.values())
+        for d in cells:
+            if d.detection_id in moved:
+                d.column_key = moved[d.detection_id]
+                d.review_required = True
+                d.note = (d.note + "; " if d.note else "") + "치수선 위치가 함께 이동 · 순서 확인 필요"
+            else:
+                if d.column_key in taken:
+                    d.column_key = ""
+                d.review_required = True
+                d.note = (d.note + "; " if d.note else "") + "이동 보정 후 칸이 겹침 · 미배정 (전체 검출 목록에 남음)"
+
+
+def changed_originals(results: Sequence[ImageScanResult]) -> set[int]:
+    """Positions of results whose original is not the version that was read (or cannot be read any more)."""
+    out = set()
+    for i, result in enumerate(results):
+        if not result.source_sha256:
+            continue
+        try:
+            now = file_sha256(result.path)
+        except OSError:
+            now = None
+        if now != result.source_sha256:
+            out.add(i)
+    return out
 
 
 def assign_export_columns(
@@ -1849,6 +1933,9 @@ def _write_workbook_cells(
     if not selected:
         raise ValueError("Excel에 저장할 선택 이미지가 없습니다.")
     columns = assign_export_columns(selected, template)
+    follow_moved_layout(selected, columns)
+    # a row whose original changed after it was read gets neither the new picture nor the old values
+    changed = changed_originals(selected)
     units = _column_units(selected, columns)
     review_count = sum(
         detection.status != "정상"
@@ -1954,10 +2041,13 @@ def _write_workbook_cells(
             cell_h = int(4.0 / 3.0 * image_cell[1])
 
         for row, result in enumerate(selected, 1):
+            stale = (row - 1) in changed
             if image_cell:
                 sheet.set_row(row, image_cell[1])
                 sheet.write_blank(row, 0, None, center)
                 try:
+                    if stale:
+                        raise MeasurementError("원본이 판독 뒤 바뀜")
                     from PIL import Image as _Image, ImageOps as _ImageOps
                     with _Image.open(result.path) as source:
                         picture = _ImageOps.exif_transpose(source).convert("RGB")
@@ -1970,7 +2060,7 @@ def _write_workbook_cells(
                         "x_scale": cell_w / picture.width, "y_scale": cell_h / picture.height,
                         "object_position": 1, "description": result.path.name})
                 except Exception:
-                    sheet.write_string(row, 0, "이미지 열기 실패", warning)
+                    sheet.write_string(row, 0, "원본 변경 · 재확인 필요" if stale else "이미지 열기 실패", warning)
             sheet.write_string(row, fixed_start, result.sample_id, center)
             if compact:
                 sheet.write_string(row, fixed_start + 1, result.path.name, normal)
@@ -1985,7 +2075,9 @@ def _write_workbook_cells(
             for offset, column in enumerate(columns):
                 detection = by_key.get(column.key)
                 col = data_start + offset
-                if detection and detection.numeric_value is not None:
+                if stale:
+                    sheet.write_string(row, col, "재확인 필요", warning)
+                elif detection and detection.numeric_value is not None:
                     fmt = measurement_number_format(
                         detection.value_text, detection.review_required
                     )
@@ -2016,13 +2108,14 @@ def _write_workbook_cells(
             unit_consistent = units[column.key][1]
             stable_position = bool(column.point_name) or column.spread <= 0.18
             unresolved = any(d.review_required or d.numeric_value is None
-                             for r in selected for d in r.included_detections
+                             for i, r in enumerate(selected) if i not in changed for d in r.included_detections
                              if d.column_key == column.key)
             if unit_consistent and stable_position and not unresolved:
                 col_name = xl_col_to_name(col)
                 values = [
                     detection.numeric_value
-                    for result in selected
+                    for i, result in enumerate(selected)
+                    if i not in changed
                     for detection in result.included_detections
                     if detection.column_key == column.key
                     and detection.numeric_value is not None
@@ -2063,7 +2156,8 @@ def _write_workbook_cells(
         def write_identity():
             # Which original each row was read from (the suite links values to images by this, not by file name).
             ident = workbook.add_worksheet("원본 식별")
-            for col, heading in enumerate(["측정 데이터 행", "시료번호", "파일명", "원본 경로", "원본 SHA-256(판독 시점)", "프레임"]):
+            for col, heading in enumerate(["측정 데이터 행", "시료번호", "파일명", "원본 경로", "원본 SHA-256(판독 시점)", "프레임",
+                                           "상태"]):
                 ident.write_string(0, col, heading, header)
             for line, item in enumerate(selected, 1):
                 ident.write_number(line, 0, line + 1, center)
@@ -2072,6 +2166,9 @@ def _write_workbook_cells(
                 ident.write_string(line, 3, str(Path(item.path).resolve()), normal)
                 ident.write_string(line, 4, item.source_sha256 or "", normal)
                 ident.write_number(line, 5, item.frame, center)
+                ident.write_string(line, 6, "재확인 필요 (원본이 판독 뒤 바뀜)" if (line - 1) in changed else
+                                   ("확인 필요 값 있음" if any(d.review_required for d in item.included_detections)
+                                    else "판독 완료"), normal)
             ident.set_column(0, 2, 16)
             ident.set_column(3, 4, 60)
 

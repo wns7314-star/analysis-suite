@@ -12,7 +12,7 @@ permissions:
 jobs:
   build:
     runs-on: windows-2022
-    timeout-minutes: 60
+    timeout-minutes: 80
     env:
       PYTHONUTF8: "1"
       PYTHONIOENCODING: utf-8
@@ -24,7 +24,12 @@ jobs:
           python-version: "3.12.10"
           architecture: x64
 
+      - name: Package list (every file shipped or excluded with a reason; required files present)
+        shell: pwsh
+        run: python tools/build_windows.py --check-list
+
       - name: Build portable package (includes integration self-check)
+        timeout-minutes: 50
         shell: pwsh
         run: python tools/build_windows.py --output dist/AnalysisSuite
 
@@ -37,6 +42,26 @@ jobs:
       - name: Mutation checks (each known data error must be caught)
         shell: pwsh
         run: ./runtime/python.exe -X utf8 checks/mutations.py
+
+      - name: Final ZIP (required files by name and content) and its examples, from the unpacked AnalysisSuite.exe
+        timeout-minutes: 10
+        shell: pwsh
+        run: |
+          $zip = Join-Path $env:RUNNER_TEMP "AnalysisSuite_Windows_x64.zip"
+          python tools/build_windows.py --output dist/AnalysisSuite --zip $zip
+          $unpacked = Join-Path $env:RUNNER_TEMP ("unzipped_" + [guid]::NewGuid().ToString("N"))
+          Expand-Archive -Path $zip -DestinationPath $unpacked
+          $exe = Join-Path $unpacked "AnalysisSuite/AnalysisSuite.exe"
+          $out = Join-Path $env:RUNNER_TEMP "examples.json"
+          $p = Start-Process -FilePath $exe -ArgumentList @("--check-examples", $out) -Wait -PassThru
+          Get-Content $out -Encoding utf8
+          if ($p.ExitCode -ne 0) { exit $p.ExitCode }
+          $r = Get-Content $out -Encoding utf8 | ConvertFrom-Json
+          foreach ($k in "first","second") {
+            if ($r.$k.rows -lt 1) { throw "$k case: no example table" }
+            if (-not $r.$k.file.StartsWith($unpacked)) { throw "$k case: example not read from the unpacked package: $($r.$k.file)" }
+          }
+          Write-Output "EXAMPLES_FROM_ZIP ok · first $($r.first.rows) rows · second $($r.second.rows) rows · $($r.first.file)"
 
       - name: Launcher check
         shell: pwsh

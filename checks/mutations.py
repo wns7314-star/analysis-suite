@@ -65,9 +65,41 @@ MUTATIONS = [
      "    if False:\n        raise AmbiguousNumbers(",
      ["test_data_accuracy.StatisticsInput.test_decimal_comma_and_duplicate_headings"]),
     ("중복 머리글 합치기", "modules/statistics_tool/data_input.py",
-     "        names0 = [n if counts[n] == 1 else f\"{n} [{column_letter(j)}열]\" for j, n in enumerate(names0)]",
+     "        names0 = [n if counts[n] == 1 else tagged(n, f\"[{column_letter(j)}열]\") for j, n in enumerate(names0)]",
      "        names0 = list(names0)",
      ["test_data_accuracy.StatisticsInput.test_decimal_comma_and_duplicate_headings"]),
+    ("예제 경로를 이스케이프로", "SOURCE_FILES.txt",
+     "modules/statistics_tool/examples/예제1_정상불량_CD비교.csv\n",
+     "\"modules/statistics_tool/examples/\\354\\230\\210\\354\\240\\2341_CD.csv\"\n",
+     ["test_packaging.PackageList.test_list_ships_every_required_file_under_its_real_name"]),
+    ("필수 파일 하나 빼기", "SOURCE_FILES.txt",
+     "시작하기.html\n", "",
+     ["test_packaging.PackageList.test_list_ships_every_required_file_under_its_real_name"]),
+    ("기존 원본값 폴더 삭제", "modules/image/excel_image_organizer_final_ux.py",
+     "    lossless_dir_name = f\"{output.stem}_원본값_{time.strftime('%Y%m%d_%H%M%S')}_{run_id}\"",
+     "    lossless_dir_name = f\"{output.stem}_원본값\"",
+     ["test_data_accuracy.OutputsKeepEarlierFiles.test_image_excel_never_removes_an_earlier_copy_folder"]),
+    ("단독 OCR 해시 검사 제거", "modules/ocr/measurement_ocr_v2.py",
+     "    changed = changed_originals(selected)\n", "    changed = set()\n",
+     ["test_data_accuracy.StandaloneOCRExcel.test_changed_original_gets_neither_new_picture_nor_old_values"]),
+    ("단독 OCR 위치만 매칭", "modules/ocr/measurement_ocr_v2.py",
+     "    follow_moved_layout(selected, columns)\n", "",
+     ["test_data_accuracy.StandaloneOCRExcel.test_moved_lines_keep_their_order_or_ask"]),
+    ("그룹 판독 누락", "modules/comparison/group_compare.py",
+     "            if rk not in new:\n                new[rk] = cell\n            else:",
+     "            if rk not in new:\n                new[rk] = cell\n            elif False:",
+     ["test_data_accuracy.GroupReadingsAccounted"]),
+    ("EDS 공통 상태 불일치", "suite/case_results.py",
+     "item.get(\"presence\") in (\"both\", None)", "item.get(\"presence\") == \"common\"",
+     ["test_data_accuracy.EDSColumnsAndReports.test_overview_takes_every_defect_and_slides_hold_every_row"]),
+    ("소수점 선택과 다른 표기를 변환", "modules/statistics_tool/data_input.py",
+     "            if wrong:\n                unclear.append(f\"{k}: 소수점을 ,로 골랐지만",
+     "            if False:\n                unclear.append(f\"{k}: 소수점을 ,로 골랐지만",
+     ["test_data_accuracy.StatisticsDecimals.test_mixed_marks_are_asked_not_averaged"]),
+    ("중복 열 이름 뒤에 표시(단위 잃음)", "modules/statistics_tool/data_input.py",
+     "    return f\"{name[:m.start()]} {tag}{name[m.start():]}\" if m else f\"{name} {tag}\"",
+     "    return f\"{name} {tag}\"",
+     ["test_data_accuracy.StatisticsDecimals.test_duplicate_heading_keeps_its_unit_and_workbook_numbers_stay"]),
     ("16비트를 잘라서 변환", "modules/image/excel_image_organizer_final_ux.py",
      "    if image.mode not in HIGH_BIT_MODES:\n        return image,",
      "    if True:\n        return image,",
@@ -75,11 +107,44 @@ MUTATIONS = [
 ]
 
 
+NOT_A_CATCH = ("ImportError", "ModuleNotFoundError", "SyntaxError", "IndentationError")
+
+
 def run(tests, root):
-    env = dict(os.environ, PYTHONDONTWRITEBYTECODE="1", ANALYSIS_PRELAUNCH="0")
+    """The checks of the copy, with the copy's own root first on the import path (no PYTHONPATH from outside)."""
+    env = {k: v for k, v in os.environ.items() if k != "PYTHONPATH"}
+    env.update(PYTHONDONTWRITEBYTECODE="1", ANALYSIS_PRELAUNCH="0")
     proc = subprocess.run([sys.executable, "-B", "-X", "utf8", "-m", "unittest", *tests], cwd=root / "checks",
                           env=env, capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=900)
     return proc.returncode, (proc.stdout + proc.stderr)
+
+
+def probe(root):
+    """Where the copy's checks import the product from: every module must be inside the copy."""
+    code = ("import sys,json,pathlib;root=pathlib.Path.cwd().parent;"
+            "sys.path[:0]=[str(root),str(root/'modules'/'comparison'),str(root/'modules'/'statistics_tool'),"
+            "str(root/'modules'/'image'),str(root/'modules'/'ocr'),str(root/'tools'),str(root/'modules'/'metrology')];"
+            "import suite.safe_output as a,suite.case_results as b,group_compare as c,data_input as d,"
+            "excel_image_organizer_final_ux as e,measurement_ocr_v2 as f,build_windows as g;"
+            "print(json.dumps([m.__file__ for m in (a,b,c,d,e,f,g)]))")
+    proc = subprocess.run([sys.executable, "-B", "-X", "utf8", "-c", code], cwd=root / "checks",
+                          capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=300)
+    import json
+    files = json.loads(proc.stdout.strip().splitlines()[-1])
+    outside = [f for f in files if not Path(f).resolve().is_relative_to(root.resolve())]
+    return files, outside
+
+
+def verdict(code, out):
+    """'검출' only when a check itself failed (an assertion or an error inside the product); an import or syntax
+    error of the copy means the check could not run, which is not a catch."""
+    if code == 0:
+        return "놓침"
+    blocks = out.split("======================================================================")
+    failed = [b for b in blocks if b.lstrip().startswith(("FAIL:", "ERROR:"))]
+    if not failed or all(any(w in b for w in NOT_A_CATCH) for b in failed):
+        return "실행 불가"
+    return "검출"
 
 
 def main():
@@ -87,9 +152,16 @@ def main():
     with tempfile.TemporaryDirectory(prefix="mutations_") as t:
         copy = Path(t) / "suite_copy"
         shutil.copytree(BASE, copy, ignore=shutil.ignore_patterns(".git", "dist", "__pycache__", "runtime", "build"))
+        print(f"MUTATION copy root · {copy}")
+        print(f"MUTATION copy checks · {copy / 'checks'}")
+        files, outside = probe(copy)
+        print("MUTATION product modules · " + " · ".join(files))
+        if outside:
+            print("MUTATION 복사본 밖의 모듈을 읽음: " + ", ".join(outside))
+            return 2
         tests = sorted({x for m in MUTATIONS for x in m[4]})
         code, out = run(tests, copy)
-        print(f"MUTATION baseline (no change) · {'통과' if code == 0 else '실패'}")
+        print(f"MUTATION baseline (no change) · {'통과' if code == 0 else '실패'} · 검사 {len(tests)}개")
         if code != 0:
             print(out[-3000:])
             return 2
@@ -105,10 +177,10 @@ def main():
                 code, out = run(checks, copy)
             finally:
                 file.write_text(text, "utf-8")
-            caught = code != 0
-            missed += not caught
+            result = verdict(code, out)
+            missed += result != "검출"
             failed = [line for line in out.splitlines() if line.startswith(("FAIL:", "ERROR:"))]
-            print(f"MUTATION {name} · {'검출' if caught else '놓침'} · " + ("; ".join(failed[:3]) or out.strip().splitlines()[-1]))
+            print(f"MUTATION {name} · {result} · " + ("; ".join(failed[:3]) or out.strip().splitlines()[-1]))
     print(f"MUTATIONS {len(MUTATIONS) - missed}/{len(MUTATIONS)} 검출")
     return 1 if missed else 0
 

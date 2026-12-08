@@ -24,6 +24,7 @@ import re
 import sys
 import tempfile
 import threading
+import time
 import unicodedata
 import uuid
 import zipfile
@@ -864,9 +865,13 @@ def create_excel(
         raise FileExistsError(f"이미 존재하는 파일입니다: {output}")
 
     temporary_output = output.with_name(f".{output.stem}.{uuid.uuid4().hex}.tmp.xlsx")
-    # lossless copies of 16-bit originals go to a folder beside the workbook (moved in place with it)
-    lossless_dir_name = f"{output.stem}_원본값"
-    lossless_root = output.with_name(f".{output.stem}.{uuid.uuid4().hex}.원본값")
+    # Lossless copies of 16-bit originals go to a folder of this run beside the workbook: a new name every time
+    # (an earlier run's copies, or anything else already there, is never touched), made under a temporary name
+    # that only this run uses and renamed when the workbook is done.
+    run_id = uuid.uuid4().hex[:8]
+    lossless_dir_name = f"{output.stem}_원본값_{time.strftime('%Y%m%d_%H%M%S')}_{run_id}"
+    lossless_root = output.with_name(f".{output.stem}.{uuid.uuid4().hex}.원본값.tmp")
+    moved_copies = None
     results: list[ImageResult] = []
     inserted_count = 0
     extra_images = 0
@@ -1139,18 +1144,21 @@ def create_excel(
         if any(lossless_root.iterdir()):
             _check_output(final_copies, paths)
             if final_copies.exists():
-                import shutil
-                shutil.rmtree(final_copies)
+                raise FileExistsError(f"원본값 사본 폴더 이름이 이미 있습니다: {final_copies}")
             lossless_root.rename(final_copies)
+            moved_copies = final_copies
         os.replace(temporary_output, output)
     except Exception:
         try:
             temporary_output.unlink(missing_ok=True)
         except OSError:
             pass
+        if moved_copies is not None:        # this run's own copies only; the workbook was not replaced
+            import shutil
+            shutil.rmtree(moved_copies, ignore_errors=True)
         raise
     finally:
-        if lossless_root.exists():
+        if lossless_root.exists():          # this run's temporary folder only
             import shutil
             shutil.rmtree(lossless_root, ignore_errors=True)
 

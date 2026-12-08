@@ -12,7 +12,7 @@ import unittest
 from pathlib import Path
 
 BASE = Path(__file__).resolve().parents[1]
-for folder in (BASE, BASE / "modules" / "eds", BASE / "modules" / "statistics_tool", BASE / "modules" / "image", BASE / "modules" / "metrology",
+for folder in (BASE, BASE / "modules" / "eds", BASE / "modules" / "ocr", BASE / "modules" / "statistics_tool", BASE / "modules" / "image", BASE / "modules" / "metrology",
                BASE / "modules" / "comparison", BASE / "checks"):
     if str(folder) not in sys.path:
         sys.path.insert(0, str(folder))
@@ -213,23 +213,30 @@ class EDSColumnsAndReports(unittest.TestCase):
                          [("O", 53.26, 66.62), ("Si", 46.74, 33.38)])
         with self.assertRaises(InputError):   # two columns of one meaning: not guessed
             parse_table("Element\tMass\tWt%\nSi\t40\t41\nO\t60\t59")
+        with self.assertRaises(InputError):   # two Element columns: which one is the element? not guessed
+            parse_table("Element\tMass\tElement\nSi\t40\tO\nO\t60\tSi")
         with self.assertRaises(InputError):   # a named column the program does not know: not guessed
             parse_table("Element\tMass\tFoo\nSi\t40\t1\nO\t60\t2")
 
     def eds_case(self, root):
+        """Five defect samples through the real EDS comparison engine (modules/eds/comparison.compare)."""
+        import importlib.util
+        spec = importlib.util.spec_from_file_location("eds_test_comparison", BASE / "modules" / "eds" / "tests" / "test_comparison.py")
+        helpers = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(helpers)               # the EDS tests' own sample builder (not checks/test_comparison)
+        sample, SCHEMA = helpers.sample, helpers.SCHEMA
+        from comparison import compare
         case = Project.create(root, "EDS 5개")
-        comps = []
+        defects = []
         for n, delta in enumerate((2.0, -3.5, 1.0, 5.0, 40.0), 1):   # the last defect has the largest change
-            rows = [{"element": "Si", "presence": "common", "mass": {"normal": 30.0, "defect": 30.0 + delta, "delta": delta}},
-                    {"element": "O", "presence": "common", "mass": {"normal": 70.0, "defect": 70.0 - delta, "delta": -delta}}]
+            comp = {"Si": 30.0 + delta, "O": 60.0 - delta * 0.875, "C": 10.0 - delta * 0.125}
             if n == 2:   # one defect with many elements: every row must reach the slides
-                rows += [{"element": e, "presence": "defect_only", "mass": {"normal": None, "defect": 0.5, "delta": None}}
-                         for e in ("Na", "Mg", "Al", "P", "S", "Cl", "K", "Ca", "Ti", "Cr", "Mn", "Fe", "Ni", "Cu")]
-            comps.append({"sample_id": f"D{n}", "rows": rows,
-                          "max_common_delta": {"element": "Si", "mass": {"delta": delta}},
-                          "analysis": {"candidates": [{"material": {"name": "SiO₂계"}, "score": 80.0}]}})
-        (case.output_dir("eds") / "EDS_comparison_result.json").write_text(
-            json.dumps({"schema": 1, "comparisons": comps}, ensure_ascii=False), "utf-8")
+                comp = {**comp, **{e: 0.5 for e in ("Na", "Mg", "Al", "P", "S", "Cl", "K", "Ca", "Ti", "Cr", "Mn",
+                                                   "Fe", "Ni", "Cu")}}
+            defects.append(sample(f"D{n}", comp))
+        result = compare(dict(schema=SCHEMA, normal=sample("normal", {"Si": 30.0, "O": 60.0, "C": 10.0}), defects=defects))
+        self.assertEqual(result["comparisons"][-1]["max_common_delta"]["presence"], "both")   # the engine's word
+        (case.output_dir("eds") / "EDS_comparison_result.json").write_text(json.dumps(result, ensure_ascii=False), "utf-8")
         return case
 
     def test_overview_takes_every_defect_and_slides_hold_every_row(self):
@@ -239,14 +246,25 @@ class EDSColumnsAndReports(unittest.TestCase):
             case = self.eds_case(Path(d))
             summary = cr.case_status(case)["eds"]["summary"]
             self.assertIn("가장 큰 변화 Si +40.00%p (불량부 D5)", summary)
+            data = cr.eds_records(case)[-1]
+            self.assertEqual(cr.eds_largest_change(data)[:2], ("D5", "Si"))
+            for comp in data["comparisons"]:   # per sample, the same element as the engine's own max_common_delta
+                one = cr.eds_largest_change(dict(comparisons=[comp]))
+                self.assertEqual(one[1:], (comp["max_common_delta"]["element"], comp["max_common_delta"]["mass"]["delta"]))
             texts = slide_texts(build_pptx(case))
             joined = "\n".join(texts)
             self.assertIn("가장 큰 변화 Si +40.00%p (불량부 D5)", joined)
             self.assertIn("D5 | Si +40.00", joined)
             for n in range(1, 6):
                 self.assertIn(f"EDS 성분 비교 · 불량부 D{n}", joined)
-            for e in ("Na", "Fe", "Ni", "Cu"):   # rows past the first slide of D2
-                self.assertTrue(any(t.startswith(e + " | ") for t in texts), e)
+            data = cr.eds_records(case)[-1]
+            for comp in data["comparisons"]:     # every element row of every defect sample, none cut off
+                shown = [t.split(" | ")[0] for t in texts if " | " in t and not t.startswith("원소")]
+                for row in comp["rows"]:
+                    self.assertIn(row["element"], shown, (comp["sample_id"], row["element"]))
+            rows_d2 = next(c for c in data["comparisons"] if c["sample_id"] == "D2")["rows"]
+            self.assertEqual(sum(1 for t in texts if " | " in t and t.split(" | ")[0] in {r["element"] for r in rows_d2}
+                                 and ("불량부에만" in t or "+" in t or "-" in t)), len(rows_d2) + 4 * 3)
             book = load_workbook(cr.build_report(case))
             self.assertIn("가장 큰 변화 Si +40.00%p (불량부 D5)", str(book["EDS"]["A2"].value))
 
@@ -362,6 +380,171 @@ class SixteenBitImages(unittest.TestCase):
             self.assertEqual(row["원본 비트 깊이"], 16)
             self.assertEqual(row["원본값 사본"], result.lossless_copy)
             self.assertIn("8비트 미리보기", row["비고"])
+
+
+class OutputsKeepEarlierFiles(unittest.TestCase):
+    """새 결과는 새 임시 결과 → 검증 → 확정: 이전 원본값 폴더·메모·하드링크 원본·이전 Excel은 그대로."""
+
+    def tiff16(self, path):
+        import numpy as np
+        Image.fromarray((np.arange(32 * 64).reshape(32, 64) * 20).astype(np.uint16)).save(path)
+        return path
+
+    def snapshot(self, folder):
+        return {p.relative_to(folder).as_posix(): hashlib.sha256(p.read_bytes()).hexdigest()
+                for p in sorted(folder.rglob("*")) if p.is_file()}
+
+    def test_image_excel_never_removes_an_earlier_copy_folder(self):
+        import excel_image_organizer_final_ux as organizer
+        from unittest.mock import patch
+        with tempfile.TemporaryDirectory() as d:
+            d = Path(d)
+            src = self.tiff16(d / "단면_01.tif")
+            out = d / "결과" / "inspection.xlsx"
+            old = out.parent / "inspection_원본값"            # an earlier run's folder (old naming), with a note
+            old.mkdir(parents=True)
+            self.tiff16(old / "0001_단면_01.tif")
+            (old / "메모.txt").write_text("이전 확인 기록", "utf-8")
+            first = organizer.create_excel([src], out)
+            keep = self.snapshot(d / "결과")
+            second = organizer.create_excel([src], out, overwrite=True)
+            self.assertNotEqual(first.results[0].lossless_copy, second.results[0].lossless_copy)   # a folder per run
+            after = self.snapshot(d / "결과")
+            for name, sha in keep.items():
+                if name != "inspection.xlsx":
+                    self.assertEqual(after.get(name), sha, name)          # nothing earlier removed or changed
+            # a run that fails while saving the workbook: every earlier file stays as it was
+            before = self.snapshot(d / "결과")
+            with patch.object(organizer, "verify_xlsx_package", side_effect=RuntimeError("검증 실패")):
+                with self.assertRaises(RuntimeError):
+                    organizer.create_excel([src], out, overwrite=True)
+            self.assertEqual(self.snapshot(d / "결과"), before)
+            self.assertEqual(sorted(p.name for p in (d / "결과").iterdir() if p.name.startswith(".")), [])
+
+    def test_ocr_template_never_writes_through_a_fixed_temporary_name(self):
+        from measurement_ocr_v2 import MeasurementTemplate, save_template
+        with tempfile.TemporaryDirectory() as d:
+            d = Path(d)
+            original = d / "원본.tif"
+            self.tiff16(original)
+            before = hashlib.sha256(original.read_bytes()).hexdigest()
+            target = d / "order.json"
+            os.link(original, d / "order.json.tmp")               # the old fixed temporary name, linked to an original
+            template = MeasurementTemplate.__new__(MeasurementTemplate)
+            from unittest.mock import patch
+            with patch.object(MeasurementTemplate, "to_dict", lambda self: {"schema": 1}, create=True):
+                save_template(template, target)
+            self.assertEqual(json.loads(target.read_text("utf-8")), {"schema": 1})
+            self.assertEqual(hashlib.sha256(original.read_bytes()).hexdigest(), before)
+            self.assertEqual(hashlib.sha256((d / "order.json.tmp").read_bytes()).hexdigest(), before)
+
+
+class StandaloneOCRExcel(unittest.TestCase):
+    """단독 측정값 OCR Excel: 판독 당시 원본에만 값·그림 · 함께 이동한 치수는 순서 유지 + 미확정."""
+
+    def result(self, path, values, shift=(0, 0), w=1000, h=600):
+        from measurement_ocr_v2 import MeasurementDetection, ImageScanResult, Box, file_sha256
+        dets = []
+        for k, (v, x, y) in enumerate(values, 1):
+            dets.append(MeasurementDetection(f"{path.stem}-{k}", Box(x + shift[0], y + shift[1], 80, 20), w, h, order=k,
+                                             value_text=str(v), unit="nm", confidence=.99))
+        return ImageScanResult(path, path.stem, 1, w, h, detections=dets, source_sha256=file_sha256(path))
+
+    def test_moved_lines_keep_their_order_or_ask(self):
+        from measurement_ocr_v2 import export_excel
+        from openpyxl import load_workbook
+        with tempfile.TemporaryDirectory() as d:
+            d = Path(d)
+            paths = [picture(d / f"단면_{i}.png", 40 + i) for i in range(4)]
+            rs = [self.result(paths[0], [(11, 200, 100), (101, 500, 300)]),
+                  self.result(paths[1], [(12, 202, 101), (99, 498, 302)]),
+                  self.result(paths[2], [(11.4, 199, 99), (100.5, 501, 299)]),
+                  self.result(paths[3], [(11.5, 200, 100), (102, 500, 300)], shift=(300, 200))]   # both moved
+            out = d / "측정.xlsx"
+            export_excel(rs, out)
+            sheet = load_workbook(out, data_only=True)["측정 데이터"]
+            heads = [c.value for c in sheet[1]]
+            rows = {r[heads.index("파일명")]: r for r in sheet.iter_rows(min_row=2, values_only=True) if r[0] != "평균"}
+            first, second = [i for i, h in enumerate(heads) if h and h.endswith("(nm)")][:2]
+            moved = rows["단면_3.png"]
+            self.assertEqual((moved[first], moved[second]), (11.5, 102))             # order kept
+            self.assertTrue(all(det.review_required for det in rs[3].included_detections))   # and marked 미확정
+            self.assertTrue(all("순서 확인" in det.note for det in rs[3].included_detections))
+
+    def test_changed_original_gets_neither_new_picture_nor_old_values(self):
+        from measurement_ocr_v2 import export_excel
+        from openpyxl import load_workbook
+        with tempfile.TemporaryDirectory() as d:
+            d = Path(d)
+            a, b = picture(d / "a.png", 60), picture(d / "b.png", 80)
+            rs = [self.result(a, [(456.7, 200, 100)]), self.result(b, [(450.0, 200, 100)])]
+            picture(a, 200)                                   # replaced by another picture (999.9) after reading
+            out = d / "측정.xlsx"
+            export_excel(rs, out, image_cell=(18, 60))
+            book = load_workbook(out, data_only=True)
+            sheet = book["측정 데이터"]
+            heads = [c.value for c in sheet[1]]
+            rows = [r for r in sheet.iter_rows(min_row=2, values_only=True)]
+            row_a = next(r for r in rows if r[heads.index("파일명")] == "a.png")
+            self.assertNotIn(456.7, row_a)
+            self.assertIn("재확인 필요", row_a)
+            self.assertIn("원본 변경 · 재확인 필요", row_a)          # no picture of the new file in that row
+            self.assertEqual(len(sheet._images), 1)                  # only b's picture
+            average = next(r for r in rows if r[0] == "평균")
+            self.assertIn(450.0, average)                             # a's old value is not in the average
+            ident = {r[2]: r[6] for r in book["원본 식별"].iter_rows(min_row=2, values_only=True)}
+            self.assertIn("재확인 필요", ident["a.png"])
+
+
+class GroupReadingsAccounted(unittest.TestCase):
+    def test_every_reading_once_even_when_a_shift_takes_its_place(self):
+        import group_compare as gc
+        from test_comparison import entry
+        with tempfile.TemporaryDirectory() as t:
+            es = [entry("normal", "A.png", [(10, "nm", 100, 100), (20, "nm", 300, 100), (30, "nm", 500, 100)], t),
+                  entry("normal", "B.png", [(11, "nm", 102, 101), (21, "nm", 301, 99), (31, "nm", 499, 102)], t),
+                  # X: three readings moved by (+300, +400), and 103 left where A's first mark is
+                  entry("defect", "X.png", [(103, "nm", 100, 100), (100, "nm", 400, 500), (101, "nm", 600, 500),
+                                            (102, "nm", 800, 500)], t)]
+            items, values, _ = gc.align(es, 0)
+            got = sorted(c["value"] for c in values[2].values())
+            self.assertEqual(got, [100, 101, 102, 103])               # nobody dropped
+            ledger = gc.account(es, items, values, {})
+            self.assertEqual(len(ledger), 10)                         # every included reading, once
+            x = {rid: st for rid, st in ledger.items() if "X.png" in rid}
+            self.assertEqual(sorted(st for st, _ in x.values()), ["재확인"] * 4)   # moved or displaced: asked
+            self.assertEqual(len({k for _, k in x.values()}), 4)                  # four different items
+
+
+class StatisticsDecimals(unittest.TestCase):
+    def test_mixed_marks_are_asked_not_averaged(self):
+        from data_input import read_table, AmbiguousNumbers
+        with tempfile.TemporaryDirectory() as d:
+            f = Path(d) / "혼합.csv"
+            f.write_text("ID;Y\nA;1.2\nB;\"2,5\"\n", "utf-8")
+            for choice in (None, ",", "."):
+                with self.assertRaises(AmbiguousNumbers):          # never 1.2 + 25 or 12 + 2.5
+                    read_table(f, ["데이터"], decimal=choice)
+
+    def test_duplicate_heading_keeps_its_unit_and_workbook_numbers_stay(self):
+        from data_input import read_table
+        from openpyxl import Workbook
+        with tempfile.TemporaryDirectory() as d:
+            f = Path(d) / "중복.xlsx"
+            wb = Workbook()
+            ws = wb.active
+            ws.title = "데이터"
+            ws.append(["Panel", "CD (nm)", "CD (nm)", "비고"])
+            ws.append(["P1", 1.5, 2.25, "12,5"])
+            ws.append(["P2", 1.75, 2.5, "13,0"])
+            wb.save(f)
+            t = read_table(f, ["데이터"], decimal=",")
+            self.assertEqual(t.columns, ["Panel", "CD [B열] (nm)", "CD [C열] (nm)", "비고"])
+            self.assertEqual(t.units, ["", "nm", "nm", ""])
+            self.assertEqual(len(t.columns), 4)
+            self.assertEqual([r["CD [B열] (nm)"] for r in t.rows], ["1.5", "1.75"])   # workbook numbers as they are
+            self.assertEqual([r["비고"] for r in t.rows], ["12.5", "13.0"])           # text decimals by the choice
+            self.assertEqual([c["unit"] for c in t.source["열"]], ["", "nm", "nm", ""])
 
 
 if __name__ == "__main__":

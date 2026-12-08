@@ -20,6 +20,103 @@ EMBED_HASH = "4acbed6dd1c744b0376e3b1cf57ce906f9dc9e95e68824584c8099a63025a3c3"
 LAUNCHER_HASH = "7a319ffaba23a017d7b1e18ba726ba6c54c53d6446db55f92af53c279894f8ad"
 
 
+# What the package holds, decided before anything is copied.  Every file in SOURCE_FILES.txt is either shipped
+# (SHIP) or left out on purpose (EXCLUDE, with the reason).  A listed path that is not a real file, a path written
+# the way 'git ls-files' quotes non-ASCII names ("\354\230..."), a file the rules do not place, a shipped-folder
+# file missing from the list, or a REQUIRED file missing anywhere stops the build with the file and the reason.
+SHIP_DIRS = ("modules/", "checks/", "suite/")
+SHIP_FILES = {"start.py", "run_module.py", "CHECK_WINDOWS.cmd", "시작하기.html", "모듈_추가.md"}
+EXCLUDE = {
+    ".gitattributes": "저장소 설정", ".gitignore": "저장소 설정", "README.md": "저장소 안내 (배포본은 시작하기.html)",
+    "BUILD_WINDOWS.cmd": "빌드용", "SOURCE_FILES.txt": "빌드 입력 목록", "requirements.txt": "빌드용 (패키지는 runtime에 설치)",
+    ".github/workflows/windows-build.yml": "CI 설정",
+}
+EXCLUDE_DIRS = {"tools/": "빌드 도구 (고지문은 runtime에 따로 복사)"}
+REQUIRED = (
+    "시작하기.html", "모듈_추가.md", "modules/ocr/README_사용방법.md",
+    "modules/statistics_tool/examples/예제1_정상불량_CD비교.csv",
+    "modules/statistics_tool/examples/예제2_시간순_CD변화.csv",
+    "start.py", "run_module.py", "suite/ui.py", "suite/safe_output.py", "checks/selfcheck.py",
+)
+
+
+class PackagingError(SystemExit):
+    pass
+
+
+def plan(root=ROOT, listing=None):
+    """(files to ship, {excluded file: reason}) from SOURCE_FILES.txt, or PackagingError with every problem."""
+    lines = (listing if listing is not None else (root / "SOURCE_FILES.txt").read_text("utf-8")).splitlines()
+    problems, ship, excluded = [], [], {}
+    for name in filter(None, (line.strip() for line in lines)):
+        if name.startswith('"') or "\\" in name or "\\3" in name or any(ch in name for ch in '"\\'):
+            problems.append(f"{name}: 따옴표·이스케이프된 경로 (git ls-files의 인용 표기 대신 실제 UTF-8 경로를 쓰세요)")
+            continue
+        if not (root / name).is_file():
+            problems.append(f"{name}: 목록에 있으나 파일이 없음")
+            continue
+        if name.startswith(SHIP_DIRS) or name in SHIP_FILES:
+            ship.append(name)
+        elif name in EXCLUDE:
+            excluded[name] = EXCLUDE[name]
+        elif any(name.startswith(d) for d in EXCLUDE_DIRS):
+            excluded[name] = next(r for d, r in EXCLUDE_DIRS.items() if name.startswith(d))
+        else:
+            problems.append(f"{name}: 배포 규칙이 없음 (SHIP 또는 EXCLUDE에 이유와 함께 넣으세요)")
+    listed = set(ship)
+    for folder in SHIP_DIRS:
+        for path in sorted((root / folder).rglob("*")):
+            rel = path.relative_to(root).as_posix()
+            if (path.is_file() and "__pycache__" not in path.parts and not rel.endswith((".pyc", ".pyo"))
+                    and not any(part.startswith(".") for part in path.relative_to(root).parts)
+                    and rel not in listed and rel != "checks/release_files.json"):
+                problems.append(f"{rel}: 배포 폴더에 있으나 목록에 없음 (빠진 배포 항목)")
+    for name in REQUIRED:
+        if name not in listed:
+            problems.append(f"{name}: 필수 파일이 배포 목록에 없음")
+    if problems:
+        raise PackagingError("배포 목록 검증 실패:\n  " + "\n  ".join(problems))
+    return ship, excluded
+
+
+def verify_package(output, root=ROOT, ship=None):
+    """Every shipped file — the REQUIRED ones named first — is in the package with the same bytes."""
+    ship = ship if ship is not None else plan(root)[0]
+    problems = []
+    for name in list(REQUIRED) + [n for n in ship if n not in REQUIRED]:
+        target = output / name
+        if not target.is_file():
+            problems.append(f"{name}: 배포본에 없음")
+        elif target.read_bytes() != (root / name).read_bytes():
+            problems.append(f"{name}: 배포본 내용이 원본과 다름")
+    if problems:
+        raise PackagingError("배포본 검증 실패:\n  " + "\n  ".join(problems))
+
+
+def verify_zip(archive, root=ROOT, prefix="AnalysisSuite/"):
+    """The final ZIP holds every REQUIRED file under its real (UTF-8) name with the same bytes."""
+    problems = []
+    with ZipFile(archive) as z:
+        names = {n.replace("\\", "/"): n for n in z.namelist()}
+        for name in REQUIRED:
+            entry = names.get(prefix + name)
+            if entry is None:
+                problems.append(f"{name}: ZIP에 없음")
+            elif z.read(entry) != (root / name).read_bytes():
+                problems.append(f"{name}: ZIP 내용이 원본과 다름")
+    if problems:
+        raise PackagingError("최종 ZIP 검증 실패:\n  " + "\n  ".join(problems))
+
+
+def make_zip(folder, archive):
+    """ZIP of the package folder, names stored as UTF-8 (the flag zipfile sets for non-ASCII names)."""
+    with ZipFile(archive, "w", ZIP_DEFLATED) as z:
+        for path in sorted(folder.rglob("*")):
+            if path.is_file():
+                z.write(path, (Path(folder.name) / path.relative_to(folder)).as_posix())
+    return archive
+
+
 def digest(path):
     with path.open("rb") as stream:
         return hashlib.file_digest(stream, "sha256").hexdigest()
@@ -66,6 +163,8 @@ def build(destination, embed):
         raise SystemExit(f"Install full CPython {VERSION} with Tcl/Tk and pip.")
     if destination.exists():
         raise SystemExit(f"Destination already exists: {destination}. Choose a new --output path.")
+    ship, excluded = plan(ROOT)      # the list is checked first; nothing is downloaded or copied for a bad list
+    print(f"배포 {len(ship)}개 · 의도적 제외 {len(excluded)}개: " + ", ".join(f"{k} ({v})" for k, v in sorted(excluded.items())))
     destination.parent.mkdir(parents=True, exist_ok=True)
     with tempfile.TemporaryDirectory(dir=destination.parent) as scratch:
         work = Path(scratch)
@@ -86,13 +185,11 @@ def build(destination, embed):
         for notice in (ROOT / "tools/notices").glob("*.txt"):
             shutil.copy2(notice, runtime)
         shutil.copytree(ROOT / "tools/notices/Qt-notices", packages / "Qt-notices")
-        for name in (ROOT / "SOURCE_FILES.txt").read_text("utf-8").splitlines():
-            if name.startswith(("modules/", "checks/", "suite/")) or name in {
-                "start.py", "run_module.py", "CHECK_WINDOWS.cmd", "시작하기.html", "모듈_추가.md"
-            }:
-                target = output / name
-                target.parent.mkdir(parents=True, exist_ok=True)
-                shutil.copy2(ROOT / name, target)
+        for name in ship:
+            target = output / name
+            target.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copy2(ROOT / name, target)
+        verify_package(output, ROOT, ship)        # before any check runs: a missing file fails here, by name
         write_launcher(output, work)
         # Ship compiled bytecode.  Without it Python compiles thousands of library files the
         # first time each tool opens (seconds per tool, more with security scanning), and on
@@ -120,5 +217,15 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--output", type=Path, default=ROOT / "dist/AnalysisSuite")
     parser.add_argument("--embed", type=Path, help="Use a downloaded CPython embeddable package.")
+    parser.add_argument("--check-list", action="store_true", help="Only check SOURCE_FILES.txt against the rules.")
+    parser.add_argument("--zip", type=Path, help="Make and verify the final ZIP of an existing --output folder.")
     args = parser.parse_args()
-    build(args.output.resolve(), args.embed)
+    if args.check_list:
+        ship, excluded = plan(ROOT)
+        print(f"배포 목록 정상 · 배포 {len(ship)}개 · 의도적 제외 {len(excluded)}개")
+    elif args.zip:
+        make_zip(args.output.resolve(), args.zip.resolve())
+        verify_zip(args.zip.resolve())
+        print(f"최종 ZIP 검증 통과 · {args.zip}")
+    else:
+        build(args.output.resolve(), args.embed)
