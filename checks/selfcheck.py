@@ -279,6 +279,89 @@ class Acceptance(unittest.TestCase):
             process.wait(timeout=10)
             self.assertEqual(process.returncode,0)
 
+    def test_eds_real_keyboard_in_edge(self):
+        """Edge inside the program: real mouse clicks and key presses (no script values) reach the inputs."""
+        import tkinter as tk
+        import uuid
+        sys.path.insert(0,str(BASE/'modules'/'eds'))
+        import edge_view
+        if not edge_view.find_edge():
+            self.skipTest('Edge is not installed')
+        import real_input as ri
+        from suite.ui import Hub
+        prefs=self.root/'keys-prefs'
+        prefs.mkdir()
+        root=tk.Tk()
+        root.geometry('1300x850')
+        report={}
+        with patch.dict(os.environ,{'EDS_VIEW_TEST':'1'}),patch('suite.core.user_dir',return_value=prefs):
+            hub=Hub(root,self.root)
+            try:
+                root.update()
+                hub.tool_tree.selection_set('eds')
+                until(lambda:hub.active and hub.active.tool.id=='eds',10,root.update)
+                eds=hub.active.app
+                until(lambda:eds.loaded or (eds.process is None and eds.retry.winfo_ismapped()),90,root.update)
+                self.assertTrue(eds.loaded)
+                def state():
+                    ident=uuid.uuid4().hex
+                    answer=eds.context.with_suffix(f'.test-{ident}.json')
+                    eds.send({'test_state':True,'id':ident})
+                    until(answer.exists,10,root.update)
+                    return json.loads(answer.read_text('utf-8'))['value']
+                until(lambda:state()['page_seen'],30,root.update)
+                def fitted():
+                    st=state()
+                    return st['parent_ok'] and st['page_rect'] and all(abs(a-b)<=1 for a,b in zip(st['page_rect'],st['pane_rect']))
+                until(fitted,10,root.update)
+                def page(name,timeout=30,**args):
+                    ident=uuid.uuid4().hex
+                    answer=eds.context.with_suffix(f'.test-{ident}.json')
+                    eds.send({'test_page':name,'id':ident,'args':args,'timeout':timeout})
+                    until(answer.exists,timeout+10,root.update)
+                    return json.loads(answer.read_text('utf-8'))['value']
+                def pump(seconds):
+                    end=time.monotonic()+seconds
+                    while time.monotonic()<end:root.update();time.sleep(0.02)
+                def click(selector,index=0):
+                    r=page('rect',selector=selector,index=index)
+                    self.assertNotIn('missing',r,r)
+                    left,top=state()['page_rect'][:2]
+                    x=left+(r['x']+min(r['w']/2,40))*r['dpr'];y=top+(r['y']+r['h']/2)*r['dpr']
+                    ri.click(x,y);pump(.3)
+                    return ri.focus_info()
+                def keys(*seq):
+                    for k in seq:
+                        if isinstance(k,tuple):ri.key(k[0],k[1] if len(k)>1 else 1)
+                        else:ri.type_text(k)
+                        pump(.05)
+                    pump(.4)
+                root.lift();root.focus_force();pump(.5)
+                # 1) individual sample: Mass by keyboard
+                page('setup_input',rows=[{'element':'Si','mass':'46.74'},{'element':'O','mass':'53.26'}],mode='simple')
+                report['mass_click_focus']=click('#rows tr:nth-child(1) input.mass')
+                report['mass_active']=page('inspect')['active']
+                keys(('End',),('Backspace',8),'40.5',('Tab',))
+                v=page('inspect');report['mass_after']=v['rows'][:2]
+                click('#rows tr:nth-child(2) input.mass')
+                keys(('Home',),('Delete',8),'0',('Tab',))
+                v=page('inspect');report['mass_zero']=v['rows'][:2]
+                # 2) element: replace by typing, clear by Backspace
+                report['element_click_focus']=click('#rows tr:nth-child(1) input.element')
+                keys('Fe',('Enter',))
+                report['element_typed']=page('inspect')['rows'][:2]
+                click('#rows tr:nth-child(2) input.element')
+                keys(('End',),('Backspace',30))
+                report['element_cleared']=page('inspect')['rows'][:2]
+                click('#rows tr:nth-child(2) input.element')
+                keys(('Down',))
+                report['element_down']=page('inspect')
+                keys(('Escape',))
+            finally:
+                print('REAL_INPUT '+json.dumps(report,ensure_ascii=False,default=str),flush=True)
+                with patch('tkinter.messagebox.askyesno',return_value=True):
+                    hub.request_close()
+
     def test_eds_is_prepared_in_the_background(self):
         """EDS starts hidden once the PC is idle, so opening it shows a ready screen at once."""
         import tkinter as tk

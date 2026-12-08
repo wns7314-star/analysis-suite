@@ -225,6 +225,25 @@ async function pageTest(c){
   await wait(()=>!d.open,10000);
   const after=samples();
   return {text,question,before,after,elements:after[target].rows.map(r=>r[0]),error:$('#error').hidden?null:$('#error').textContent}}
+ /* Real-input checks: the check clicks and types with the system's mouse and keyboard; the page only
+    reports where things are and what they hold now. */
+ const describe=el=>el?{tag:el.tagName,cls:el.className||'',field:el.dataset?.field||'',value:'value' in el?el.value:null,id:el.id||''}:null;
+ const all=sel=>[...document.querySelectorAll(sel)];
+ if(c.test==='setup_input'){go('input');populate(c.args.rows||[],c.args.mode||'simple',c.args.context||{});dirty=false;await new Promise(r=>setTimeout(r,100));return {ok:true}}
+ if(c.test==='go'){if(c.args.page==='compare'){go('compare')}else go(c.args.page);await new Promise(r=>setTimeout(r,150));return {ok:true}}
+ if(c.test==='rect'){const el=all(c.args.selector)[c.args.index||0];if(!el)return {missing:c.args.selector};el.scrollIntoView({block:'center',inline:'nearest'});
+  await new Promise(r=>setTimeout(r,120));const r=el.getBoundingClientRect();
+  return {x:r.left,y:r.top,w:r.width,h:r.height,dpr:devicePixelRatio,iw:innerWidth,ih:innerHeight}}
+ if(c.test==='inspect'){const rows=all('#rows tr').map(tr=>[...tr.querySelectorAll('input')].map(i=>i.value));
+  const cmp=all('[data-sample-id]').map(h=>({id:h.dataset.sampleId,mode:h.querySelector('[data-mode]')?.value,
+   rows:all(`[data-sample-id="${h.dataset.sampleId}"] [data-row]`).map(r=>[...r.querySelectorAll('input')].map(i=>i.value)),
+   totals:Object.fromEntries(all(`[data-sample-id="${h.dataset.sampleId}"] [data-total]`).map(t=>[t.dataset.total,t.textContent]))}));
+  const store=window.edsCompareState?.()||null;
+  return {active:describe(document.activeElement),focus:document.hasFocus(),visibility:document.visibilityState,rows,cmp,store,
+   totals:Object.fromEntries(all('#input-table tfoot [id^=total-], #input-table tfoot td').map((t,i)=>[t.id||String(i),t.textContent])),
+   picker:!!$('.element-picker:not([hidden])'),pickerItems:all('.element-picker:not([hidden]) [role=option]').map(o=>o.textContent).slice(0,12),
+   ask:$('#ask-dialog')?.open?$('#ask-dialog .ask-text').textContent:null,error:$('#error').hidden?null:$('#error').textContent,
+   result:!$('#result-content').hidden,mode,sample:$('#sample')?.value}}
  return {error:'unknown test'}}
 /* Inside the suite: the host's commands and start-up times come through the local server
    (an Edge window has no other channel to the program). */
