@@ -233,6 +233,18 @@ class AnalysisTool(unittest.TestCase):
 
 
 
+def _numbers(obj):
+    """Every number in a saved JSON record."""
+    if isinstance(obj, dict):
+        for v in obj.values():
+            yield from _numbers(v)
+    elif isinstance(obj, list):
+        for v in obj:
+            yield from _numbers(v)
+    elif isinstance(obj, (int, float)) and not isinstance(obj, bool):
+        yield float(obj)
+
+
 class Round2(unittest.TestCase):
     """2026-12-09 재검토: 한 결과 파이프라인 · 상태(설계 → 추정 → 보정 → Δ 확인 → 판정) · 가상 데이터만."""
 
@@ -341,6 +353,7 @@ class Round2(unittest.TestCase):
 
     def test_holm_numbers_and_every_saved_output_agree(self):
         self.assertAlmostEqual(inf.adjust([0.034175, 0.4], "holm")[0], 0.06835, places=6)
+        self.assertAlmostEqual(inf.adjust([0.1, 0.5, 0.6], "holm")[0], 0.3)          # a Kruskal pair's 0.3
         import json
         import group_compare as gc
         from openpyxl import load_workbook
@@ -392,8 +405,15 @@ class Round2(unittest.TestCase):
             self.assertAlmostEqual(metrics[f"쌍별 보정 전 p · {x['b']} − {x['a']}"], x["p_raw"])
         with tempfile.TemporaryDirectory() as d:
             kind = choices(r)[0]
-            html = (export(Project.create(d, "K"), r, render(r, kind), kind) / "분석보고서.html").read_text("utf-8")
+            folder = export(Project.create(d, "K"), r, render(r, kind), kind)
+            html = (folder / "분석보고서.html").read_text("utf-8")
             self.assertIn("순위", html)
+            from data_stats import fmt as sfmt
+            for x in pairs:                                   # the same corrected p as the result, in the HTML
+                self.assertIn(sfmt(x["p_adj"]), html)
+            saved = json.loads((folder / "재현기록.json").read_text("utf-8"))
+            for x in pairs:                                   # and in the saved record
+                self.assertIn(round(x["p_adj"], 6), [round(v, 6) for v in _numbers(saved)])
             self.assertNotIn("평균이 다름", html)
 
     def test_html_rule_text_matches_the_rule_that_is_run(self):

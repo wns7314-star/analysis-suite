@@ -333,7 +333,8 @@ class GroupPanel:
                                 '-' if not ci else f"{gc.num(ci[0], 2)} ~ {gc.num(ci[1], 2)}",
                                 '-' if r.get('delta') is None else f"±{gc.num(r['delta'], 3)}"
                                 + ('' if r.get('delta_confirmed') else ' 제안(미확인)'),
-                                pv(r['p']) + ('' if r.get('p_adj') is None or r.get('p_adj') == r['p'] else f" ({pv(r['p_adj'])})"),
+                                (pv(r['p_adj']) + f" (보정 전 {pv(r['p'])})" if r.get('p_adj') is not None
+                                 and r.get('family', 1) > 1 else pv(r['p'])),          # the corrected p decides
                                 stat(r['normal']), stat(r['defect']), r['unit'], len(r.get('excluded') or []) or ''),
                         tags=(LEVEL_TAG[r['level']],))
 
