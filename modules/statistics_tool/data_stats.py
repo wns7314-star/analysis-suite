@@ -7,6 +7,13 @@ import re
 import numpy as np
 from scipy import stats
 from data_input import UNITS, heading_unit as _heading_unit, splitnum
+try:
+    from suite import inference as inf
+except ImportError:  # the tool started on its own
+    import sys as _sys
+    from pathlib import Path as _Path
+    _sys.path.insert(0, str(_Path(__file__).resolve().parents[2]))
+    from suite import inference as inf
 
 DIST, GROUP, PAIR, CORR, TIME, MAP, CROSS, MATRIX = (
     "분포",
@@ -376,6 +383,7 @@ def analyze(t, c, check=lambda: None):
         notes.append("설비·조건과 Lot이 완전히 겹쳐 효과를 분리할 수 없습니다.")
     n = len(raw) if mode != CROSS else sum(cross.values())
     chart = {
+        "independent": bool(eligible),
         "mode": mode,
         "x": x,
         "y": " / ".join(ys),
@@ -440,6 +448,19 @@ def analyze(t, c, check=lambda: None):
             )
             add("규격 이탈 / 유효 원시값", f"{failures} / {n}")
             add("규격 이탈률(%)", 100 * failures / n)
+    infer = None
+    delta, delta_note = None, ""
+    if mode in (GROUP, PAIR):
+        given = str(c.get("delta", "") or "").strip().lstrip("±")
+        if given:
+            # Δ is entered in the unit set for the analysis (기본 단위) and compared in the unit of the values
+            if sc and unit(sc)[0] != label and label:
+                raise ValueError(f"Δ의 단위({sc})와 측정값의 단위({label})가 맞지 않습니다.")
+            try:
+                delta = inf.check_delta(float(given)) * (unit(sc)[1] if sc else 1.0)
+            except ValueError:
+                raise ValueError("실무 임계값 Δ는 0보다 큰 유한한 숫자로 입력하세요.") from None
+            delta_note = "사용자 지정"
     if mode in (GROUP, PAIR):
         chart["groups"] = dict(groups)
         names = list(groups)
@@ -452,6 +473,9 @@ def analyze(t, c, check=lambda: None):
             names.remove(ref)
             names.insert(0, ref)
         chart["names"] = names
+        if delta is None and names and groups.get(names[0]):
+            delta, why = inf.suggest_delta(label, mean(groups[names[0]]))
+            delta_note = ("제안값 · " + why) if delta else why
         if mode == GROUP and eligible and len(names) >= 2:
             for name in names:
                 sample = groups[name]
@@ -497,47 +521,45 @@ def analyze(t, c, check=lambda: None):
             chart["pairs"] = joined
             add("완전한 쌍", len(joined))
             add("짝이 빠진 단위", len(per) - len(joined))
-            if joined:
-                dif = np.diff(joined, axis=1).ravel()
-                effect = mean(dif)
+            if joined and eligible:
+                r = inf.compare_two([z[0] for z in joined], [z[1] for z in joined], paired=True, delta=delta,
+                                    unit=label, min_n=2, delta_confirmed=delta_note == "사용자 지정")
+                r["design"]["incomplete"] = sorted(" / ".join(k) if isinstance(k, tuple) else str(k)
+                                                   for k, z in per.items() if len(z) != 2)
+                infer = r
+                effect, pval, ci = r["effect"], r["p"], r["ci95"]
+                method = f"쌍별 차이 · {names[1]} − {names[0]} · " + (r["method"] or "추정 불가")
+            elif joined:
+                effect = mean(np.diff(joined, axis=1).ravel())
                 method = "쌍별 차이 · " + names[1] + " − " + names[0]
-                if len(dif) > 1 and np.std(dif) > 0:
-                    pval = float(stats.ttest_1samp(dif, 0).pvalue)
-                    ci = interval(effect, stats.sem(dif), len(dif) - 1)
-                    method += " · 대응 t"
-                else:
-                    notes.append("쌍 수 또는 쌍별 차이의 분산이 부족해 추론을 보류합니다.")
+            if joined and infer is None or (infer and infer["p"] is None):
+                notes.append("쌍 수 또는 쌍별 차이의 분산이 부족해 추론을 보류합니다.")
         elif len(names) == 2:
             a, b = [groups[k] for k in names]
             effect = mean(b) - mean(a)
             method = names[1] + " − " + names[0]
             if eligible and min(len(a), len(b)) >= 2:
-                effect, pval, ci = welch(a, b)
-                method += " · Welch t"
+                r = inf.compare_two(a, b, delta=delta, unit=label, min_n=2, delta_confirmed=delta_note == "사용자 지정")
+                infer = r
+                effect, pval, ci = r["effect"], r["p"], r["ci95"]
+                method += " · " + (r["method"] or "추정 불가")
         elif len(names) > 2 and eligible and min(map(len, groups.values())) >= 2 and len(set(nums)) > 1:
-            test = c.get("grouptest", "자동")
-            if test == "Welch ANOVA" and all(len(set(v)) > 1 for v in groups.values()):
-                method = "Welch ANOVA · 평균 차이"
-                pval = float(stats.f_oneway(*groups.values(), equal_var=False).pvalue)
-            elif test == "일원 ANOVA" and all(len(set(v)) > 1 for v in groups.values()):
-                method = "일원 ANOVA · 평균 차이"
-                pval = float(stats.f_oneway(*groups.values()).pvalue)
-            else:
-                method = "Kruskal–Wallis · 그룹 분포 차이"
-                pval = float(stats.kruskal(*groups.values()).pvalue)
-            if c.get("posthoc"):
-                tests = [
-                    (
-                        a,
-                        b,
-                        float(stats.mannwhitneyu(groups[a], groups[b], alternative="two-sided").pvalue),
-                    )
-                    for a, b in pairs(names)
-                ]
-                mx = 0
-                for i, (a, b, p) in enumerate(sorted(tests, key=lambda v: v[2])):
-                    mx = max(mx, min(1.0, (len(tests) - i) * p))
-                    add(f"Mann–Whitney Holm 보정 p · {a} / {b}", mx)
+            choice = {"Welch ANOVA": "welch anova", "일원 ANOVA": "anova", "Kruskal–Wallis": "kruskal"}.get(
+                c.get("grouptest", "자동"), "auto")
+            many = inf.compare_many({k: groups[k] for k in names}, delta=delta, unit=label, reference=names[0],
+                                    min_n=2, method=choice, delta_confirmed=delta_note == "사용자 지정")
+            infer = many
+            pval = many["overall"]
+            method = (many["method"] or "기술통계") + (" · 순위·분포 비교" if many["method"] == "Kruskal–Wallis" else " · 평균 비교")
+            for pair in many["pairs"]:
+                add(f"쌍별 {pair['estimate']} · {pair['b']} − {pair['a']}", pair["effect"])
+                add(f"쌍별 95% CI · {pair['b']} − {pair['a']}",
+                    " ~ ".join(fmt(v) for v in pair["ci95"]) if pair.get("ci95") else "없음 (산포·값 부족 · 관찰값만)")
+                if pair.get("p_raw") is not None:
+                    add(f"쌍별 보정 전 p · {pair['b']} − {pair['a']}", pair["p_raw"])
+                add(f"쌍별 보정 p ({pair.get('correction_name') or many['correction'].split(' (')[0]}) · "
+                    f"{pair['b']} − {pair['a']}", pair.get("p_adj"))
+                add(f"쌍별 판정 · {pair['b']} − {pair['a']}", pair["verdict"])
         if (
             mode == GROUP
             and c.get("goal") in ("작게", "크게", "목표 근접")
@@ -740,8 +762,38 @@ def analyze(t, c, check=lambda: None):
     kind = ("순위·분포" if "Kruskal" in method or "Mann" in method or "Spearman" in method
             else "평균" if any(w in method for w in ("Welch", "ANOVA", "대응 t")) else
             "상관" if mode == CORR else "")
+    if infer is not None:      # the final wording is checked before it is shown or saved
+        judged = infer.get("pairs") or [infer]
+        # generated wording only: condition names (user input) are replaced by placeholders
+        text = " ".join(inf.sentence(f"쌍{k}", x) for k, x in enumerate(judged, 1) if x.get("effect") is not None)
+        problems = inf.guard(text, judged, family=len(judged), corrected=True)
+        if problems:
+            infer["lint"] = problems
+            if infer.get("pairs"):
+                infer["summary"] = inf.summarize(infer["pairs"], unit=infer.get("unit", ""))
+                infer["state"] = infer["summary"]["state"]
+            notes.append("결론 문구 검사에서 문제가 있어 확정 판정을 내지 않음: " + " · ".join(problems))
     test = dict(name=method, compares=kind, unit=assigned, n_units=(sum(map(len, groups.values()))
-                if mode == GROUP and groups else None), p=pval)
+                if mode == GROUP and groups else None), p=pval, delta=delta, delta_note=delta_note,
+                paired=mode == PAIR, version=inf.VERSION, delta_confirmed=delta_note == "사용자 지정",
+                design=dict(independent=bool(eligible), unit=assigned, paired=mode == PAIR,
+                            complete_pairs=len(chart.get("pairs") or []) if mode == PAIR else None,
+                            incomplete=(infer or {}).get("design", {}).get("incomplete", []) if mode == PAIR else []),
+                state=(infer or {}).get("state") or ("설계 미확정 (기술통계만)" if not eligible else "보류"))
+    if infer is not None:
+        test.update(method=infer.get("method"), reason=infer.get("reason"), estimate=infer.get("estimate"),
+                    ci95=infer.get("ci95"), ci90=infer.get("ci90"), verdict=infer.get("verdict"),
+                    p_adj=infer.get("p_adj"), test_kind=infer.get("test_kind", ""),
+                    correction=infer.get("correction") or ("없음 (비교 1개)" if mode in (GROUP, PAIR) else ""),
+                    family=infer.get("family", ""), bootstrap=infer.get("bootstrap"), pairs=infer.get("pairs"),
+                    diagnostics=infer.get("diagnostics"), summary=infer.get("summary"),
+                    correction_name=infer.get("correction_name", ""))
+        if infer.get("method") and ("만-휘트니" in infer["method"] or "윌콕슨" in infer["method"] or "Kruskal" in infer["method"]):
+            test["compares"] = "순위·분포"
+        elif infer.get("method"):
+            test["compares"] = "평균"
+    if mode in (GROUP, PAIR) and test.get("compares") == "순위·분포" and infer and infer.get("estimate"):
+        kind = "순위·분포"
     return dict(
         test=test,
         trace=trace,

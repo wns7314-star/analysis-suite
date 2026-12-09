@@ -80,6 +80,12 @@ class MutationChild(unittest.TestCase):
                          "실행 불가")
         self.assertEqual(mutations.verdict(1, "=" * 70 + "\nFAIL: test_x\nAssertionError: 1 != 2\n"), "검출")
         self.assertEqual(mutations.verdict(0, ""), "놓침")
+        product = ("=" * 70 + "\nERROR: test_x\nTraceback (most recent call last):\n  File \"/c/checks/test_a.py\", line 3\n"
+                   "  File \"/c/suite/inference.py\", line 9\nTypeError: bad operand\n")
+        self.assertEqual(mutations.verdict(1, product), "검출(제품 예외)")     # counted apart from assertions
+        broken = ("=" * 70 + "\nERROR: test_x\nTraceback (most recent call last):\n  File \"/c/checks/test_a.py\", line 3\n"
+                  "TypeError: '>=' not supported between instances of 'NoneType' and 'float'\n")
+        self.assertEqual(mutations.verdict(1, broken), "검사 오류")             # the check itself broke: no catch
 
 
 if __name__ == "__main__":

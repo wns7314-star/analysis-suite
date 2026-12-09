@@ -12,6 +12,7 @@ from __future__ import annotations
 import os
 import json
 import time
+import re
 import shutil
 import subprocess
 import sys
@@ -57,7 +58,8 @@ MUTATIONS = [
     ("패널을 독립으로 계산", "modules/statistics_tool/data_stats.py",
      "    if lot and mode == GROUP:\n        lot_conditions, lot_units = defaultdict(set), defaultdict(set)",
      "    if False:\n        lot_conditions, lot_units = defaultdict(set), defaultdict(set)",
-     ["test_data_accuracy.StatisticsInput.test_condition_assigned_per_lot_is_compared_per_lot"]),
+     ["test_data_accuracy.StatisticsInput.test_condition_assigned_per_lot_is_compared_per_lot",
+      "test_judgement.AnalysisTool.test_lot_assigned_condition_counts_lots"]),
     ("순위 검정을 평균 차이로 보고", "modules/statistics_tool/data_verdict.py",
      "    rank_test = test.get(\"compares\") == \"순위·분포\" or \"Kruskal\" in str(r.get(\"method\", \"\"))",
      "    rank_test = False",
@@ -103,6 +105,30 @@ MUTATIONS = [
      "    return f\"{name[:m.start()]} · {tag}{name[m.start():]}\" if m else f\"{name} · {tag}\"",
      "    return f\"{name} · {tag}\"",
      ["test_data_accuracy.StatisticsDecimals.test_duplicate_heading_keeps_its_unit_and_workbook_numbers_stay"]),
+    ("보정 제거", "modules/comparison/group_compare.py",
+     "    correct(results)\n    unit_line = (",
+     "    unit_line = (",
+     ["test_judgement.ComparisonTool.test_headline_carries_everything_and_passes_lint",
+      "test_comparison.GroupComparison.test_order_by_position_statistics_and_conclusion"]),
+    ("Δ 무시", "suite/inference.py",
+     "    if delta is None or not (delta > 0):\n        return NO_DELTA",
+     "    if True:\n        return DIFFERENT if ci95 and not (ci95[0] <= 0 <= ci95[1]) else EQUIVALENT",
+     ["test_judgement.Rules.test_estimate_interval_and_three_way_verdict",
+      "test_judgement.AnalysisTool.test_two_groups_estimate_ci_delta_and_record"]),
+    ("CI를 점추정으로 대체", "suite/inference.py",
+     "    if out[\"ci95\"] is None:\n        return out\n    return finalize(out,",
+     "    if out[\"ci95\"] is None:\n        return out\n    out[\"ci95\"] = out[\"ci90\"] = [out[\"effect\"], out[\"effect\"]]\n"
+     "    return finalize(out,",
+     ["test_judgement.Rules.test_estimate_interval_and_three_way_verdict",
+      "test_judgement.Rules.test_small_samples_give_wide_intervals"]),
+    ("비교 문구를 평균으로", "modules/comparison/group_compare.py",
+     "    what = '중앙값' if r.get('estimate') == '중앙값 차이' else '평균'",
+     "    what = '평균'",
+     ["test_comparison.GroupComparison.test_verdict_is_kept_apart_from_the_observed_difference"]),
+    ("유의하지 않음을 차이 없음으로", "modules/comparison/group_compare.py",
+     "        headline, level = '판단 불가(표본 부족 또는 산포 큼) — ' + item(by['unclear'][0])",
+     "        headline, level = '차이 없음 — ' + item(by['unclear'][0])",
+     ["test_comparison.GroupComparison.test_verdict_is_kept_apart_from_the_observed_difference"]),
     ("16비트를 잘라서 변환", "modules/image/excel_image_organizer_final_ux.py",
      "    if image.mode not in HIGH_BIT_MODES:\n        return image,",
      "    if True:\n        return image,",
@@ -153,7 +179,65 @@ MUTATIONS = [
      '            cands = [c for c in ident if c.get("row_id") == row["row_id"]]\n        else:\n            if by_name[row["file"].casefold()] > 1:\n                demote("이전 형식 · 같은 파일명의 원본이 여럿이라 어느 것인지 모름 · 재확인")\n                continue\n            cands = [c for c in ident if c["name"].casefold() == row["file"].casefold()]\n        if len(cands) != 1:\n            demote("행을 원본 기록에 연결할 수 없음 (" + ("기록 없음" if not cands else "기록이 여럿") + ") · 재확인")\n            continue\n        c = cands[0]\n        if c["name"].casefold() != row["file"].casefold():\n            demote("행 ID의 원본과 파일명이 다름 · 재확인")\n            continue\n        row["source"] = dict(path=c["path"], sha256=c["sha256"], frame=c["frame"])\n        readings = [st for st in by_source.get(f"{c[\'path\']}|{c[\'sha256\']}", [])\n                    if not row.get("has_row_ids") or st.get("row_id") == row["row_id"]]',
      '            cands = [c for c in ident if c["name"].casefold() == row["file"].casefold() and all(any(st["header"] == h and st["value"] == v for st in by_source.get(c["path"] + "|" + c["sha256"], [])) for h, (v, _) in row["values"].items())]\n        else:\n            if by_name[row["file"].casefold()] > 1:\n                demote("이전 형식 · 같은 파일명의 원본이 여럿이라 어느 것인지 모름 · 재확인")\n                continue\n            cands = [c for c in ident if c["name"].casefold() == row["file"].casefold()]\n        if len(cands) != 1:\n            demote("행을 원본 기록에 연결할 수 없음 (" + ("기록 없음" if not cands else "기록이 여럿") + ") · 재확인")\n            continue\n        c = cands[0]\n        if c["name"].casefold() != row["file"].casefold():\n            demote("행 ID의 원본과 파일명이 다름 · 재확인")\n            continue\n        row["source"] = dict(path=c["path"], sha256=c["sha256"], frame=c["frame"])\n        readings = [st for st in by_source.get(f"{c[\'path\']}|{c[\'sha256\']}", [])\n                    if True]',
      ["test_data_accuracy.ReadingStates.test_a_row_is_identified_by_its_id_before_its_numbers"]),
-
+    ("산포 0 신뢰구간으로 판정", "suite/inference.py",
+     "    if not (valid_ci(r.get(\"ci95\")) and valid_ci(r.get(\"ci90\"))):\n        if r.get(",
+     "    if False:\n        if r.get(",
+     ["test_judgement.Round2.test_paired_all_plus_one_is_not_equivalence_from_a_single_point",
+      "test_judgement.Round2.test_html_rule_text_matches_the_rule_that_is_run"]),
+    ("기준 이미지 변경 시 Δ 잃음", "modules/comparison/group_compare.py",
+     "for k in [item.get('id'), *item.get('members', ())]",
+     "for k in [item.get('id')]",
+     ["test_judgement.Round2.test_user_delta_follows_the_measurement_when_the_reference_changes"]),
+    ("보정 전 결과로 결론", "modules/comparison/group_compare.py",
+     "        judge(r, family=len(tested), p_adj=p)",
+     "        judge(r, family=1, p_adj=None)",
+     ["test_judgement.ComparisonTool.test_correction_can_turn_a_raw_difference_into_inconclusive",
+      "test_judgement.Round2.test_holm_numbers_and_every_saved_output_agree"]),
+    ("독립성 미확정인데 CI 그림", "modules/statistics_tool/data_charts.py",
+     "                    if c.get(\"independent\", True) and math.isfinite(h) and h > 0:",
+     "                    if math.isfinite(h) and h > 0:",
+     ["test_judgement.Round2.test_design_unconfirmed_gives_descriptive_statistics_only"]),
+    ("전체 요약 보류 무시", "suite/inference.py",
+     "    if total and len(equal) == total:",
+     "    if equal and not diff and not unclear:",
+     ["test_judgement.Round3.test_overall_equivalence_needs_every_pair"]),
+    ("독립성 검사 생략", "modules/comparison/group_compare.py",
+     "    blocked = ('unconfirmed' if design == 'unconfirmed' else",
+     "    blocked = ('' if design == 'unconfirmed' else",
+     ["test_judgement.Round3.test_photos_are_not_independent_panels"]),
+    ("보정 이름 바꿔치기", "suite/inference.py",
+     "                                             correction=\"Tukey HSD\"))",
+     "                                             correction=\"Holm\"))",
+     ["test_judgement.Round3.test_correction_names_and_p_values_match_everywhere"]),
+    ("겹치는 패널 차단 생략", "modules/comparison/group_compare.py",
+     "               'shared' if counts['shared'] else '')",
+     "               '')",
+     ["test_judgement.Round4.test_the_same_panel_on_both_sides_blocks_independent_inference"]),
+    ("관찰값 전용 결과에도 그래프가 CI를 그림", "modules/comparison/group_compare.py",
+     "                 side_ci=None if blocked else {s: mean_ci(sides[s]) for s in SIDES})",
+     "                 side_ci={s: mean_ci(r[s + '_values']) for s in SIDES})",
+     ["test_judgement.Round5.test_observed_only_states_draw_and_write_no_inference"]),
+    ("겹친 패널을 저장 때 독립이라고 표시", "modules/comparison/group_compare.py",
+     "                                  independent=bool((conclusion['design'].get('analysis') or {}).get('independent')),",
+     "                                  independent=design != 'unconfirmed',",
+     ["test_judgement.Round5.test_observed_only_states_draw_and_write_no_inference"]),
+    ("문구 검사 뒤 요약 갱신 생략", "modules/comparison/group_compare.py",
+     "        whole = inf.summarize([r for r in ranked if r['level'] != 'design'], name=lambda r: r['name'], what='항목')\n"
+     "        headline = '판단 보류 — 결론 문구 검사",
+     "        headline = '판단 보류 — 결론 문구 검사",
+     ["test_judgement.Round4.test_a_withdrawn_verdict_reaches_every_saved_output"]),
+    ("사용자 항목명을 문구 검사에 포함", "modules/comparison/group_compare.py",
+     "            if r['name']:\n                text = text.replace(r['name'], f\"항목{r['order']}\")",
+     "            if False:\n                text = text.replace(r['name'], f\"항목{r['order']}\")",
+     ["test_judgement.Round4.test_a_user_item_name_is_not_taken_for_a_claim"]),
+    ("쉬운 설명이 판정 규칙과 어긋남", "suite/plain.py",
+     "        why = (f\"차이의 예상 범위(95% CI)가 0을 포함하지 않고, 동등 판정용 범위(90% CI)가 {crit} 밖에 있기 때문입니다\"",
+     "        why = (f\"차이의 예상 범위(95% CI)가 0을 벗어나고 {crit}보다 크며, 우연일 가능성(보정 p)이 낮기 때문입니다\"",
+     ["test_judgement.Round4.test_plain_words_say_the_same_rule"]),
+    ("값 표가 결론에 밀려 사라짐", "modules/comparison/group_panel.py",
+     "        panes.add(result, minsize=70, stretch='never')",
+     "        panes.add(result, minsize=600, stretch='always')",
+     ["test_comparison.GroupScreenLayout.test_value_table_keeps_room"]),
 ]
 
 
@@ -205,22 +289,49 @@ def probe(root):
     return files, outside, info
 
 
+def kinds(out):
+    """Each failed check of a run, by what failed it:
+      단언      — an assertion of the check (the intended catch);
+      제품 예외 — an exception raised inside the product (suite/, modules/, tools/), counted apart;
+      검사 오류 — an exception inside the check's own code: the check is broken, not a catch;
+      실행 불가 — import / syntax error of the copy."""
+    blocks = out.split("=" * 70)
+    found = []
+    for b in blocks:
+        b = b.lstrip()
+        if not b.startswith(("FAIL:", "ERROR:")):
+            continue
+        if any(w in b for w in NOT_A_CATCH):
+            found.append("실행 불가")
+        elif b.startswith("FAIL:") or "AssertionError" in b.split("Traceback")[-1].strip().splitlines()[-1:][0]:
+            found.append("단언")
+        else:
+            files = re.findall(r'File "([^"]+)"', b)
+            last = Path(files[-1]).as_posix() if files else ""
+            found.append("검사 오류" if "/checks/" in last else "제품 예외")
+    return found
+
+
 def verdict(code, out):
-    """'검출' only when a check itself failed (an assertion or an error inside the product); an import or syntax
-    error of the copy means the check could not run, which is not a catch."""
+    """'검출' only when a check itself failed — by its assertion (or, counted apart, by an exception raised inside
+    the product).  An import or syntax error of the copy, or an error inside the check's own code, is not a catch."""
     if code == 0:
         return "놓침"
-    blocks = out.split("======================================================================")
-    failed = [b for b in blocks if b.lstrip().startswith(("FAIL:", "ERROR:"))]
     if code == 3 or "OUTSIDE " in out:
         return "실행 불가"
-    if not failed or all(any(w in b for w in NOT_A_CATCH) for b in failed):
-        return "실행 불가"
-    return "검출"
+    found = kinds(out)
+    if "단언" in found:
+        return "검출"
+    if "제품 예외" in found:
+        return "검출(제품 예외)"
+    if "검사 오류" in found:
+        return "검사 오류"
+    return "실행 불가"
 
 
 def main():
     missed = 0
+    tally = {}
     start = time.monotonic()
     budget = float(os.environ.get("MUTATION_BUDGET_S", "2400"))
     with tempfile.TemporaryDirectory(prefix="mutations_") as t:
@@ -263,11 +374,13 @@ def main():
             if info.get("outside"):
                 print(f"MUTATION {name} · 원본 코드가 섞임: " + "; ".join(info["outside"][:3]))
             result = verdict(code, out)
-            missed += result != "검출"
+            missed += not result.startswith("검출")
+            tally[result] = tally.get(result, 0) + 1
             failed = [line for line in out.splitlines() if line.startswith(("FAIL:", "ERROR:"))]
             print(f"MUTATION {name} · {result} · {time.monotonic() - t0:.1f}s · "
                   + ("; ".join(failed[:3]) or out.strip().splitlines()[-1]))
-    print(f"MUTATIONS {len(MUTATIONS) - missed}/{len(MUTATIONS)} 검출 · {time.monotonic() - start:.0f}s (제한 {budget:.0f}s)")
+    print(f"MUTATIONS {len(MUTATIONS) - missed}/{len(MUTATIONS)} 검출 · {time.monotonic() - start:.0f}s (제한 {budget:.0f}s) · "
+          + " · ".join(f"{k} {v}" for k, v in sorted(tally.items())))
     return 1 if missed else 0
 
 

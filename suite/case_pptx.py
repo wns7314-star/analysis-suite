@@ -383,15 +383,19 @@ def build_pptx(project, titles=None, purpose=None):
             s = deck.slide("정상부·불량부 측정값 비교",
                            f"측정값이 표시된 이미지 정상부 {n['normal']}장 · 불량부 {n['defect']}장을 순번(측정 위치)별로 비교"
                            + (f" · 판독 확인 전 값 {left}개 제외" if left else "")
-                           + " · n은 값 개수(같은 시료 반복이면 독립 표본 아님)",
-                           rec["conclusion"].get("headline", ""))
+                           + " · " + ((rec.get("design") or {}).get("state") or "분석 상태 기록 없음")
+                           + " · 집계 단위 " + ((rec.get("design") or {}).get("unit_of_analysis") or "기록 없음")
+                           + " · " + ((rec.get("design") or {}).get("n_meaning") or "")
+                           + " · " + (rec["conclusion"].get("glossed") or rec["conclusion"].get("headline", "")),
+                           (f"{rec['conclusion']['plain']} — {rec['conclusion'].get('why', '')}"
+                            if rec["conclusion"].get("plain") else rec["conclusion"].get("headline", "")))
             table_h = Inches(0.34) * (len(chunk) + 1)
             chart = rec["_folder"] / "항목별_비교.png"
             if page == 0 and chart.is_file():
                 _picture(s, str(chart), MARGIN, BODY_TOP, int(BODY_W), int(BODY_H - table_h - Inches(0.25)))
             _table(s, MARGIN, SLIDE_H - Inches(0.45) - table_h, BODY_W,
                    cr.GROUP_HEAD, chunk,
-                   widths=[0.55, 1.4, 0.55, 2.1, 2.1, 1.0, 0.85, 0.75, 1.3, 0.6], size=10)
+                   widths=[0.5, 1.2, 0.5, 1.75, 1.75, 1.75, 1.0, 1.0, 1.55, 0.45], size=9)
         excluded = cr.group_excluded_rows(rec)
         pages = math.ceil(len(excluded) / 10)
         for page, chunk in _chunks(excluded, 10) if excluded else ():

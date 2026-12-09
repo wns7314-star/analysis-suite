@@ -56,7 +56,9 @@ def run(t, mode=DIST, ys=("Y",), **options):
     return analyze(t, config)
 
 
-def paired():
+def paired(**extra):
+    """The paired example with the Δ a user set (±5 nm); paired(delta="") leaves Δ to the suggestion."""
+    extra.setdefault("delta", "5")
     return run(
         read_table(SAMPLES / "paired.csv", ["데이터"]),
         PAIR,
@@ -66,6 +68,7 @@ def paired():
         x="구분",
         unit="nm",
         LSL="90",
+        **extra,
     )
 
 
@@ -191,9 +194,12 @@ class MeasurementAnalysis(unittest.TestCase):
         t = dataset(["X", "Y"], [(g, j + i * 5) for i, g in enumerate("ABC") for j in range(4)])
         r = run(t, GROUP, x="X", independent=True, posthoc=True)
         self.assertLess(r["p"], 0.02)
-        ps = [p for k, p in r["metrics"] if "Holm" in k]
+        ps = [p for k, p in r["metrics"] if "보정 p" in k]     # every pair, corrected for the family of 3
         self.assertEqual(len(ps), 3)
         self.assertTrue(all(0 <= p <= 1 for p in ps))
+        self.assertIn("Tukey", r["test"]["correction"])
+        self.assertEqual(len(r["test"]["pairs"]), 3)
+        self.assertTrue(all(len(x["ci95"]) == 2 for x in r["test"]["pairs"]))
 
     def test_correlation_and_constant(self):
         t = dataset(["X", "Y"], [(i, i * i) for i in range(1, 8)])
@@ -517,7 +523,7 @@ class MeasurementPanel(unittest.TestCase):
                 define = app.frames[0][2].get("1.0", "end")
                 self.assertIn("원본 파일 · paired.csv", define)
                 self.assertNotIn("{", define)  # plain Korean, not the raw record
-                self.assertEqual(app.badge.cget("text"), "차이 있음")
+                self.assertEqual(app.badge.cget("text"), "Δ 확인 필요")   # a suggested Δ: estimate only
                 self.assertIn("20 nm", app.headline.cget("text"))
                 self.assertEqual(app.question.get(), "자동 추천")
                 self.assertEqual(app.simple_y.get(), "CD (nm)")

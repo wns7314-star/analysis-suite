@@ -77,9 +77,9 @@ class SameNameImages(unittest.TestCase):
             case, a, b = self.make(Path(d))
             book = load_workbook(cr.build_report(case), data_only=True)
             heads, rows, average = ledger(book)
-            got = {name: (r[0]["H1 (nm)"], r[0]["값 연결"]) for name, r in rows.items()}
+            got = {name: (r[0].get("H1 (nm)"), r[0]["값 연결"]) for name, r in rows.items()}
             self.assertEqual(got, {"정상/측정.png": (125, cr.LINKED), "불량/측정.png": (450, cr.LINKED)})
-            self.assertAlmostEqual(average["H1 (nm)"], 287.5)
+            self.assertAlmostEqual((average or {}).get("H1 (nm)"), 287.5)
             from suite.case_pptx import build_pptx
             texts = slide_texts(build_pptx(case))
             cards = sorted(t for t in texts if t.startswith("측정 · "))
@@ -93,10 +93,10 @@ class SameNameImages(unittest.TestCase):
             book = load_workbook(cr.build_report(case), data_only=True)
             heads, rows, average = ledger(book)
             by = {name.split("/")[0]: r[0] for name, r in rows.items()}
-            self.assertIsNone(by["정상"]["H1 (nm)"])
+            self.assertIsNone(by["정상"].get("H1 (nm)"))
             self.assertIn(cr.RECHECK, by["정상"]["값 연결"])
-            self.assertEqual(by["불량"]["H1 (nm)"], 450.0)
-            self.assertAlmostEqual(average["H1 (nm)"], 450.0)
+            self.assertEqual(by["불량"].get("H1 (nm)"), 450.0)
+            self.assertAlmostEqual((average or {}).get("H1 (nm)"), 450.0)
             from suite.case_pptx import build_pptx
             texts = slide_texts(build_pptx(case))
             card = next(t for t in texts if t.startswith("측정 · 정상/측정.png"))
@@ -143,7 +143,7 @@ class GroupReadings(unittest.TestCase):
             names[depth["id"]] = "Depth"
             names[self.item_of(items, values, 0, 11)["id"]] = "CD"
             items, values, _ = gc.align(es, 1)                # reference B (one more mark above): order changes
-            results, _ = gc.analyze(es, items, values, names, edits)
+            results, _ = gc.analyze(es, items, values, names, edits, design='image')
             by = {r["name"]: r for r in results}
             self.assertIn(101.0, by["Depth"]["defect_values"])
             self.assertNotIn(101.0, by["CD"]["defect_values"])
@@ -175,7 +175,7 @@ class GroupReadings(unittest.TestCase):
             self.assertIn(3, [i for i in range(len(es)) if other["key"] in values[i]])
             for it in items:
                 self.assertNotEqual(gc.cell_value(values, edits, 3, it, es[3]), 101.0, gc.item_name(it, names))
-            results, _ = gc.analyze(es, items, values, names, edits)
+            results, _ = gc.analyze(es, items, values, names, edits, design='image')
             moved = next(r for r in results if r["key"] == other["key"])
             self.assertEqual([(e["file"], e["value"]) for e in moved["excluded"]], [("D.png", 180)])
             self.assertIn("재확인", moved["excluded"][0]["reason"])
@@ -191,7 +191,7 @@ class GroupReadings(unittest.TestCase):
             cd, depth = self.item_of(items, values, 0, 11), self.item_of(items, values, 0, 101)
             x = len(es) - 1
             self.assertEqual((values[x][cd["key"]]["value"], values[x][depth["key"]]["value"]), (11.5, 102))
-            results, _ = gc.analyze(es, items, values, {cd["id"]: "CD", depth["id"]: "Depth"}, {})
+            results, _ = gc.analyze(es, items, values, {cd["id"]: "CD", depth["id"]: "Depth"}, {}, design='image')
             by = {r["name"]: r for r in results}
             self.assertNotIn(11.5, by["Depth"]["defect_values"])
             self.assertNotIn(11.5, by["CD"]["defect_values"])          # waits for the user's look
@@ -199,7 +199,7 @@ class GroupReadings(unittest.TestCase):
             edits = {}
             gc.set_edit(edits, es[x], cd, values, x, 11.5)
             gc.set_edit(edits, es[x], depth, values, x, 102.0)
-            by = {r["name"]: r for r in gc.analyze(es, items, values, {cd["id"]: "CD", depth["id"]: "Depth"}, edits)[0]}
+            by = {r["name"]: r for r in gc.analyze(es, items, values, {cd["id"]: "CD", depth["id"]: "Depth"}, edits, design='image')[0]}
             self.assertIn(11.5, by["CD"]["defect_values"])
             self.assertIn(102.0, by["Depth"]["defect_values"])
 

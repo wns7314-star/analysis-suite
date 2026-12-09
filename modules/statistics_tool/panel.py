@@ -181,6 +181,7 @@ class App:
             ("vmin", "맵 공통 색상 최소", None),
             ("vmax", "맵 공통 색상 최대", None),
             ("grouptest", "3그룹 이상 검정", ["자동", "일원 ANOVA", "Welch ANOVA", "Kruskal–Wallis"]),
+            ("delta", "실무 임계값 Δ (± 단위, 비우면 제안값)", None),
         ]
         for i, (k, title, values) in enumerate(fields):
             rr = i // 2
@@ -246,9 +247,10 @@ class App:
         self.verdict_picture.pack(anchor="w")
         tk.Label(self.verdict_tab, bg=theme.PAPER, fg=theme.MUTED, font=(family, 9), justify="left", anchor="w",
                  wraplength=820,
-                 text="결론 읽는 법 · 차이 있음: 우연으로 보기 어려운 차이 · 차이 불명확: 이 데이터로는 차이가 있다고 말하기 어려움 · "
-                      "판단 보류: 시료 수나 데이터 구조가 부족해 판단하지 않음 · 규격 이탈/관리 이탈: 기준을 벗어난 값이 있음. "
-                      "숫자의 계산 근거는 ‘세부 근거’ 탭에 있습니다.").pack(fill="x", pady=(0, 6), before=self.verdict_picture)
+                 text="결론 읽는 법 · 차이와 95% 신뢰구간(CI)을 실무 임계값 Δ와 비교합니다 · 차이 있음: 차이의 90% CI가 ±Δ 밖 · "
+                      "실무적으로 동등: 90% CI가 ±Δ 안 · 판단 불가: CI가 Δ에 걸침(시료를 늘리면 결론이 날 수 있음) · "
+                      "판단 보류: 독립 시료·구조가 부족해 CI를 낼 수 없음 · 유의하지 않음은 ‘같음’이 아닙니다. "
+                      "Δ는 설정의 ‘실무 임계값 Δ’에서 바꿉니다(비우면 기준 평균의 5% 제안값). 계산 근거는 ‘세부 근거’ 탭.").pack(fill="x", pady=(0, 6), before=self.verdict_picture)
         details = ttk.Frame(self.tabs, padding=6)
         self.tabs.add(details, text="세부 근거 (전문가용)")
         ttk.Label(details, foreground=theme.MUTED, wraplength=840, justify="left",
@@ -355,6 +357,8 @@ class App:
         ttk.Entry(spec, textvariable=self.var["LSL"], width=9).pack(side="left", padx=(4, 10))
         ttk.Label(spec, text="상한").pack(side="left")
         ttk.Entry(spec, textvariable=self.var["USL"], width=9).pack(side="left", padx=(4, 14))
+        ttk.Label(spec, text="실무 임계값 Δ ±").pack(side="left")
+        ttk.Entry(spec, textvariable=self.var["delta"], width=7).pack(side="left", padx=(4, 14))
         ttk.Checkbutton(spec, text="각 행이 서로 다른 시료 (같은 시료를 반복 측정한 값이 아님)",
                         variable=self.var["independent"], command=self.invalidate_result).pack(side="left")
         ttk.Checkbutton(f, text="고급 설정 보기 (시트·헤더·열 역할·필터·통계 옵션)", variable=self.show_advanced,
@@ -417,7 +421,9 @@ class App:
         v = verdict(r)
         fg, bg = LEVEL_COLORS.get(v["level"], (theme.BLUE_INK, theme.BLUE_SOFT))
         self.badge.configure(text=v["label"], fg=fg, bg=bg)
-        self.headline.configure(text=v["headline"])
+        # plain words first, then the technical sentence with its terms explained
+        self.headline.configure(text=f"{v.get('plain', v['headline'])}\n{v.get('why', '')}\n\n자세히 · "
+                                     + v.get("glossed", v["headline"]))
         self.evidence.configure(text="\n".join("•  " + e for e in v["evidence"]))
         advice = []
         if v["caution"]:
@@ -612,7 +618,7 @@ class App:
         def first(kind):
             return next((k for k in t.columns if self.roles[k] == kind), NONE)
 
-        for k in ("unit", "reference", "LSL", "USL", "Target", "question", "vmin", "vmax"):
+        for k in ("unit", "reference", "LSL", "USL", "Target", "question", "vmin", "vmax", "delta"):
             self.var[k].set("")
         for k in ("independent", "wide", "posthoc", "stable", "normal", "subgroup", "invert"):
             self.var[k].set(False)
