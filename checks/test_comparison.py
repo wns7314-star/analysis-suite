@@ -872,7 +872,7 @@ class GroupComparison(unittest.TestCase):
             self.assertLess(row['95% CI 하한'],0);self.assertGreater(row['95% CI 상한'],0)
             self.assertIn('불량_3.png · 300 (판독 확인 전)',row['비교에서 뺀 값'])
             notes=' '.join(str(x.value) for x in book['결론']['A'] if x.value)
-            self.assertIn('n은 사진 수입니다 (사진마다 서로 다른 패널이라고 확인함)',notes)   # n follows the design
+            self.assertIn('n은 서로 다른 패널 수입니다 (사진 1장 = 서로 다른 패널 1개로 확인함)',notes)   # n follows the design
             self.assertEqual(cr.case_status(project)['comparison']['summary'],c['headline'])
             report=load_workbook(cr.build_report(project))['정상·불량 여러장 비교']
             self.assertEqual(report['A2'].value,'결론 · '+c['headline'])

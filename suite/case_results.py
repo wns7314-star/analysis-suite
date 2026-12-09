@@ -589,7 +589,9 @@ def group_rows(record):
                 return "-"
             sd = f" ± {_fmt(s['sd'])}" if isinstance(s.get("sd"), (int, float)) else ""
             unit = (r.get("analysis") or {}).get("unit_shown")
-            return f"{_fmt(s.get('mean'))}{sd} (n={s['n']}{' ' + unit if unit else ''})"
+            used = (r.get("photos_used") or {}).get(side)
+            shots = f" · 사용 사진 {used}장" if isinstance(used, int) and unit == "패널 평균" else ""
+            return f"{_fmt(s.get('mean'))}{sd} (n={s['n']}{' ' + unit if unit else ''}{shots})"
         def pv(p):
             return ("<0.001" if p < 0.001 else _fmt(p, 3)) if isinstance(p, (int, float)) else "-"
         ci = r.get("ci95")
@@ -1098,7 +1100,8 @@ def build_report(project, titles=None, purpose=None):
                 g.write(1, 0, "결론 · " + rec["conclusion"].get("headline", ""),
                         book.add_format({"bold": True, "font_color": "#A50034"}))
                 n = {side: sum(1 for i in rec.get("images") or [] if i.get("side") == side) for side in ("normal", "defect")}
-                g.write(2, 0, f"정상부 {n['normal']}장 · 불량부 {n['defect']}장 · {rec.get('test', '')}", note)
+                g.write(2, 0, f"등록 사진 정상부 {n['normal']}장 · 불량부 {n['defect']}장 (항목별로 실제 쓴 수는 표의 n·사용 사진) · "
+                              f"{(rec.get('design') or {}).get('state') or ''} · {rec.get('test', '')}", note)
                 for col, name in enumerate(GROUP_HEAD):
                     g.write(4, col, name, head)
                 rows = group_rows(rec)

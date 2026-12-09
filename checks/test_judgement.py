@@ -108,7 +108,7 @@ class ComparisonTool(unittest.TestCase):
             for part in ("차이 있음", "95% CI", "웰치 t", "보정 후", "Δ ±", "nm"):
                 self.assertIn(part, c["headline"])
             notes = " ".join(c["notes"])
-            for part in ("분석 단위: 사진 1장 = 서로 다른 패널", "짝지음 없음", "Holm", "판정 규칙"):
+            for part in ("분석 단위: 사진 1장 = 서로 다른 패널", "짝지음·독립성: 없음 · 정상부와 불량부는 서로 다른 패널", "Holm", "판정 규칙"):
                 self.assertIn(part, notes)
             self.assertEqual(inf.lint(c["headline"], [r for r in results if r["level"] == "diff"], family=2,
                                       corrected=True), [])
@@ -589,7 +589,7 @@ class Round3(unittest.TestCase):
                     self.assertTrue(c["plain"].startswith("지금 데이터만으로는 판단을 보류합니다"), c["plain"])
                     if design == "folder":
                         self.assertEqual(r["panels"], {"normal": 1, "defect": 1})
-                        self.assertIn("독립된 패널이 정상 1·불량 1개뿐", c["why"])
+                        self.assertIn("서로 다른 패널은 정상 1·불량 1개뿐", c["why"])
                     else:
                         self.assertIsNone(r["panels"]["normal"])
                         self.assertTrue(c["headline"].startswith("설계 미확정"))
@@ -688,7 +688,7 @@ class Round4(unittest.TestCase):
             results, c = gc.analyze(es, items, values, {}, {}, deltas, design="folder")
             self.assertEqual(results[0]["shared"], 0)
             self.assertEqual(results[0]["verdict"], inf.DIFFERENT)
-            self.assertIn("n은 독립 패널 수", " ".join(c["notes"]))
+            self.assertIn("n은 서로 다른 패널 수", " ".join(c["notes"]))
 
     def test_a_withdrawn_verdict_reaches_every_saved_output(self):
         import group_compare as gc
@@ -792,7 +792,7 @@ class Round5(unittest.TestCase):
     def test_observed_only_states_draw_and_write_no_inference(self):
         cases = [("shared", "folder", "독립 비교 불가 (패널 겹침)", "같은 패널이 양쪽에 포함됨"),
                  ("separate", "unconfirmed", "설계 미확정", "독립 단위 미확정"),
-                 ("one", "folder", "독립 비교 가능", "패널 1개")]
+                 ("one", "folder", "서로 다른 패널 확인 · 표본 부족으로 판단 보류", "패널 1개")]
         for layout, design, state, words in cases:
             with self.subTest(layout=layout), tempfile.TemporaryDirectory() as t:
                 project, folder, results, c, bars = self.save(t, layout, design)
@@ -806,12 +806,13 @@ class Round5(unittest.TestCase):
                 self.assertTrue(out["in_excel"] and out["in_deck"])          # that very chart is in Excel and the deck
                 self.assertEqual(out["record"]["design"]["state"], state)
                 self.assertIn(state, out["design"])
+                self.assertNotIn("독립 표본", json.dumps(out["record"], ensure_ascii=False))
+                self.assertNotIn("독립 표본", out["design"])
                 if layout == "one":                     # distinct panels, but one a side: panel means, n=1, no inference
                     self.assertEqual((r["normal"]["n"], r["defect"]["n"]), (1, 1))
                     self.assertIn("n=1 패널 평균", out["case"])
+                    self.assertIn(state, out["deck"])
                 else:
-                    self.assertNotIn("독립 표본", json.dumps(out["record"], ensure_ascii=False))
-                    self.assertNotIn("독립 표본", out["design"])
                     self.assertFalse(out["record"]["design"]["independent"])
                     self.assertIn("사진 평균", out["design"])               # photo means, said so
                     self.assertIn("사진", out["record"]["results"][0]["analysis"]["unit_shown"])
@@ -841,6 +842,86 @@ class Round5(unittest.TestCase):
             out = self.outputs(project, folder)
             self.assertTrue(out["record"]["design"]["independent"])
             self.assertEqual(out["record"]["design"]["state"], "독립 비교 가능")
+
+
+class Round6(unittest.TestCase):
+    """2026-12-09 후속: n 정의·각주·짝지음 안내가 분석 상태와 한 출처 · 등록 사진 수와 항목별 사용 수 구분 ·
+    양쪽 패널 1개씩은 판단 보류로 표시 · 문구 검사는 사용자 항목명과 시스템 문구를 처음부터 분리."""
+
+    def test_n_wording_follows_the_analysis_state_everywhere(self):
+        from openpyxl import load_workbook
+        r5 = Round5()
+        for layout, design in (("separate", "folder"), ("separate", "image"), ("shared", "folder"),
+                               ("separate", "unconfirmed"), ("one", "folder")):
+            with self.subTest(layout=layout, design=design), tempfile.TemporaryDirectory() as t:
+                project, folder, results, c, bars = r5.save(t, layout, design)
+                a = c["design"]["analysis"]
+                record = json.loads((folder / __import__("group_compare").RECORD).read_text("utf-8"))
+                self.assertEqual(record["n_definition"], a["n_note"])          # JSON n = the state's n
+                book = load_workbook(folder / "정상불량_측정값_비교.xlsx")
+                cells = [str(x.value) for ws in book.worksheets for row in ws.iter_rows() for x in row if x.value]
+                self.assertIn(a["n_note"], cells)                              # the Excel footnote is the same text
+                notes = " ".join(c["notes"])
+                self.assertIn(a["n_note"], notes)
+                self.assertIn(a["pairing"], notes)                             # the pairing note follows the state
+                every = notes + " ".join(cells) + json.dumps(record, ensure_ascii=False)
+                self.assertNotIn("짝지음 없음(정상·불량은 서로 다른 이미지)", every)
+                if a["unit_shown"] != "사진":                                   # panels counted: never ‘이미지 단위’
+                    self.assertNotIn("이미지 단위", every)
+                    self.assertIn(f"({a['unit_shown']} 단위)", record["results"][0]["basis"])
+
+    def test_registered_photos_are_told_apart_from_the_photos_an_item_used(self):
+        import group_compare as gc
+        from unittest import mock
+        from matplotlib.axes import Axes
+        from openpyxl import load_workbook
+        from suite.core import Project
+        from suite import case_results as cr
+        with tempfile.TemporaryDirectory() as t:
+            es, items, values, ref, deltas = Round5().case(t, "separate")
+            values[3].pop(items[0]["key"], None)                               # one normal photo lacks this item
+            project = Project.create(t, "used")
+            folder, results, c = gc.save_report(project, es, items, values, {}, {}, ref, deltas, design="folder")
+            r = results[0]
+            self.assertEqual(r["photos_registered"], {"normal": 4, "defect": 4})
+            self.assertEqual(r["photos_used"], {"normal": 3, "defect": 4})
+            self.assertEqual((r["normal"]["n"], r["defect"]["n"]), (3, 4))
+            self.assertIn("등록 사진 정상 4·불량 4장", c["design"]["unit"])
+            book = load_workbook(folder / "정상불량_측정값_비교.xlsx")
+            cells = " ".join(str(x.value) for ws in book.worksheets for row in ws.iter_rows() for x in row if x.value)
+            self.assertIn("사용 사진 정상 3/등록 4 · 불량 4/등록 4", cells)
+            report = " ".join(str(x.value) for ws in load_workbook(cr.build_report(project)).worksheets
+                              for row in ws.iter_rows() for x in row if x.value)
+            self.assertIn("등록 사진 정상부 4장 · 불량부 4장", report)
+            self.assertIn("(n=3 패널 평균 · 사용 사진 3장)", report)
+
+    def test_one_panel_a_side_is_held_and_says_so(self):
+        with tempfile.TemporaryDirectory() as t:
+            project, folder, results, c, bars = Round5().save(t, "one", "folder")
+            r = results[0]
+            self.assertEqual(r["analysis"]["state"], "서로 다른 패널 확인 · 표본 부족으로 판단 보류")
+            self.assertEqual(r["level"], "hold")
+            self.assertIsNone(r["side_ci"])
+            self.assertTrue(c["headline"].startswith("판단 보류"), c["headline"])
+            self.assertIn("서로 다른 패널은 정상 1·불량 1개뿐", c["why"])
+
+    def test_the_check_reads_system_wording_with_names_kept_apart(self):
+        import group_compare as gc
+        from unittest import mock
+        def item(name):
+            return dict(gc.compare_item(name, "nm", [10, 10.4, 9.6, 10.2], [10.1, 10.5, 9.5, 10.3], (), 0.3, "사용자 지정"),
+                        order=1, key="T1", id="a", images={"normal": 4, "defect": 4}, panels={"normal": 4, "defect": 4})
+        # a system phrase that is banned is still caught when an item's name is part of it
+        with mock.patch.dict(gc.LEVEL_LABEL, {"unclear": "차이 없음"}):
+            r = item("차이")
+            c = gc.conclude([r], design=dict(design="image"))
+            self.assertIn("‘차이 없음’ 단정", c["lint"])
+        # an item whose name is a banned phrase keeps its verdict, and is shown by its own name
+        r = item("같습니다")
+        c = gc.conclude([r], design=dict(design="image"))
+        self.assertEqual(c["lint"], [])
+        self.assertIn("같습니다", c["headline"])
+        self.assertNotIn("⟦", c["headline"] + " ".join(c["lines"]) + c["why"] + c["glossed"] + r["basis"])
 
 
 if __name__ == "__main__":

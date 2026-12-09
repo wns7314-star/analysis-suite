@@ -381,7 +381,7 @@ def build_pptx(project, titles=None, purpose=None):
         for page, chunk in _chunks(rows, 6):
             left = cr.group_excluded(rec)
             s = deck.slide("정상부·불량부 측정값 비교",
-                           f"측정값이 표시된 이미지 정상부 {n['normal']}장 · 불량부 {n['defect']}장을 순번(측정 위치)별로 비교"
+                           f"등록 사진 정상부 {n['normal']}장 · 불량부 {n['defect']}장을 순번(측정 위치)별로 비교 (항목별 실제 사용 수는 표의 n)"
                            + (f" · 판독 확인 전 값 {left}개 제외" if left else "")
                            + " · " + ((rec.get("design") or {}).get("state") or "분석 상태 기록 없음")
                            + " · 집계 단위 " + ((rec.get("design") or {}).get("unit_of_analysis") or "기록 없음")
