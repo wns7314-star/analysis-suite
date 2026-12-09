@@ -764,8 +764,8 @@ def analyze(t, c, check=lambda: None):
             "상관" if mode == CORR else "")
     if infer is not None:      # the final wording is checked before it is shown or saved
         judged = infer.get("pairs") or [infer]
-        text = " ".join(inf.sentence(f"{x.get('b', '')} − {x.get('a', '')}" if x.get("a") else "차이", x)
-                        for x in judged if x.get("effect") is not None)
+        # generated wording only: condition names (user input) are replaced by placeholders
+        text = " ".join(inf.sentence(f"쌍{k}", x) for k, x in enumerate(judged, 1) if x.get("effect") is not None)
         problems = inf.guard(text, judged, family=len(judged), corrected=True)
         if problems:
             infer["lint"] = problems

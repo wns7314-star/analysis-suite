@@ -1226,12 +1226,12 @@ class Acceptance(unittest.TestCase):
 
 
 from test_data_analysis import MeasurementAnalysis, MeasurementPanel
-from test_comparison import ComparisonMath, OverlayComparison, OverlayPairRules, GroupComparison, GroupComparisonScreen
+from test_comparison import ComparisonMath, OverlayComparison, OverlayPairRules, GroupComparison, GroupComparisonScreen, GroupScreenLayout
 from test_metrology import MetrologyGeometry, MetrologyWorkflow, GreenMarkerCalibration, SourceProtection
 from test_data_accuracy import (SameNameImages, GroupReadings, EDSColumnsAndReports, StatisticsInput, SixteenBitImages,
                                 OutputsKeepEarlierFiles, StandaloneOCRExcel, GroupReadingsAccounted, StatisticsDecimals,
                                 ReadingStates, PlacementBoundaries)
-from test_judgement import Rules, ComparisonTool, AnalysisTool, Round2
+from test_judgement import Rules, ComparisonTool, AnalysisTool, Round2, Round3, Round4
 from test_user_flow import Verdicts, CaseResults, HubFlow, NoReferenceCycles, Warmup
 
 if __name__=='__main__':

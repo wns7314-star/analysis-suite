@@ -252,10 +252,12 @@ def plain_words(label, headline, evidence, test, hold):
     whole = test.get("summary") or {}
     unit = test.get("unit_label") or test.get("unit_name") or ""
     d = test.get("delta")
+    corrected = bool(test.get("pairs")) or (test.get("p_adj") is not None and (test.get("family") or 1) != 1
+                                            and str(test.get("family")) not in ("", "1"))
     if label in ("차이 있음", "실무적으로 동등", "판단 불가", "Δ 확인 필요", "Δ 미설정"):
-        return inf.explain(label, delta=d, unit=unit)
+        return inf.explain(label, delta=d, unit=unit, corrected=corrected)
     if label in ("전체 동등", "일부 차이", "부분 판정"):
-        return inf.explain(label, delta=d, unit=unit, scope=whole.get("text", ""))
+        return inf.explain(label, delta=d, unit=unit, scope=whole.get("text", ""), corrected=corrected)
     if label == "판단 보류":
         design = test.get("design") or {}
         if design and not design.get("independent", True):

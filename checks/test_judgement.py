@@ -640,5 +640,104 @@ class Round3(unittest.TestCase):
         self.assertNotIn("compare_rates", Path(data_stats.__file__).read_text("utf-8"))
 
 
+class Round4(unittest.TestCase):
+    """2026-12-09 재검토 4차: 패널 ID는 정상·불량 나누기 전에 · 문구 검사 뒤의 최종 상태만 출력 · 쉬운 말도 같은 규칙."""
+
+    def panels(self, t, shared):
+        import group_compare as gc
+        from test_comparison import entry
+        es = []
+        for side, values in (("normal", [100, 101, 99, 100.5]), ("defect", [110, 111, 109, 110.5])):
+            for i, v in enumerate(values):
+                folder = Path(t) / (f"패널{i}" if shared else f"{side}_패널{i}")
+                folder.mkdir(exist_ok=True)
+                es.append(entry(side, f"{folder.name}/{side}_{i}.png", [(v, "nm", 400, 300)], t))
+        items, values, ref = gc.align(es)
+        return es, items, values, ref, {items[0]["id"]: 2.0}
+
+    def test_the_same_panel_on_both_sides_blocks_independent_inference(self):
+        import group_compare as gc
+        from openpyxl import load_workbook
+        from suite.case_pptx import build_pptx
+        from suite.core import Project
+        with tempfile.TemporaryDirectory() as t:
+            es, items, values, ref, deltas = self.panels(t, shared=True)       # 4 panels, each in both conditions
+            results, c = gc.analyze(es, items, values, {}, {}, deltas, design="folder")
+            r = results[0]
+            self.assertIsNone(r["p"])
+            self.assertIsNone(r["ci95"])
+            self.assertIsNone(r["ci90"])
+            self.assertNotIn(r["verdict"], inf.FINAL)
+            self.assertEqual(r["shared"], 4)
+            self.assertTrue(c["headline"].startswith("독립 비교 불가 — 같은 패널 4개가"), c["headline"])
+            self.assertIn("같은 패널 4개가 정상·불량 두 조건에 모두", c["why"])
+            project = Project.create(t, "겹침")
+            folder, results, c = gc.save_report(project, es, items, values, {}, {}, ref, deltas, design="folder")
+            record = json.loads((folder / gc.RECORD).read_text("utf-8"))
+            self.assertEqual(record["design"]["images"], {"normal": 4, "defect": 4})
+            self.assertEqual(record["design"]["panels"], {"normal": 4, "defect": 4})
+            self.assertEqual(record["design"]["shared"], 4)
+            self.assertIsNone(record["results"][0]["p"])
+            book = load_workbook(folder / "정상불량_측정값_비교.xlsx")
+            self.assertIn("같은 패널 4개", book["결론"]["A2"].value)
+            text = " ".join(sh.text_frame.text for s in __import__("pptx").Presentation(build_pptx(project)).slides
+                            for sh in s.shapes if sh.has_text_frame)
+            self.assertIn("같은 패널 4개", text)
+        with tempfile.TemporaryDirectory() as t:                                # separate panels: inference kept
+            es, items, values, ref, deltas = self.panels(t, shared=False)
+            results, c = gc.analyze(es, items, values, {}, {}, deltas, design="folder")
+            self.assertEqual(results[0]["shared"], 0)
+            self.assertEqual(results[0]["verdict"], inf.DIFFERENT)
+            self.assertIn("n은 독립 패널 수", " ".join(c["notes"]))
+
+    def test_a_withdrawn_verdict_reaches_every_saved_output(self):
+        import group_compare as gc
+        from unittest import mock
+        from openpyxl import load_workbook
+        from suite.core import Project
+        from test_judgement import ComparisonTool
+        with tempfile.TemporaryDirectory() as t:
+            es = ComparisonTool().entries(t, [(150.2, 301.4), (149.1, 298.7), (151.6, 303.0), (150.4, 300.2)],
+                                          [(151.0, 341.2), (150.1, 338.5), (151.9, 345.9), (150.8, 339.9)])
+            items, values, ref = gc.align(es)
+            deltas = {it["id"]: 5.0 for it in items}
+            with mock.patch.object(inf, "lint", return_value=["주입한 문구 오류"]):      # wording fault in the save path
+                folder, results, c = gc.save_report(Project.create(t, "문구"), es, items, values, {}, {}, ref, deltas,
+                                                    design="image")
+            record = json.loads((folder / gc.RECORD).read_text("utf-8"))
+            self.assertTrue(record["conclusion"]["headline"].startswith("판단 보류 — 결론 문구 검사"))
+            self.assertFalse(any(r["verdict"] in inf.FINAL for r in record["results"]))
+            self.assertNotIn(record["conclusion"]["summary"]["label"], ("일부 차이", "전체 동등", "부분 판정"))
+            self.assertEqual(record["conclusion"]["summary"]["counts"]["판정"], 0)
+            self.assertIn("문장 검사", record["conclusion"]["why"])
+            sheet = load_workbook(folder / "정상불량_측정값_비교.xlsx")["항목별 비교"]
+            heads = [x.value for x in sheet[1]]
+            self.assertNotIn("차이 있음", [sheet.cell(r, heads.index("판정") + 1).value for r in range(2, sheet.max_row + 1)])
+
+    def test_a_user_item_name_is_not_taken_for_a_claim(self):
+        import group_compare as gc
+        r = dict(gc.compare_item("차이 없음", "nm", [10, 10.4, 9.6, 10.2], [11.0, 11.6, 10.6, 11.2], (), 0.3, "사용자 지정"),
+                 order=1, key="T1", id="a", images={"normal": 4, "defect": 4}, panels={"normal": 4, "defect": 4})
+        c = gc.conclude([r], design=dict(design="image"))
+        self.assertEqual(c["lint"], [])
+        self.assertEqual(r["verdict"], inf.DIFFERENT)                 # the item named ‘차이 없음’ keeps its verdict
+        self.assertTrue(c["headline"].startswith("차이 있음 — 차이 없음"), c["headline"])
+
+    def test_plain_words_say_the_same_rule(self):
+        r = inf.finalize(dict(ci95=[0.366, 6.684], ci90=[1.016, 6.034], effect=3.525), delta=0.5, confirmed=True)
+        self.assertEqual(r["verdict"], inf.DIFFERENT)                  # 90% outside ±Δ, 95% without 0
+        easy, why = inf.explain(r["verdict"], delta=0.5, unit="nm")
+        self.assertIn("0을 포함하지 않고", why)                         # 95% range vs 0
+        self.assertIn("90% CI", why)
+        self.assertIn("Δ ±0.5 nm", why)                                 # 90% range vs Δ
+        self.assertNotIn("우연", why + " ".join(inf.GLOSSARY))
+        self.assertNotIn("보정 p", why)                                 # not corrected: not called corrected
+        self.assertIn("보정 p", inf.explain(r["verdict"], delta=0.5, unit="nm", corrected=True)[1])
+        self.assertIn("90% 신뢰구간이 ±Δ 밖이고 95% 신뢰구간이 0을 포함하지 않으며", inf.RULE_TEXT)
+        same = inf.finalize(dict(ci95=[-0.4, 0.45], ci90=[-0.3, 0.35], effect=0.02), delta=0.5, confirmed=True)
+        self.assertEqual(same["verdict"], inf.EQUIVALENT)
+        self.assertIn("90% CI) 전체가 실무 기준(Δ ±0.5 nm) 안", inf.explain(same["verdict"], delta=0.5, unit="nm")[1])
+
+
 if __name__ == "__main__":
     unittest.main(verbosity=2)

@@ -872,7 +872,7 @@ class GroupComparison(unittest.TestCase):
             self.assertLess(row['95% CI 하한'],0);self.assertGreater(row['95% CI 상한'],0)
             self.assertIn('불량_3.png · 300 (판독 확인 전)',row['비교에서 뺀 값'])
             notes=' '.join(str(x.value) for x in book['결론']['A'] if x.value)
-            self.assertIn('독립된 표본이 아니',notes)
+            self.assertIn('n은 사진 수입니다 (사진마다 서로 다른 패널이라고 확인함)',notes)   # n follows the design
             self.assertEqual(cr.case_status(project)['comparison']['summary'],c['headline'])
             report=load_workbook(cr.build_report(project))['정상·불량 여러장 비교']
             self.assertEqual(report['A2'].value,'결론 · '+c['headline'])
@@ -1022,12 +1022,21 @@ class GroupComparisonScreen(unittest.TestCase):
                 # A value fixed by hand is used and marked.
                 row=str(next(i for i,e in enumerate(g.entries()) if e['side']=='defect'))
                 g.value_tree.see(row);root.update()
+                self.assertTrue(g.value_tree.bbox(row),'값 표의 행이 화면에 보여야 함')      # shown, not skipped
                 y=g.value_tree.bbox(row)[1]
                 x=next(x for x in range(0,g.value_tree.winfo_width(),4)
                        if g.value_tree.identify_column(x) and g.value_tree.column(g.value_tree.identify_column(x),'id')==depth)
                 with patch('tkinter.simpledialog.askstring',return_value='340'):
                     g.edit_value(type('E',(),{'x':x+3,'y':y+3})())
                 self.assertEqual(g.value_tree.set(row,depth),'340 ✎')
+                self.assertEqual(gc.cell_value(g.values,g.state['edits'],int(row),g.items[1],g.entries()[int(row)]),340.0)
+                # a small window and a long conclusion: the value table is still there to scroll to and edit
+                root.geometry('1000x640');root.update()
+                g.plain.set(g.plain.get()*4);root.update()
+                last=str(len(g.entries())-1)
+                g.value_tree.see(last);root.update()
+                self.assertTrue(g.value_tree.bbox(last),'작은 창에서도 값 표의 행이 보여야 함')
+                root.geometry('1400x900');g.refresh();root.update()
                 # An unsure reading is shown with ‘?’ and left out; confirming it (OK with the same value) brings it back.
                 other=str(next(i for i,e in enumerate(g.entries()) if e['side']=='defect' and str(i)!=row))
                 e=g.entries()[int(other)]
@@ -1067,3 +1076,25 @@ class GroupComparisonScreen(unittest.TestCase):
                 self.assertEqual(hub.active.app.group.entries(),[])
             finally:
                 with patch('tkinter.messagebox.askyesno',return_value=True):hub.request_close()
+
+
+class GroupScreenLayout(unittest.TestCase):
+    """A long conclusion in a small window never hides the value table: it keeps room for rows that can be
+    scrolled to, shown and edited."""
+
+    def test_value_table_keeps_room(self):
+        import group_panel
+        with tempfile.TemporaryDirectory() as t:
+            project=Project.create(t,'창 크기')
+            root=tk.Tk();root.geometry('1000x600')
+            try:
+                frame=tk.Frame(root);frame.pack(fill='both',expand=True)
+                g=group_panel.GroupPanel(frame,project)
+                g.plain.set('아주 긴 결론 문장입니다 '*60);root.update()
+                self.assertGreaterEqual(g.value_tree.winfo_height(),60)
+                for i in range(30):
+                    g.value_tree.insert('','end',iid=f'r{i}',text=f'행 {i}')
+                g.value_tree.see('r29');root.update()
+                self.assertTrue(g.value_tree.bbox('r29'),'마지막 행까지 스크롤해 보여야 함')
+            finally:
+                root.destroy()

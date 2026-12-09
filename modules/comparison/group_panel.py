@@ -93,20 +93,28 @@ class GroupPanel:
         self.preview_index = None
 
         # conclusion first, then the ordered items, then every value
-        result = ttk.LabelFrame(right, text='결론', padding=6)
-        result.pack(fill='x')
+        # three panes the user can resize; each keeps a minimum height, so a long conclusion or a small window
+        # never hides the value table
+        panes = tk.PanedWindow(right, orient='vertical', sashwidth=6, sashrelief='raised', background=theme.PAPER)
+        panes.pack(fill='both', expand=True)
+        self.panes = panes
+        result = ttk.LabelFrame(panes, text='결론', padding=6)
+        panes.add(result, minsize=70, stretch='never')
         family = theme.font_family(parent)
         self.plain = tk.StringVar(parent)       # the plain conclusion and its reason, read first
         ttk.Label(result, textvariable=self.plain, wraplength=760, font=(family, 12, 'bold'),
                   foreground=theme.INK).pack(fill='x')
-        self.detail = tk.Text(result, height=5, wrap='word', relief='flat', background=theme.PAPER,
+        self.detail = tk.Text(result, height=4, wrap='word', relief='flat', background=theme.PAPER,
                               font=(family, 9), foreground=theme.INK)
+        more = ttk.Scrollbar(result, orient='vertical', command=self.detail.yview)
+        self.detail.configure(yscrollcommand=more.set)
+        more.pack(side='right', fill='y')
         self.detail.pack(fill='x', pady=(4, 0))
         self.detail.configure(state='disabled')
         result.bind('<Configure>', lambda e: self.headline_wrap(e.width))
 
-        items = ttk.LabelFrame(right, text='측정 항목 (순번별 정상부 vs 불량부) · 이름·Δ 칸을 두 번 눌러 바꾸기 (예: CD, ±2 nm)', padding=3)
-        items.pack(fill='both', expand=True, pady=4)
+        items = ttk.LabelFrame(panes, text='측정 항목 (순번별 정상부 vs 불량부) · 이름·Δ 칸을 두 번 눌러 바꾸기 (예: CD, ±2 nm)', padding=3)
+        panes.add(items, minsize=110, stretch='always')
         cols = ('name', 'verdict', 'diff', 'ci', 'delta', 'p', 'normal', 'defect', 'unit', 'left')   # the verdict first
         self.item_tree = ttk.Treeview(items, columns=cols, height=5, selectmode='browse')
         for c, text, w in (('#0', '순번', 34), ('name', '항목', 64), ('verdict', '판정', 96), ('diff', '차이(불량−정상)', 84),
@@ -122,13 +130,15 @@ class GroupPanel:
         self.item_tree.tag_configure('equiv', foreground=theme.INK, font=(family, 9, 'bold'))
         self.item_tree.tag_configure('na', foreground=theme.MUTED)
 
-        values = ttk.LabelFrame(right, text='이미지별 측정값 · 두 번 눌러 확인·고치기 (비우면 제외) · ‘?’ 값: 판독 확인 전이라 비교에서 뺌', padding=3)
-        values.pack(fill='both', expand=True)
+        values = ttk.LabelFrame(panes, text='이미지별 측정값 · 두 번 눌러 확인·고치기 (비우면 제외) · ‘?’ 값: 판독 확인 전이라 비교에서 뺌', padding=3)
+        panes.add(values, minsize=150, stretch='always')
         self.value_tree = ttk.Treeview(values, height=7, selectmode='browse')
         scroll = ttk.Scrollbar(values, orient='horizontal', command=self.value_tree.xview)
-        self.value_tree.configure(xscrollcommand=scroll.set)
+        down = ttk.Scrollbar(values, orient='vertical', command=self.value_tree.yview)
+        self.value_tree.configure(xscrollcommand=scroll.set, yscrollcommand=down.set)
+        scroll.pack(side='bottom', fill='x')
+        down.pack(side='right', fill='y')
         self.value_tree.pack(fill='both', expand=True)
-        scroll.pack(fill='x')
         self.value_tree.bind('<Double-1>', self.edit_value)
         self.value_tree.bind('<<TreeviewSelect>>', lambda _e: self.value_selected())
         self.value_tree.tag_configure('review', background=theme.YELLOW_SOFT)

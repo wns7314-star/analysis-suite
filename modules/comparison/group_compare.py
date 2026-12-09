@@ -270,11 +270,16 @@ def conclude(results, notes=(), design=None):
     if not ranked:
         headline = '정상부와 불량부에 같은 순번의 측정값이 없어 비교할 수 없습니다.'
         level = 'na'
-    elif design.get('design', 'image') == 'unconfirmed' or all(r['level'] == 'design' for r in ranked):
+    elif design.get('blocked') or all(r['level'] == 'design' for r in ranked):
         r = max(ranked, key=weight)
-        headline = (f"설계 미확정 — 관찰값만: {r['name']} 정상 평균 {num(r['normal']['mean'], 2)} → 불량 평균 "
+        shared = (design.get('counts') or {}).get('shared')
+        headline = ((f"독립 비교 불가 — 같은 패널 {shared}개가 정상·불량 두 조건에 모두 포함되어 관찰값만: "
+                     if design.get('blocked') == 'shared' else "설계 미확정 — 관찰값만: ")
+                    + f"{r['name']} 정상 평균 {num(r['normal']['mean'], 2)} → 불량 평균 "
                     f"{num(r['defect']['mean'], 2)} {r['unit']} (사진 {r['normal']['n']}·{r['defect']['n']}장) · "
-                    "사진이 몇 개의 패널·시료·Lot에서 왔는지 확인하기 전에는 p·신뢰구간·판정을 내지 않습니다")
+                    + ("같은 패널을 두 조건에서 잰 대응 설계는 아직 지원하지 않아 p·신뢰구간·판정을 내지 않습니다"
+                       if design.get('blocked') == 'shared' else
+                       "사진이 몇 개의 패널·시료·Lot에서 왔는지 확인하기 전에는 p·신뢰구간·판정을 내지 않습니다"))
         level = 'design'
     elif whole['label'] == '일부 차이':     # the items with a confirmed difference are named, not the whole
         headline = ('차이 있음 — ' + item(by['diff'][0]) + f" · {whole['text']} ({counts})")
@@ -312,19 +317,35 @@ def conclude(results, notes=(), design=None):
     if ranked:
         caveats.append(f"{unit_line} · 짝지음 없음(정상·불량은 서로 다른 이미지) · {corr}")
         caveats.append(RULE_TEXT)
-        caveats.append(N_NOTE)
+        caveats.append({'folder': 'n은 독립 패널 수입니다 (같은 폴더의 사진은 그 패널의 평균 하나로 셈).',
+                        'image': 'n은 사진 수입니다 (사진마다 서로 다른 패널이라고 확인함).'}.get(
+                            design.get('design'), N_NOTE))
     # the final wording is checked before it is shown or saved; a problem withdraws every final verdict
-    problems = inf.guard(headline + ' ' + ' '.join(lines), [r for r in ranked if r['level'] != 'design'],
+    # only the generated wording is checked: user-given item names are replaced by placeholders first, so a name
+    # such as ‘차이 없음’ is never taken for the system's own claim
+    def generated(text):
+        for r in sorted(ranked, key=lambda r: -len(r['name'] or '')):
+            if r['name']:
+                text = text.replace(r['name'], f"항목{r['order']}")
+        return text
+    problems = inf.guard(generated(headline + ' ' + ' '.join(lines)), [r for r in ranked if r['level'] != 'design'],
                          family=len(tested), corrected=True)
-    if problems:
+    if problems:      # every output reads this final state: items, the overall summary, headline and lines
         for r in ranked:
             if r.get('lint'):
                 r['level'] = 'hold'
+                r['basis'] = f"{r['name']}: 판단 보류 (결론 문구 검사: {' · '.join(problems)})"
+        whole = inf.summarize([r for r in ranked if r['level'] != 'design'], name=lambda r: r['name'], what='항목')
         headline = '판단 보류 — 결론 문구 검사에서 문제가 있어 확정 판정을 내지 않음: ' + ' · '.join(problems)
         level = 'hold'
         lines = [f"{r['order']}. {r['name']}: {LEVEL_LABEL[r['level']]}" for r in sorted(results, key=lambda r: r['order'])]
     # plain words first (anyone can read them); the technical sentence follows with its terms explained
-    if level == 'design':
+    if level == 'design' and design.get('blocked') == 'shared':
+        shared = (design.get('counts') or {}).get('shared')
+        easy, why = inf.explain('hold', cause='shared', scope=(
+            f"같은 패널 {shared}개가 정상·불량 두 조건에 모두 들어 있어, 두 그룹이 서로 독립이 아니기 때문입니다 · "
+            "같은 패널을 두 조건에서 잰 대응 비교는 아직 지원하지 않습니다"))
+    elif level == 'design':
         easy, why = inf.explain('hold', cause='design')
     elif problems:
         easy, why = inf.explain('hold', cause='lint')
@@ -348,7 +369,8 @@ def conclude(results, notes=(), design=None):
         scope = (', '.join(r['name'] for r in by['diff']) + ' 항목') if label == '일부 차이' else (
             whole['text'] if label == '부분 판정' else '')
         easy, why = inf.explain(label, delta=lead and lead.get('delta'), unit=lead['unit'] if lead else '',
-                                scope=scope)
+                                scope=scope, corrected=bool(lead and lead.get('family', 1) > 1
+                                                            and lead.get('p_adj') is not None))
     caveats.append('용어 풀이: ' + ' · '.join(inf.GLOSSARY))
     return dict(level=level, headline=headline, lines=lines, notes=caveats, summary=whole, lint=problems,
                 plain=easy, why=why, glossed=inf.gloss(headline),
@@ -389,10 +411,20 @@ DESIGNS = {
 
 
 def panel_of(entry, design, index):
-    """The independent unit an image belongs to under the chosen design (index: its place in the list)."""
+    """The independent unit (panel ID) an image belongs to — made from the image itself before it is split into
+    normal and defect: the original's folder for 'folder', the image for 'image' (index: its place in the list)."""
     if design == 'folder':
-        return f"{entry['side']}|{Path(entry['path']).resolve().parent}"
-    return f"{entry['side']}|#{index}"
+        return str(Path(entry['path']).resolve().parent)
+    return f"#{index}"
+
+
+def design_counts(entries, design):
+    """Photos, distinct panels and panels that appear on both sides — what n means under this design."""
+    sides = {s: [panel_of(e, design, i) for i, e in enumerate(entries) if e['side'] == s] for s in SIDES}
+    both = set(sides['normal']) & set(sides['defect']) if design != 'unconfirmed' else set()
+    return dict(images={s: len(v) for s, v in sides.items()},
+                panels=None if design == 'unconfirmed' else {s: len(set(v)) for s, v in sides.items()},
+                shared=len(both))
 
 
 def analyze(entries, items, values, names=None, edits=None, deltas=None, design='unconfirmed'):
@@ -406,6 +438,10 @@ def analyze(entries, items, values, names=None, edits=None, deltas=None, design=
       folder:      images in one folder are repeat shots of one panel — each panel's mean is one value."""
     names, edits = names or {}, edits or {}
     design = design if design in DESIGNS else 'unconfirmed'
+    counts = design_counts(entries, design)
+    # the same panel on both sides is a paired design, which is not supported: observed values only, with why
+    blocked = ('unconfirmed' if design == 'unconfirmed' else
+               'shared' if counts['shared'] else '')
     results, left_out = [], []
     for item in items:
         key = item['key']
@@ -424,14 +460,17 @@ def analyze(entries, items, values, names=None, edits=None, deltas=None, design=
         for side in SIDES:     # one value per independent unit
             sides[side] = [sum(v) / len(v) for v in panels[side].values()]
         delta, note, confirmed = delta_for(item, deltas, sides['normal'])
-        if design == 'unconfirmed':
+        if blocked:
             r = observe_item(item_name(item, names), item['unit'], [v for vs in panels['normal'].values() for v in vs],
-                             [v for vs in panels['defect'].values() for v in vs], excluded, delta, note, confirmed)
+                             [v for vs in panels['defect'].values() for v in vs], excluded, delta, note, confirmed,
+                             why=(f"같은 패널 {counts['shared']}개가 정상·불량 두 조건에 모두 포함됨 (대응 설계는 아직 지원하지 않음)"
+                                  if blocked == 'shared' else ''))
         else:
             r = compare_item(item_name(item, names), item['unit'], sides['normal'], sides['defect'], excluded, delta,
                              note, confirmed)
         r.update(order=item['order'], key=key, id=item['id'], design=design, images=shots,
-                 panels={s: (len(panels[s]) if design != 'unconfirmed' else None) for s in SIDES})
+                 panels={s: (len(panels[s]) if design != 'unconfirmed' else None) for s in SIDES},
+                 shared=counts['shared'], blocked=blocked)
         results.append(r)
         left_out += [f"{item['order']}. {r['name']}: {excluded_text(x)}" for x in excluded]
     notes = []
@@ -444,14 +483,15 @@ def analyze(entries, items, values, names=None, edits=None, deltas=None, design=
         notes.append(f'읽지 못한 이미지 {len(failed)}장: ' + ', '.join(failed[:3]))
     correct(results)
     unit_line = ('분석 단위: ' + DESIGNS[design]
-                 + (" · 사진 정상 {0}·불량 {1}장".format(*[max((r['images'][s] for r in results), default=0) for s in SIDES]))
+                 + " · 사진 정상 {0}·불량 {1}장".format(*[counts['images'][s] for s in SIDES])
                  + ("" if design == 'unconfirmed' else
-                    " · 독립 패널 정상 {0}·불량 {1}개".format(*[max((r['panels'][s] for r in results), default=0)
-                                                          for s in SIDES])))
-    return results, conclude(results, notes, dict(unit_line=unit_line, design=design))
+                    " · 고유 패널 정상 {0}·불량 {1}개".format(*[counts['panels'][s] for s in SIDES])
+                    + (f" · 두 조건에 겹치는 패널 {counts['shared']}개 → 독립 비교 안 함" if counts['shared'] else
+                       " · n = 패널 수")))
+    return results, conclude(results, notes, dict(unit_line=unit_line, design=design, blocked=blocked, counts=counts))
 
 
-def observe_item(name, unit, normal, defect, excluded=(), delta=None, delta_note='', delta_confirmed=False):
+def observe_item(name, unit, normal, defect, excluded=(), delta=None, delta_note='', delta_confirmed=False, why=''):
     """Observed values only — the design (which images are independent panels) is not confirmed yet: no p,
     no interval, no verdict, and the images are not called independent samples."""
     a, b = describe(normal), describe(defect)
@@ -465,7 +505,9 @@ def observe_item(name, unit, normal, defect, excluded=(), delta=None, delta_note
         out['estimate'] = '평균 차이(관찰값)'
         out['percent'] = out['difference'] / a['mean'] * 100 if a['mean'] and unit != '°' else None
         out['basis'] = (f"{name}: 관찰된 평균 차이 {out['difference']:+.3g} {unit} · 사진 정상 {a['n']}·불량 {b['n']}장 · "
-                        "독립 단위(패널·시료·Lot) 미확정 → p·신뢰구간·판정 없음").replace('  ', ' ')
+                        + (why or "독립 단위(패널·시료·Lot) 미확정") + " → p·신뢰구간·판정 없음").replace('  ', ' ')
+        if why:
+            out['state'] = '독립 비교 불가 (관찰값만)'
     else:
         out['level'] = 'na'
         out['basis'] = ('정상부' if not a['n'] else '불량부') + ' 값이 없습니다.'
@@ -778,10 +820,10 @@ def save_report(project, entries, items, values, names, edits, reference=None, d
                             f'부트스트랩 CI) · 각 쪽 {MIN_N}개 이상일 때만'),
                       design=dict(conclusion.get('design') or {}, unit_of_analysis=DESIGNS.get(design, design),
                                   independent=design != 'unconfirmed', paired=False,
-                                  images={s: sum(1 for e in entries if e['side'] == s) for s in SIDES},
-                                  panels=None if design == 'unconfirmed' else
-                                  {s: len({panel_of(e, design, i) for i, e in enumerate(entries) if e['side'] == s})
-                                   for s in SIDES},
+                                  **design_counts(entries, design),
+                                  n_meaning=('사진 수 (독립 단위 미확정: 추론 없음)' if design == 'unconfirmed' else
+                                             '패널 수 (같은 폴더 사진은 패널 평균 하나)' if design == 'folder' else
+                                             '사진 수 (사진마다 다른 패널)'),
                                   correction=f'{CORRECTION} (가족: 이 비교의 검정한 항목 전체)', alpha=ALPHA,
                                   verdict_rule=RULE_TEXT,
                                   deltas={r['name']: dict(delta=r.get('delta'), source=r.get('delta_note'), confirmed=r.get('delta_confirmed', False)) for r in results},
