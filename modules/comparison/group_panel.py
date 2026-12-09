@@ -99,8 +99,6 @@ class GroupPanel:
         self.plain = tk.StringVar(parent)       # the plain conclusion and its reason, read first
         ttk.Label(result, textvariable=self.plain, wraplength=760, font=(family, 12, 'bold'),
                   foreground=theme.INK).pack(fill='x')
-        ttk.Label(result, textvariable=self.headline, wraplength=760, font=(family, 9),
-                  foreground=theme.INK).pack(fill='x')
         self.detail = tk.Text(result, height=5, wrap='word', relief='flat', background=theme.PAPER,
                               font=(family, 9), foreground=theme.INK)
         self.detail.pack(fill='x', pady=(4, 0))
@@ -395,7 +393,7 @@ class GroupPanel:
         self.detail.configure(state='normal')
         self.detail.delete('1.0', 'end')
         if self.items and has_both:
-            self.detail.insert('end', '\n'.join(c['lines'] + c['notes']))
+            self.detail.insert('end', '\n'.join(['자세히 · ' + self.headline.get()] + c['lines'] + c['notes']))
         self.detail.configure(state='disabled', height=max(2, min(4, len(c['lines']) + len(c['notes']))))
 
     def headline_wrap(self, width):
