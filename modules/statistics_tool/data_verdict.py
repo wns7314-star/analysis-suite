@@ -10,6 +10,14 @@ from __future__ import annotations
 
 import math
 
+try:
+    from suite import plain as inf          # plain words only (no scipy): the case report imports this file
+except ImportError:  # the tool started on its own
+    import sys as _sys
+    from pathlib import Path as _Path
+    _sys.path.insert(0, str(_Path(__file__).resolve().parents[2]))
+    from suite import plain as inf
+
 # Same strings as data_stats.MODES (a test keeps them in sync) so the suite's case
 # report can import this file without loading scipy.
 DIST, GROUP, PAIR, CORR, TIME, MAP, CROSS, MATRIX = (
@@ -110,9 +118,13 @@ def verdict(r: dict) -> dict:
                 "판단 불가": (HOLD, "판단 불가"), "Δ 미설정": (INFO, "Δ 미설정"),
                 "Δ 확인 필요": (INFO, "Δ 확인 필요")}.get(v, (HOLD, "판단 보류"))
     def ptexts(x):
-        adj = x.get("p_adj")
+        """The uncorrected p only when there is one; the corrected p always under its own correction's name."""
+        adj, raw = x.get("p_adj"), x.get("p")
         fam = x.get("family") or 1
-        return ptext(x.get("p")) + (f" · 보정 후 {ptext(adj)} (비교 {fam}개)" if adj is not None and fam > 1 else "")
+        if adj is not None and fam > 1:
+            name = x.get("correction_name") or "다중비교"
+            return (f"보정 전 {ptext(raw)} · " if raw is not None else "") + f"{name} 보정 {ptext(adj)} (비교 {fam}개)"
+        return ptext(raw)
     rank_word = " 순위 검정" if t2.get("test_kind") == "순위" else ""
     if mode in (PAIR, GROUP) and len(tables) == 2 and effect is not None:
         a, b = tables[0][0], tables[1][0]
@@ -166,17 +178,13 @@ def verdict(r: dict) -> dict:
             summary = (f"조건 쌍 {len(pairs)}개 ({judged}): 차이 있음 {counts['차이 있음']} · 실무적으로 동등 "
                        f"{counts['실무적으로 동등']} · 판단 불가 {counts['판단 불가']}"
                        + (f" · 판단 보류 {counts['판단 보류']}" if counts['판단 보류'] else ""))
-            if not d:
-                level, label = INFO, "Δ 미설정"
-            elif not confirmed:
-                level, label = INFO, "Δ 확인 필요"
-            elif counts["차이 있음"]:
-                level, label = CLEAR, "차이 있음"
-            elif counts["판단 불가"]:
-                level, label = HOLD, "판단 불가"
-            else:
-                level, label = CALM, "실무적으로 동등"
-            headline = f"조건에 따른 {y} {what} 비교 · {summary} · 가장 큰 차이 {sentence} · 전체 {t2['method']} {ptext(p)}"
+            # the overall statement is the common result's (inference.summarize) — never decided here
+            whole = t2.get("summary") or {}
+            label = whole.get("label") or "판단 보류"
+            level = {"전체 동등": CALM, "일부 차이": CLEAR, "부분 판정": HOLD, "Δ 미설정": INFO,
+                     "Δ 확인 필요": INFO}.get(label, HOLD)
+            headline = (f"조건에 따른 {y} {what} 비교 · {label}: {whole.get('text', '')} · {summary} · "
+                        f"가장 큰 차이 {sentence} · 전체 {t2['method']} {ptext(p)}")
             nxt = "어느 조건끼리 다른지는 상세 결과(Verify)의 쌍별 비교를 확인하세요."
     elif mode == CORR and effect is not None:
         size = abs(effect)
@@ -234,7 +242,27 @@ def verdict(r: dict) -> dict:
         evidence.append(f"공정능력 Cpk {num(cpk, 2)} ({grade})")
 
     caution = hold or next((nt for nt in notes if not nt.startswith("공정능력 보류")), "")
-    return dict(level=level, label=label, headline=headline, evidence=evidence[:5], caution=caution, next=nxt)
+    easy, why = plain_words(label, headline, evidence, dict(test, unit_name=unit), hold)
+    return dict(level=level, label=label, headline=headline, evidence=evidence[:5], caution=caution, next=nxt,
+                plain=easy, why=why, glossed=inf.gloss(headline), glossary=inf.GLOSSARY)
+
+
+def plain_words(label, headline, evidence, test, hold):
+    """(easy conclusion, easy reason) from the label already decided — never a new decision."""
+    whole = test.get("summary") or {}
+    unit = test.get("unit_label") or test.get("unit_name") or ""
+    d = test.get("delta")
+    if label in ("차이 있음", "실무적으로 동등", "판단 불가", "Δ 확인 필요", "Δ 미설정"):
+        return inf.explain(label, delta=d, unit=unit)
+    if label in ("전체 동등", "일부 차이", "부분 판정"):
+        return inf.explain(label, delta=d, unit=unit, scope=whole.get("text", ""))
+    if label == "판단 보류":
+        design = test.get("design") or {}
+        if design and not design.get("independent", True):
+            return inf.explain("hold", scope="어떤 행이 서로 독립된 시료인지(시료 ID·Lot 단위)를 정하지 않아서입니다 · "
+                                             "같은 시료를 여러 번 잰 값은 독립된 표본이 아닙니다")
+        return inf.explain("hold", cause="few", scope=(hold or ""))
+    return headline, ("왜냐하면 " + evidence[0] + "." if evidence else "")
 
 
 def verdict_lines(r: dict) -> list[str]:

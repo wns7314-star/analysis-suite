@@ -421,7 +421,9 @@ class App:
         v = verdict(r)
         fg, bg = LEVEL_COLORS.get(v["level"], (theme.BLUE_INK, theme.BLUE_SOFT))
         self.badge.configure(text=v["label"], fg=fg, bg=bg)
-        self.headline.configure(text=v["headline"])
+        # plain words first, then the technical sentence with its terms explained
+        self.headline.configure(text=f"{v.get('plain', v['headline'])}\n{v.get('why', '')}\n\n자세히 · "
+                                     + v.get("glossed", v["headline"]))
         self.evidence.configure(text="\n".join("•  " + e for e in v["evidence"]))
         advice = []
         if v["caution"]:

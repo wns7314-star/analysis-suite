@@ -383,8 +383,10 @@ def build_pptx(project, titles=None, purpose=None):
             s = deck.slide("정상부·불량부 측정값 비교",
                            f"측정값이 표시된 이미지 정상부 {n['normal']}장 · 불량부 {n['defect']}장을 순번(측정 위치)별로 비교"
                            + (f" · 판독 확인 전 값 {left}개 제외" if left else "")
-                           + " · n은 값 개수(같은 시료 반복이면 독립 표본 아님)",
-                           rec["conclusion"].get("headline", ""))
+                           + " · " + ((rec.get("design") or {}).get("unit_of_analysis") or "독립 단위 기록 없음")
+                           + " · " + (rec["conclusion"].get("glossed") or rec["conclusion"].get("headline", "")),
+                           (f"{rec['conclusion']['plain']} — {rec['conclusion'].get('why', '')}"
+                            if rec["conclusion"].get("plain") else rec["conclusion"].get("headline", "")))
             table_h = Inches(0.34) * (len(chunk) + 1)
             chart = rec["_folder"] / "항목별_비교.png"
             if page == 0 and chart.is_file():

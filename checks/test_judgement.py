@@ -6,6 +6,7 @@ import os
 os.environ.setdefault('ANALYSIS_PRELAUNCH', '0')
 
 import sys
+import json
 import tempfile
 import unittest
 from pathlib import Path
@@ -24,6 +25,9 @@ class Rules(unittest.TestCase):
         a, b = [100, 101, 99, 100.5, 100.2], [110, 111, 109, 110.4, 110.1]
         r = inf.compare_two(a, b, delta=2, unit="nm")
         self.assertEqual((r["method"], r["estimate"]), ("웰치 t", "평균 차이"))
+        for level in ("ci95", "ci90"):                                # real intervals, not a point
+            self.assertIsNotNone(r[level], level)
+            self.assertTrue(inf.valid_ci(r[level]) and r[level][0] < r[level][1], r[level])
         self.assertLess(r["ci95"][0], r["effect"])
         self.assertLess(r["effect"], r["ci95"][1])
         self.assertLess(r["ci95"][1] - r["ci95"][0], 3)
@@ -100,11 +104,11 @@ class ComparisonTool(unittest.TestCase):
             es = self.entries(t, [(150.2, 301.4), (149.1, 298.7), (151.6, 303.0)],
                               [(150.8, 341.2), (149.7, 338.5), (151.1, 345.9)])
             items, values, _ = gc.align(es)
-            results, c = gc.analyze(es, items, values, {}, {}, {items[0]["id"]: 3.0})
+            results, c = gc.analyze(es, items, values, {}, {}, {items[0]["id"]: 3.0}, design='image')
             for part in ("차이 있음", "95% CI", "웰치 t", "보정 후", "Δ ±", "nm"):
                 self.assertIn(part, c["headline"])
             notes = " ".join(c["notes"])
-            for part in ("분석 단위: 이미지 1장", "짝지음 없음", "Holm", "판정 규칙"):
+            for part in ("분석 단위: 사진 1장 = 서로 다른 패널", "짝지음 없음", "Holm", "판정 규칙"):
                 self.assertIn(part, notes)
             self.assertEqual(inf.lint(c["headline"], [r for r in results if r["level"] == "diff"], family=2,
                                       corrected=True), [])
@@ -123,6 +127,9 @@ class ComparisonTool(unittest.TestCase):
         results = [r1] + [dict(gc.compare_item(n, "nm", [10, 11, 9, 10.5], [10.2, 10.9, 9.4, 10.4], (), 5, "사용자 지정"),
                                order=k, key=f"T{k}", id=n) for k, n in enumerate("BCDEFGHIJ", 2)]
         gc.correct(results)
+        self.assertIsNotNone(r1["p_adj"], "보정 p가 있어야 함")             # the corrected p exists …
+        self.assertEqual(r1["family"], 10)                               # … over the whole family
+        self.assertNotEqual(r1["verdict"], inf.DIFFERENT)                 # … and decides the final state
         self.assertGreaterEqual(r1["p_adj"], 0.05)
         self.assertLess(r1["p"], 0.05)
         self.assertEqual(r1["level"], "unclear")                    # 10 items at once: not a difference any more
@@ -141,7 +148,7 @@ class ComparisonTool(unittest.TestCase):
             es = self.entries(t, [(150.2, 301.4), (149.1, 298.7), (151.6, 303.0)],
                               [(150.8, 341.2), (149.7, 338.5), (151.1, 345.9)])
             items, values, ref = gc.align(es)
-            folder, results, c = gc.save_report(project, es, items, values, {}, {}, ref, {items[1]["id"]: 15.0})
+            folder, results, c = gc.save_report(project, es, items, values, {}, {}, ref, {items[1]["id"]: 15.0}, design='image')
             own = load_workbook(folder / "정상불량_측정값_비교.xlsx")
             self.assertEqual(own["결론"]["A3"].value, c["headline"])
             heads = [x.value for x in own["항목별 비교"][1]]
@@ -312,21 +319,21 @@ class Round2(unittest.TestCase):
             es += [entry("defect", f"불량_{i}.png", [(v, "nm", 400, 120)], t) for i, v in enumerate((103, 103.4, 102.6, 103.2))]
             items, values, ref = gc.align(es)
             deltas = {items[0]["id"]: 1.0}
-            first = gc.analyze(es, items, values, None, {}, deltas)[0][0]
+            first = gc.analyze(es, items, values, None, {}, deltas, design='image')[0][0]
             self.assertEqual((first["level"], first["delta"], first["delta_confirmed"]), ("diff", 1.0, True))
             other = next(i for i, e in enumerate(es) if e["side"] == "normal" and i != ref)
             items2, values2, ref2 = gc.align(es, other)
             self.assertEqual(ref2, other)
             self.assertNotEqual(items2[0]["id"], items[0]["id"])    # the item is named after the new reference
-            again = gc.analyze(es, items2, values2, None, {}, deltas)[0][0]
+            again = gc.analyze(es, items2, values2, None, {}, deltas, design='image')[0][0]
             self.assertEqual((again["level"], again["delta"], again["delta_confirmed"]), ("diff", 1.0, True))
             # blank, infinite, zero Δ: never used for a verdict
             for bad in ({}, {items[0]["id"]: float("inf")}, {items[0]["id"]: 0.0}, {items[0]["id"]: float("nan")}):
-                r = gc.analyze(es, items, values, None, {}, bad)[0][0]
+                r = gc.analyze(es, items, values, None, {}, bad, design='image')[0][0]
                 self.assertIn(r["level"], ("pending", "nodelta"), bad)
             # two different Δ reaching one item: asked again, not guessed
             members = items[0]["members"]
-            two = gc.analyze(es, items, values, None, {}, {members[0]: 1.0, members[1]: 2.0})[0][0]
+            two = gc.analyze(es, items, values, None, {}, {members[0]: 1.0, members[1]: 2.0}, design='image')[0][0]
             self.assertEqual(two["level"], "pending")
             self.assertIn("다시 지정", two["delta_note"])
         for bad in (float("inf"), float("nan"), 0, -1):
@@ -365,7 +372,7 @@ class Round2(unittest.TestCase):
             items, values, ref = gc.align(es)
             deltas = {it["id"]: 5.0 for it in items}
             project = Project.create(t, "보정")
-            folder, results, c = gc.save_report(project, es, items, values, {}, {}, ref, deltas)
+            folder, results, c = gc.save_report(project, es, items, values, {}, {}, ref, deltas, design='image')
             tested = [r for r in results if r["p"] is not None]
             self.assertGreater(len(tested), 1)
             for r, p in zip(tested, inf.adjust([r["p"] for r in tested], "holm")):
@@ -398,7 +405,7 @@ class Round2(unittest.TestCase):
         raw = [x["p_raw"] for x in pairs]
         for x, p in zip(pairs, inf.adjust(raw, "holm")):
             self.assertAlmostEqual(x["p_adj"], p)
-            self.assertAlmostEqual(x["p"], p)                     # what a verdict uses is the corrected p
+            self.assertAlmostEqual(x["p"], x["p_raw"])             # p is the uncorrected one; p_adj decides
         metrics = dict(r["metrics"])
         for x in pairs:
             self.assertAlmostEqual(metrics[f"쌍별 보정 p (Holm) · {x['b']} − {x['a']}"], x["p_adj"])
@@ -486,6 +493,151 @@ class Round2(unittest.TestCase):
         for bad in ((5, 3, 1, 3), (-1, 3, 1, 3), (1, 0, 1, 3), (1.5, 3, 1, 3)):
             with self.assertRaises(ValueError):
                 inf.compare_rates(*bad)
+
+
+class Round3(unittest.TestCase):
+    """2026-12-09 재검토 3차: 전체 요약은 공통 결과에서 한 번 · 사진 수 ≠ 독립 패널 수 · 보정 이름 일치 · lint 차단."""
+
+    def stats(self, groups, test, delta="10"):
+        from test_data_analysis import dataset, run
+        from data_stats import GROUP
+        rows = [(f"{g}{i}", g, v) for g, vs in groups.items() for i, v in enumerate(vs)]
+        return run(dataset(["ID", "조건", "Y (nm)"], rows), GROUP, ["Y (nm)"], x="조건", id="ID", independent=True,
+                   delta=delta, grouptest=test)
+
+    def saved(self, r):
+        from data_charts import choices, render
+        from data_report import export
+        from suite.core import Project
+        d = tempfile.mkdtemp()
+        kind = choices(r)[0]
+        folder = export(Project.create(d, "요약"), r, render(r, kind), kind)
+        return (folder / "분석보고서.html").read_text("utf-8"), json.loads((folder / "재현기록.json").read_text("utf-8"))
+
+    def test_overall_equivalence_needs_every_pair(self):
+        from data_verdict import verdict
+        r = self.stats({"A": [10] * 6, "B": [10] * 6, "C": [9, 10, 11, 9, 10, 11]}, "Kruskal–Wallis")
+        states = {(x["a"], x["b"]): x["verdict"] for x in r["test"]["pairs"]}
+        self.assertEqual(states[("A", "B")], inf.NOT_TESTED)                      # no spread: held
+        self.assertEqual([states[("A", "C")], states[("B", "C")]], [inf.EQUIVALENT, inf.EQUIVALENT])
+        whole = r["test"]["summary"]
+        self.assertEqual(whole["label"], "부분 판정")
+        self.assertEqual(whole["open"], ["B − A"])
+        v = verdict(r)                                                            # the screen's card
+        self.assertNotIn(v["label"], ("실무적으로 동등", "전체 동등"))
+        self.assertNotIn("같다고 봅니다", v["plain"])
+        html, record = self.saved(r)
+        self.assertNotIn("전체 동등", html)
+        self.assertIn("부분 판정", html)
+        self.assertEqual(record["test"]["summary"]["label"], "부분 판정")
+        self.assertNotIn("전체 동등", json.dumps(record, ensure_ascii=False))
+        # every pair equivalent: then, and only then, the whole is
+        allsame = self.stats({"A": [9, 10, 11, 9, 10, 11], "B": [10, 9, 11, 10, 9, 11], "C": [11, 10, 9, 11, 10, 9]},
+                             "Kruskal–Wallis")
+        self.assertEqual(allsame["test"]["summary"]["label"], "전체 동등")
+        self.assertEqual(verdict(allsame)["label"], "전체 동등")
+
+    def test_correction_names_and_p_values_match_everywhere(self):
+        r = self.stats({"A": [1, 2, 3, 4, 5, 6], "B": [6, 7, 8, 9, 10, 11], "C": [10, 11, 12, 13, 14, 15]}, "일원 ANOVA")
+        self.assertTrue(r["test"]["correction"].startswith("Tukey HSD"))
+        for x in r["test"]["pairs"]:
+            self.assertEqual(x["correction_name"], "Tukey HSD")
+            self.assertIsNone(x["p"])                         # Tukey gives no uncorrected p: none is invented
+            self.assertIsNotNone(x["p_adj"])
+        html, record = self.saved(r)
+        self.assertEqual({x["correction_name"] for x in record["test"]["pairs"]}, {"Tukey HSD"})
+        self.assertIn("쌍별 결과 (Tukey HSD)", html)
+        self.assertNotIn("Holm", html.split("쌍별 결과")[1].split("</tr>")[0])
+        k = self.stats({"A": [10, 11, 9, 10.5, 10.2, 30], "B": [12, 13, 11, 12.5, 12.2, 12.4],
+                        "C": [10.1, 10.4, 9.8, 10.2, 10, 9.9]}, "Kruskal–Wallis")
+        for x in k["test"]["pairs"]:
+            self.assertEqual(x["correction_name"], "Holm")
+            self.assertIsNotNone(x["p_raw"])
+            self.assertIsNotNone(x["p_adj"])
+            self.assertGreaterEqual(x["p_adj"], x["p_raw"])
+        html, record = self.saved(k)
+        self.assertIn("보정 전 p", html)
+        self.assertEqual({x["correction_name"] for x in record["test"]["pairs"]}, {"Holm"})
+
+    def comparison(self, t, folders_per_side):
+        import group_compare as gc
+        from test_comparison import entry
+        es = []
+        for side, values in (("normal", [100, 101, 99, 100.5]), ("defect", [110, 111, 109, 110.5])):
+            for i, v in enumerate(values):
+                folder = Path(t) / (f"{side}_패널{i % folders_per_side}")
+                folder.mkdir(exist_ok=True)
+                es.append(entry(side, f"{folder.name}/{side}_{i}.png", [(v, "nm", 400, 300)], t))
+        items, values, ref = gc.align(es)
+        return es, items, values, ref, {items[0]["id"]: 2.0}
+
+    def test_photos_are_not_independent_panels(self):
+        import group_compare as gc
+        from openpyxl import load_workbook
+        from suite.case_pptx import build_pptx
+        from suite.core import Project
+        with tempfile.TemporaryDirectory() as t:
+            es, items, values, ref, deltas = self.comparison(t, 1)          # one panel each, photographed 4 times
+            for design in ("unconfirmed", "folder"):
+                with self.subTest(design=design):
+                    results, c = gc.analyze(es, items, values, {}, {}, deltas, design=design)
+                    r = results[0]
+                    self.assertEqual(r["images"], {"normal": 4, "defect": 4})
+                    self.assertIsNone(r["p"])
+                    self.assertIsNone(r["ci95"])
+                    self.assertNotIn(r["verdict"], inf.FINAL)                    # a confirmed Δ is not independence
+                    self.assertTrue(c["plain"].startswith("지금 데이터만으로는 판단을 보류합니다"), c["plain"])
+                    if design == "folder":
+                        self.assertEqual(r["panels"], {"normal": 1, "defect": 1})
+                        self.assertIn("독립된 패널이 정상 1·불량 1개뿐", c["why"])
+                    else:
+                        self.assertIsNone(r["panels"]["normal"])
+                        self.assertTrue(c["headline"].startswith("설계 미확정"))
+                        self.assertIn("패널", c["why"])
+            project = Project.create(t, "패널")
+            folder, results, c = gc.save_report(project, es, items, values, {}, {}, ref, deltas)   # not confirmed
+            book = load_workbook(folder / "정상불량_측정값_비교.xlsx")
+            self.assertTrue(book["결론"]["A2"].value.startswith("지금 데이터만으로는 판단을 보류합니다"))
+            sheet = book["항목별 비교"]
+            heads = [x.value for x in sheet[1]]
+            self.assertIsNone(sheet.cell(2, heads.index("p값") + 1).value)
+            record = json.loads((folder / gc.RECORD).read_text("utf-8"))
+            self.assertFalse(record["design"]["independent"])
+            self.assertEqual(record["design"]["images"], {"normal": 4, "defect": 4})
+            self.assertIsNone(record["design"]["panels"])
+            self.assertIsNone(record["results"][0]["p"])
+            text = " ".join(sh.text_frame.text for s in __import__("pptx").Presentation(build_pptx(project)).slides
+                            for sh in s.shapes if sh.has_text_frame)
+            self.assertIn("지금 데이터만으로는 판단을 보류합니다", text)
+            self.assertNotIn("독립 표본", text.replace("독립 표본이 아닙니다", ""))
+            self.assertNotIn("차이 있음 —", text)
+        with tempfile.TemporaryDirectory() as t:                            # four separate panels each side
+            es, items, values, ref, deltas = self.comparison(t, 4)
+            results, c = gc.analyze(es, items, values, {}, {}, deltas, design="folder")
+            self.assertEqual(results[0]["panels"], {"normal": 4, "defect": 4})
+            self.assertIsNotNone(results[0]["p"])
+            self.assertEqual(results[0]["verdict"], inf.DIFFERENT)
+            self.assertTrue(c["plain"].endswith("차이가 있습니다"), c["plain"])
+
+    def test_lint_withdraws_final_wording_before_it_is_shown_or_saved(self):
+        import group_compare as gc
+        r = dict(gc.compare_item("A", "nm", [10, 10.4, 9.6, 10.2], [11.0, 11.6, 10.6, 11.2], (), 0.3, "사용자 지정"),
+                 order=1, key="T1", id="a", images={"normal": 4, "defect": 4}, panels={"normal": 4, "defect": 4})
+        self.assertEqual(r["verdict"], inf.DIFFERENT)
+        r["ci90"] = None                                     # a final verdict without a real interval
+        c = gc.conclude([r], design=dict(design="image"))
+        self.assertTrue(c["lint"])
+        self.assertTrue(c["headline"].startswith("판단 보류 — 결론 문구 검사"), c["headline"])
+        self.assertNotEqual(r["verdict"], inf.DIFFERENT)
+        self.assertNotIn("차이 있음", " ".join(c["lines"]))
+        self.assertIn("문장 검사", c["why"])
+
+    def test_rates_are_a_utility_only(self):
+        """Newcombe/Wilson rates: checked as a utility (0% and 100%); no product screen offers them yet."""
+        r = inf.compare_rates(0, 20, 20, 20, delta=10)
+        self.assertEqual(r["effect"], 100)
+        import data_stats
+        self.assertNotIn("compare_rates", Path(data_stats.__file__).read_text("utf-8"))
 
 
 if __name__ == "__main__":

@@ -557,8 +557,8 @@ def analyze(t, c, check=lambda: None):
                     " ~ ".join(fmt(v) for v in pair["ci95"]) if pair.get("ci95") else "없음 (산포·값 부족 · 관찰값만)")
                 if pair.get("p_raw") is not None:
                     add(f"쌍별 보정 전 p · {pair['b']} − {pair['a']}", pair["p_raw"])
-                add(f"쌍별 보정 p ({many['correction'].split(' ')[0]}) · {pair['b']} − {pair['a']}",
-                    pair["p_adj"] if pair.get("p_adj") is not None else pair.get("p"))
+                add(f"쌍별 보정 p ({pair.get('correction_name') or many['correction'].split(' (')[0]}) · "
+                    f"{pair['b']} − {pair['a']}", pair.get("p_adj"))
                 add(f"쌍별 판정 · {pair['b']} − {pair['a']}", pair["verdict"])
         if (
             mode == GROUP
@@ -762,6 +762,17 @@ def analyze(t, c, check=lambda: None):
     kind = ("순위·분포" if "Kruskal" in method or "Mann" in method or "Spearman" in method
             else "평균" if any(w in method for w in ("Welch", "ANOVA", "대응 t")) else
             "상관" if mode == CORR else "")
+    if infer is not None:      # the final wording is checked before it is shown or saved
+        judged = infer.get("pairs") or [infer]
+        text = " ".join(inf.sentence(f"{x.get('b', '')} − {x.get('a', '')}" if x.get("a") else "차이", x)
+                        for x in judged if x.get("effect") is not None)
+        problems = inf.guard(text, judged, family=len(judged), corrected=True)
+        if problems:
+            infer["lint"] = problems
+            if infer.get("pairs"):
+                infer["summary"] = inf.summarize(infer["pairs"], unit=infer.get("unit", ""))
+                infer["state"] = infer["summary"]["state"]
+            notes.append("결론 문구 검사에서 문제가 있어 확정 판정을 내지 않음: " + " · ".join(problems))
     test = dict(name=method, compares=kind, unit=assigned, n_units=(sum(map(len, groups.values()))
                 if mode == GROUP and groups else None), p=pval, delta=delta, delta_note=delta_note,
                 paired=mode == PAIR, version=inf.VERSION, delta_confirmed=delta_note == "사용자 지정",
@@ -775,7 +786,8 @@ def analyze(t, c, check=lambda: None):
                     p_adj=infer.get("p_adj"), test_kind=infer.get("test_kind", ""),
                     correction=infer.get("correction") or ("없음 (비교 1개)" if mode in (GROUP, PAIR) else ""),
                     family=infer.get("family", ""), bootstrap=infer.get("bootstrap"), pairs=infer.get("pairs"),
-                    diagnostics=infer.get("diagnostics"))
+                    diagnostics=infer.get("diagnostics"), summary=infer.get("summary"),
+                    correction_name=infer.get("correction_name", ""))
         if infer.get("method") and ("만-휘트니" in infer["method"] or "윌콕슨" in infer["method"] or "Kruskal" in infer["method"]):
             test["compares"] = "순위·분포"
         elif infer.get("method"):

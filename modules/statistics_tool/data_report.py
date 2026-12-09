@@ -203,12 +203,14 @@ def export(project, r, png, kind):
             '<section class="verdict"><h2>판단 요약 · '
             + html.escape(v["label"])
             + "</h2><p class=\"headline\">"
-            + html.escape(v["headline"])
-            + "</p><ul>"
+            + html.escape(v.get("plain") or v["headline"])
+            + "</p><p>" + html.escape(v.get("why", "")) + "</p>"
+            + "<p>자세히 · " + html.escape(v.get("glossed") or v["headline"]) + "</p><ul>"
             + "".join("<li>" + html.escape(e) + "</li>" for e in v["evidence"])
             + "</ul>"
             + ("<p>주의 · " + html.escape(v["caution"]) + "</p>" if v["caution"] else "")
             + ("<p>다음 확인 · " + html.escape(v["next"]) + "</p>" if v["next"] else "")
+            + "<p>용어 풀이 · " + html.escape(" · ".join(v.get("glossary") or [])) + "</p>"
             + "</section>"
         ]
         t2 = r.get("test") or {}
@@ -224,6 +226,12 @@ def export(project, r, png, kind):
                    + (f" {fmt(r.get('effect'))} (95% CI {fmt(t2['ci95'][0])} ~ {fmt(t2['ci95'][1])})" if t2.get("ci95") else "")),
                   ("다중 비교 보정", (t2.get("correction") or "-")
                    + (f" · 보정 p {fmt(t2['p_adj'])}" if t2.get("p_adj") is not None else "")),
+                  *([("쌍별 결과 (" + (t2.get("correction_name") or "-") + ")",
+                      " · ".join(f"{x['b']} − {x['a']}: {x.get('verdict')} · 보정 p {fmt(x.get('p_adj'))}"
+                                 + (f" (보정 전 p {fmt(x['p_raw'])})" if x.get("p_raw") is not None else "")
+                                 + f" · {x.get('correction_name') or '-'}" for x in t2["pairs"]))]
+                    if t2.get("pairs") else []),
+                  *([("전체 판정", f"{t2['summary']['label']} · {t2['summary']['text']}")] if t2.get("summary") else []),
                   ("실무 임계값 Δ", (f"±{fmt(t2['delta'])} · {t2.get('delta_note') or ''}"
                                     + ("" if t2.get("delta_confirmed") else " · 미확인(판정에 쓰지 않음)")
                                     if t2.get("delta") else "미설정")

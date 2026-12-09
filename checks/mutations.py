@@ -12,6 +12,7 @@ from __future__ import annotations
 import os
 import json
 import time
+import re
 import shutil
 import subprocess
 import sys
@@ -105,8 +106,8 @@ MUTATIONS = [
      "    return f\"{name} · {tag}\"",
      ["test_data_accuracy.StatisticsDecimals.test_duplicate_heading_keeps_its_unit_and_workbook_numbers_stay"]),
     ("보정 제거", "modules/comparison/group_compare.py",
-     "    correct(results)\n    return results, conclude(results, notes)",
-     "    return results, conclude(results, notes)",
+     "    correct(results)\n    unit_line = (",
+     "    unit_line = (",
      ["test_judgement.ComparisonTool.test_headline_carries_everything_and_passes_lint",
       "test_comparison.GroupComparison.test_order_by_position_statistics_and_conclusion"]),
     ("Δ 무시", "suite/inference.py",
@@ -196,6 +197,18 @@ MUTATIONS = [
      "                    if c.get(\"independent\", True) and math.isfinite(h) and h > 0:",
      "                    if math.isfinite(h) and h > 0:",
      ["test_judgement.Round2.test_design_unconfirmed_gives_descriptive_statistics_only"]),
+    ("전체 요약 보류 무시", "suite/inference.py",
+     "    if total and len(equal) == total:",
+     "    if equal and not diff and not unclear:",
+     ["test_judgement.Round3.test_overall_equivalence_needs_every_pair"]),
+    ("독립성 검사 생략", "modules/comparison/group_compare.py",
+     "        if design == 'unconfirmed':\n            r = observe_item(",
+     "        if False:\n            r = observe_item(",
+     ["test_judgement.Round3.test_photos_are_not_independent_panels"]),
+    ("보정 이름 바꿔치기", "suite/inference.py",
+     "                                             correction=\"Tukey HSD\"))",
+     "                                             correction=\"Holm\"))",
+     ["test_judgement.Round3.test_correction_names_and_p_values_match_everywhere"]),
 ]
 
 
@@ -247,22 +260,49 @@ def probe(root):
     return files, outside, info
 
 
+def kinds(out):
+    """Each failed check of a run, by what failed it:
+      단언      — an assertion of the check (the intended catch);
+      제품 예외 — an exception raised inside the product (suite/, modules/, tools/), counted apart;
+      검사 오류 — an exception inside the check's own code: the check is broken, not a catch;
+      실행 불가 — import / syntax error of the copy."""
+    blocks = out.split("=" * 70)
+    found = []
+    for b in blocks:
+        b = b.lstrip()
+        if not b.startswith(("FAIL:", "ERROR:")):
+            continue
+        if any(w in b for w in NOT_A_CATCH):
+            found.append("실행 불가")
+        elif b.startswith("FAIL:") or "AssertionError" in b.split("Traceback")[-1].strip().splitlines()[-1:][0]:
+            found.append("단언")
+        else:
+            files = re.findall(r'File "([^"]+)"', b)
+            last = Path(files[-1]).as_posix() if files else ""
+            found.append("검사 오류" if "/checks/" in last else "제품 예외")
+    return found
+
+
 def verdict(code, out):
-    """'검출' only when a check itself failed (an assertion or an error inside the product); an import or syntax
-    error of the copy means the check could not run, which is not a catch."""
+    """'검출' only when a check itself failed — by its assertion (or, counted apart, by an exception raised inside
+    the product).  An import or syntax error of the copy, or an error inside the check's own code, is not a catch."""
     if code == 0:
         return "놓침"
-    blocks = out.split("======================================================================")
-    failed = [b for b in blocks if b.lstrip().startswith(("FAIL:", "ERROR:"))]
     if code == 3 or "OUTSIDE " in out:
         return "실행 불가"
-    if not failed or all(any(w in b for w in NOT_A_CATCH) for b in failed):
-        return "실행 불가"
-    return "검출"
+    found = kinds(out)
+    if "단언" in found:
+        return "검출"
+    if "제품 예외" in found:
+        return "검출(제품 예외)"
+    if "검사 오류" in found:
+        return "검사 오류"
+    return "실행 불가"
 
 
 def main():
     missed = 0
+    tally = {}
     start = time.monotonic()
     budget = float(os.environ.get("MUTATION_BUDGET_S", "2400"))
     with tempfile.TemporaryDirectory(prefix="mutations_") as t:
@@ -305,11 +345,13 @@ def main():
             if info.get("outside"):
                 print(f"MUTATION {name} · 원본 코드가 섞임: " + "; ".join(info["outside"][:3]))
             result = verdict(code, out)
-            missed += result != "검출"
+            missed += not result.startswith("검출")
+            tally[result] = tally.get(result, 0) + 1
             failed = [line for line in out.splitlines() if line.startswith(("FAIL:", "ERROR:"))]
             print(f"MUTATION {name} · {result} · {time.monotonic() - t0:.1f}s · "
                   + ("; ".join(failed[:3]) or out.strip().splitlines()[-1]))
-    print(f"MUTATIONS {len(MUTATIONS) - missed}/{len(MUTATIONS)} 검출 · {time.monotonic() - start:.0f}s (제한 {budget:.0f}s)")
+    print(f"MUTATIONS {len(MUTATIONS) - missed}/{len(MUTATIONS)} 검출 · {time.monotonic() - start:.0f}s (제한 {budget:.0f}s) · "
+          + " · ".join(f"{k} {v}" for k, v in sorted(tally.items())))
     return 1 if missed else 0
 
 

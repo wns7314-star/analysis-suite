@@ -380,7 +380,8 @@ def compare_many(groups, *, delta=None, unit="", reference=None, min_n=3, method
                          ci95=[float(-ci95.high[i, j]), float(-ci95.low[i, j])],
                          ci90=[float(-ci90.high[i, j]), float(-ci90.low[i, j])], p_raw=None, test_kind="평균", reason="")
                 out["pairs"].append(finalize(r, delta=delta, confirmed=delta_confirmed,
-                                             p_adj=pv if math.isfinite(pv) else None, family=len(pairs)))
+                                             p_adj=pv if math.isfinite(pv) else None, family=len(pairs),
+                                             correction="Tukey HSD"))
         else:
             out["correction"] = "Games–Howell (쌍별 신뢰구간·p 모두 보정)"
             for a, b in pairs:
@@ -388,7 +389,8 @@ def compare_many(groups, *, delta=None, unit="", reference=None, min_n=3, method
                 _, c90, _ = _games_howell(data[a], data[b], len(names), .90)
                 r = dict(a=a, b=b, estimate="평균 차이", effect=eff, ci95=c95, ci90=c90, p_raw=None, test_kind="평균",
                          reason="")
-                out["pairs"].append(finalize(r, delta=delta, confirmed=delta_confirmed, p_adj=pv, family=len(pairs)))
+                out["pairs"].append(finalize(r, delta=delta, confirmed=delta_confirmed, p_adj=pv, family=len(pairs),
+                                             correction="Games–Howell"))
     else:
         out["method"] = "Kruskal–Wallis"
         out["reason"] = ("정규 근사 어려운 집단이 있음 (" + "; ".join(f"{k}: {w}" for k, (ok, w) in checks.items() if not ok) + ")"
@@ -402,13 +404,58 @@ def compare_many(groups, *, delta=None, unit="", reference=None, min_n=3, method
             raw.append(r["p"])
             made.append(r)
         for r, pv in zip(made, adjust(raw, "holm")):
-            out["pairs"].append(finalize(r, delta=delta, confirmed=delta_confirmed, p_adj=pv, family=len(pairs)))
+            out["pairs"].append(finalize(r, delta=delta, confirmed=delta_confirmed, p_adj=pv, family=len(pairs),
+                                         correction="Holm"))
         out["bootstrap"] = dict(B=BOOT, seed=SEED, interval="percentile", statistic="중앙값 차이")
     for r in out["pairs"]:
-        r["p"] = r.get("p_adj")                  # what the final verdict used
-    out["state"] = "판정" if any(r["verdict"] in FINAL for r in out["pairs"]) else (
-        out["pairs"][0]["state"] if out["pairs"] else "보류")
+        # p is the uncorrected p when there is one (Mann–Whitney); Tukey / Games–Howell give only a corrected p,
+        # which is never shown as an uncorrected one
+        r["p"] = r.get("p_raw")
+    out["correction_name"] = out["pairs"][0]["correction_name"] if out["pairs"] else ""
+    out["summary"] = summarize(out["pairs"], unit=unit)
+    out["state"] = out["summary"]["state"]
     return out
+
+
+def summarize(pairs, *, unit="", name=None, what="쌍"):
+    """The one overall statement of several pairs, made once here and only read by every output.
+      - 전체 동등: every pair equivalent, each with a valid interval and a confirmed Δ;
+      - 일부 차이: the pairs with a confirmed difference are named — the whole is not called different;
+      - 부분 판정: some pairs judged, others 보류 / Δ 미설정 / Δ 확인 필요 — the scope is stated;
+      - 판단 보류 / Δ 확인 필요 / Δ 미설정: no pair judged."""
+    total = len(pairs)
+    name = name or (lambda r: f"{r.get('b')} − {r.get('a')}")
+    final = [r for r in pairs if r.get("verdict") in FINAL and valid_ci(r.get("ci95")) and valid_ci(r.get("ci90"))
+             and r.get("delta_confirmed")]
+    equal = [r for r in final if r["verdict"] == EQUIVALENT]
+    diff = [r for r in final if r["verdict"] == DIFFERENT]
+    unclear = [r for r in final if r["verdict"] == INCONCLUSIVE]
+    open_ = [r for r in pairs if r not in final]
+    counts = dict(쌍=total, 판정=len(final), 동등=len(equal), 차이=len(diff), 판단불가=len(unclear), 미판정=len(open_))
+    if total and len(equal) == total:
+        label, state = "전체 동등", "판정"
+        text = (f"모든 {what} {total}개가 Δ ±{fmt(pairs[0].get('delta'))} {unit} 안에서 실무적으로 동등" if unit
+                else f"모든 {what} {total}개가 각자의 확정 Δ 안에서 실무적으로 동등").replace("  ", " ")
+    elif not final:
+        kinds = {r.get("verdict") for r in pairs}
+        label = DELTA_PENDING if kinds == {DELTA_PENDING} else NO_DELTA if kinds == {NO_DELTA} else NOT_TESTED
+        state = "보류"
+        text = f"{what} {total}개 모두 확정 판정 없음 ({label})" if total else f"비교할 {what} 없음"
+    elif diff:
+        label, state = "일부 차이", "부분 판정"
+        text = (f"차이 확인: {', '.join(name(r) for r in diff)} · 판정 {len(final)}/{total}{what}"
+                + (f" · 미판정 {len(open_)}{what}({', '.join(name(r) for r in open_)})" if open_ else "")
+                + " · 전체가 다르다는 뜻은 아님")
+    elif not open_ and not equal:
+        label, state = INCONCLUSIVE, "판정"
+        text = f"{what} {total}개 모두 판단 불가 (신뢰구간이 Δ에 걸침)"
+    else:
+        label, state = "부분 판정", "부분 판정"
+        text = (f"판정 {len(final)}/{total}{what} (동등 {len(equal)} · 판단 불가 {len(unclear)})"
+                + (f" · 미판정 {len(open_)}{what}({', '.join(name(r) for r in open_)})" if open_ else "")
+                + " · 모든 쌍이 같다고는 말할 수 없음")
+    return dict(label=label, state=state, text=text, counts=counts,
+                scope=[name(r) for r in final], open=[name(r) for r in open_])
 
 
 def _games_howell(a, b, k, level):
@@ -510,6 +557,23 @@ BANNED = (
     ("차이 없음", "‘차이 없음’ 단정"),
     ("같습니다", "‘같다’ 단정"),
 )
+
+
+from suite.plain import TERMS, GLOSSARY, gloss, explain  # noqa: E402,F401  (plain words, scipy-free)
+
+
+def guard(text, results, *, family=1, corrected=False):
+    """Run lint on a final conclusion before it is shown or saved.  Any problem: every final verdict among the
+    results is withdrawn (판단 보류, with the problem as the reason) and the problems are returned; the caller
+    then shows and saves no final wording."""
+    problems = lint(text, results, family=family, corrected=corrected)
+    if problems:
+        for r in results:
+            if r.get("verdict") in FINAL:
+                r["verdict"] = NOT_TESTED
+                r["state"] = "보류"
+                r["lint"] = problems
+    return problems
 
 
 def lint(text, results, *, family=1, corrected=False):

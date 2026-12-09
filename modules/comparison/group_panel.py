@@ -15,6 +15,7 @@ from suite import theme
 
 IMAGE_TYPES = ('*.png', '*.jpg', '*.jpeg', '*.tif', '*.tiff', '*.bmp', '*.gif', '*.webp')
 LEVEL_TAG = {'diff': 'diff', 'equiv': 'equiv', 'unclear': 'unclear', 'pending': 'hold', 'nodelta': 'hold', 'hold': 'hold',
+             'design': 'hold',
              'na': 'na'}
 STATUS = {'pending': '읽기 대기', 'reading': '읽는 중…', 'failed': '읽기 실패'}
 
@@ -78,6 +79,14 @@ class GroupPanel:
         self.reference_box = ttk.Combobox(ref, textvariable=self.reference_choice, state='readonly', width=16)
         self.reference_box.pack(side='left', fill='x', expand=True, padx=4)
         self.reference_box.bind('<<ComboboxSelected>>', lambda _e: self.choose_reference())
+        unit = ttk.Frame(left)
+        unit.pack(fill='x', pady=(4, 0))
+        ttk.Label(unit, text='독립 단위').pack(side='left')
+        self.design_choice = tk.StringVar(parent, gc.DESIGNS.get(self.state.get('design') or 'unconfirmed'))
+        self.design_box = ttk.Combobox(unit, textvariable=self.design_choice, state='readonly', width=16,
+                                       values=list(gc.DESIGNS.values()))
+        self.design_box.pack(side='left', fill='x', expand=True, padx=4)
+        self.design_box.bind('<<ComboboxSelected>>', lambda _e: self.choose_design())
         self.preview = tk.Canvas(left, background=theme.INK, highlightthickness=0, height=220)
         self.preview.pack(fill='both', expand=True, pady=(4, 0))
         self.preview.bind('<Configure>', lambda _e: self.draw_preview())
@@ -87,7 +96,10 @@ class GroupPanel:
         result = ttk.LabelFrame(right, text='결론', padding=6)
         result.pack(fill='x')
         family = theme.font_family(parent)
-        ttk.Label(result, textvariable=self.headline, wraplength=760, font=(family, 12, 'bold'),
+        self.plain = tk.StringVar(parent)       # the plain conclusion and its reason, read first
+        ttk.Label(result, textvariable=self.plain, wraplength=760, font=(family, 12, 'bold'),
+                  foreground=theme.INK).pack(fill='x')
+        ttk.Label(result, textvariable=self.headline, wraplength=760, font=(family, 9),
                   foreground=theme.INK).pack(fill='x')
         self.detail = tk.Text(result, height=5, wrap='word', relief='flat', background=theme.PAPER,
                               font=(family, 9), foreground=theme.INK)
@@ -257,6 +269,13 @@ class GroupPanel:
         except OSError as exc:
             self.status.set(f'작업 상태를 저장하지 못했습니다 · {exc}')
 
+    def choose_design(self):
+        """What the images are (independent panels or repeat shots) — asked before any p, interval or verdict."""
+        chosen = next((k for k, v in gc.DESIGNS.items() if v == self.design_choice.get()), 'unconfirmed')
+        self.state['design'] = chosen
+        gc.save_state(self.project, self.state)
+        self.refresh()
+
     def reference_index(self):
         path = self.state.get('reference')
         return next((i for i, e in enumerate(self.entries()) if e['path'] == path), None)
@@ -269,7 +288,8 @@ class GroupPanel:
             self.items, self.values, self.reference = [], [dict() for _ in entries], None
             self.status.set(f'측정값 정리 실패 · {exc}')
         self.results, self.conclusion = gc.analyze(entries, self.items, self.values, self.state['names'],
-                                                   self.state['edits'], self.state.setdefault('deltas', {}))
+                                                   self.state['edits'], self.state.setdefault('deltas', {}),
+                                                   self.state.get('design') or 'unconfirmed')
         self.fill_lists()
         self.fill_items()
         self.fill_values()
@@ -368,13 +388,15 @@ class GroupPanel:
     def fill_conclusion(self):
         c = self.conclusion
         has_both = all(any(e['side'] == s for e in self.entries()) for s in gc.SIDES)
-        self.headline.set(c['headline'] if self.items and has_both else
+        ready = self.items and has_both
+        self.plain.set(f"{c.get('plain', '')} — {c.get('why', '')}" if ready else '')
+        self.headline.set(c.get('glossed') or c['headline'] if ready else
                           '정상부와 불량부 이미지를 추가하면 측정값을 읽어 항목별로 비교하고 결론을 보여 줍니다.')
         self.detail.configure(state='normal')
         self.detail.delete('1.0', 'end')
         if self.items and has_both:
             self.detail.insert('end', '\n'.join(c['lines'] + c['notes']))
-        self.detail.configure(state='disabled', height=max(2, min(8, len(c['lines']) + len(c['notes']))))
+        self.detail.configure(state='disabled', height=max(2, min(4, len(c['lines']) + len(c['notes']))))
 
     def headline_wrap(self, width):
         for w in self.headline_widgets():
@@ -543,7 +565,8 @@ class GroupPanel:
         try:
             folder, results, conclusion = gc.save_report(self.project, self.entries(), self.items, self.values,
                                                          self.state['names'], self.state['edits'], self.reference,
-                                                         self.state.get('deltas', {}))
+                                                         self.state.get('deltas', {}),
+                                                         self.state.get('design') or 'unconfirmed')
         except (OSError, ValueError) as exc:
             self.status.set(f'저장 실패 · {exc}')
             return None

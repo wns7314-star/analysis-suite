@@ -116,6 +116,7 @@ suite/core.py
 suite/guides.py
 suite/inference.py
 suite/panels.py
+suite/plain.py
 suite/preview.py
 suite/report.py
 suite/safe_output.py
