@@ -34,8 +34,7 @@ LEVEL_LABEL = {'diff': '차이 있음', 'equiv': '실무적으로 동등', 'uncl
                'nodelta': 'Δ 미설정', 'hold': '판단 보류', 'design': '설계 미확정', 'na': '비교 불가'}
 CORRECTION = 'Holm'   # the family: every item compared in this comparison
 MIN_N = 3          # values per side needed before a test is run
-N_NOTE = ('n은 비교에 쓴 값(이미지)의 개수입니다. 같은 시료·같은 위치를 여러 장 찍은 값이면 서로 독립된 표본이 아니므로 '
-          'p값이 실제보다 작게 나올 수 있습니다.')
+NAME = '⟦항목⟧'     # where an item's own name goes in a generated sentence (filled in only after the wording check)
 
 _ocr = None
 
@@ -187,7 +186,8 @@ def describe(values):
     return dict(n=n, mean=mean, sd=sd, median=median, min=min(values), max=max(values))
 
 
-def compare_item(name, unit, normal, defect, excluded=(), delta=None, delta_note='', delta_confirmed=None):
+def compare_item(name, unit, normal, defect, excluded=(), delta=None, delta_note='', delta_confirmed=None,
+                 analysis=None):
     """One ordered item: the estimate (불량 − 정상) with its 95%/90% CI and the test chosen by rule with its reason
     (suite.inference).  The verdict is made once, in correct(), after the family correction:
       diff    — 90% CI outside ±Δ, 95% CI without 0, and (several items) the Holm-corrected p below 0.05
@@ -205,6 +205,8 @@ def compare_item(name, unit, normal, defect, excluded=(), delta=None, delta_note
                difference=None, percent=None, p=None, p_adj=None, level='na', basis='', excluded=list(excluded),
                ci95=None, ci90=None, method=None, reason='', estimate='', verdict=None, delta=delta,
                delta_note=delta_note, delta_confirmed=bool(delta_confirmed), test_kind='', family=1, state='보류')
+    if analysis:
+        out['analysis'] = analysis     # the counted unit names n in the sentence
     if not a['n'] or not b['n']:
         out['basis'] = ('정상부' if not a['n'] else '불량부') + ' 값이 없습니다.'
         return out
@@ -225,16 +227,24 @@ def judge(r, *, family, p_adj):
     r['level'] = {inf.DIFFERENT: 'diff', inf.EQUIVALENT: 'equiv', inf.INCONCLUSIVE: 'unclear',
                   inf.DELTA_PENDING: 'pending', inf.NO_DELTA: 'nodelta'}.get(r['verdict'], 'hold')
     a, b = r['normal'], r['defect']
-    r['basis'] = inf.sentence(r['name'], r, n_label=f"정상 {a['n']}장 · 불량 {b['n']}장 (이미지 단위)")
+    unit = (r.get('analysis') or {}).get('unit_shown')
+    r['basis_t'] = inf.sentence(NAME, r, n_label=(f"정상 {a['n']} · 불량 {b['n']} ({unit} 단위)" if unit else
+                                                  f"정상 {a['n']}장 · 불량 {b['n']}장 (이미지 단위)"))
+    r['basis'] = fill(r['basis_t'], r['name'])
     return r
 
 
-def change_text(r):
+def fill(template, name):
+    """A generated sentence with the item's own name put in its slot — the name is never part of what is checked."""
+    return template.replace(NAME, name or '')
+
+
+def change_text(r, label=None):
     """‘Depth +40.8 nm (95% CI 30.1 ~ 51.5 nm)’: the estimate always with its interval and unit."""
     from suite import inference as inf
     d = r['difference']
     what = '중앙값' if r.get('estimate') == '중앙값 차이' else '평균'
-    text = f"{r['name']} {what} {d:+.3g} {r['unit']}".rstrip()
+    text = f"{r['name'] if label is None else label} {what} {d:+.3g} {r['unit']}".rstrip()
     if r.get('ci95'):
         text += f" (95% CI {inf.fmt(r['ci95'][0])} ~ {inf.fmt(r['ci95'][1])} {r['unit']})".replace('  ', ' ')
     return text
@@ -247,6 +257,14 @@ def conclude(results, notes=(), design=None):
     its 95% CI, the test, the correction and Δ, and what is left unsure."""
     from suite import inference as inf
     design = design or {}
+    # every generated sentence is built with a slot per item (⟦항목n⟧); the wording check reads only that, and the
+    # user's item names are put in afterwards — a name can neither hide nor fake a system claim
+    def slot(r):
+        return f"⟦항목{r['order']}⟧"
+    def tpl(r):
+        return (r.get('basis_t') or r['basis']).replace(NAME, slot(r))
+    def item_t(r):
+        return change_text(r, slot(r))
     def weight(r):
         return abs(r['difference'] or 0) if r['unit'] == '°' else abs(r['percent'] or 0)
     order = ['diff', 'unclear', 'equiv', 'pending', 'nodelta', 'hold', 'design']
@@ -264,9 +282,9 @@ def conclude(results, notes=(), design=None):
     def item(r):
         adj = f" · 보정 후 {inf.ptext(r['p_adj'])}" if r.get('p_adj') is not None and r.get('family', 1) > 1 else ''
         rank = ' 순위 검정' if r.get('test_kind') == '순위' else ''
-        return (f"{change_text(r)} · {r['method']}{rank} {inf.ptext(r['p'])}{adj} · Δ ±{inf.fmt(r['delta'])} {r['unit']} 기준 "
+        return (f"{item_t(r)} · {r['method']}{rank} {inf.ptext(r['p'])}{adj} · Δ ±{inf.fmt(r['delta'])} {r['unit']} 기준 "
                 f"{LEVEL_LABEL[r['level']]}")
-    whole = inf.summarize([r for r in ranked if r['level'] != 'design'], name=lambda r: r['name'], what='항목')
+    whole = inf.summarize([r for r in ranked if r['level'] != 'design'], name=slot, what='항목')
     if not ranked:
         headline = '정상부와 불량부에 같은 순번의 측정값이 없어 비교할 수 없습니다.'
         level = 'na'
@@ -275,7 +293,7 @@ def conclude(results, notes=(), design=None):
         shared = (design.get('counts') or {}).get('shared')
         headline = ((f"독립 비교 불가 — 같은 패널 {shared}개가 정상·불량 두 조건에 모두 포함되어 관찰값만: "
                      if design.get('blocked') == 'shared' else "설계 미확정 — 관찰값만: ")
-                    + f"{r['name']} 정상 평균 {num(r['normal']['mean'], 2)} → 불량 평균 "
+                    + f"{slot(r)} 정상 평균 {num(r['normal']['mean'], 2)} → 불량 평균 "
                     f"{num(r['defect']['mean'], 2)} {r['unit']} (사진 {r['normal']['n']}·{r['defect']['n']}장) · "
                     + ("같은 패널을 두 조건에서 잰 대응 설계는 아직 지원하지 않아 p·신뢰구간·판정을 내지 않습니다"
                        if design.get('blocked') == 'shared' else
@@ -294,7 +312,7 @@ def conclude(results, notes=(), design=None):
         level = 'unclear'
     elif by['pending'] or by['nodelta']:
         r = (by['pending'] or by['nodelta'])[0]
-        headline = (f"Δ 확인 필요 — 판정 전 추정: {change_text(r)} · {r['method']} {inf.ptext(r['p'])}"
+        headline = (f"Δ 확인 필요 — 판정 전 추정: {item_t(r)} · {r['method']} {inf.ptext(r['p'])}"
                     + (f" · 보정 후 {inf.ptext(r['p_adj'])}" if r.get('p_adj') is not None and r.get('family', 1) > 1 else '')
                     + (f" · 제안 Δ ±{inf.fmt(r['delta'])} {r['unit']}" if r.get('delta') else '')
                     + f" ({counts}) · 항목 표의 Δ 칸을 두 번 눌러 확인하면 판정합니다")
@@ -302,43 +320,40 @@ def conclude(results, notes=(), design=None):
     else:
         r = (by['hold'] or ranked)[0]
         headline = (f"판단 보류 — 신뢰구간을 낼 값·산포가 부족함 (각 쪽 독립 단위 {MIN_N}개 이상, 값이 모두 같지 않아야 함) · "
-                    f"관찰된 차이 {r['name']} {(r['difference'] or 0):+.3g} {r['unit']} ({counts})")
+                    f"관찰된 차이 {slot(r)} {(r['difference'] or 0):+.3g} {r['unit']} ({counts})")
         level = 'hold'
     lines = []
     for r in sorted(results, key=lambda r: r['order']):
         if r['level'] == 'na':
-            lines.append(f"{r['order']}. {r['name']}: 비교 불가 · {r['basis']}")
+            lines.append(f"{r['order']}. {slot(r)}: 비교 불가 · {tpl(r)}")
             continue
         a, b = r['normal'], r['defect']
         lines.append(f"{r['order']}. 정상 평균 {num(a['mean'], 2)} (n={a['n']}) → 불량 평균 {num(b['mean'], 2)} (n={b['n']}) "
-                     f"{r['unit']} · {LEVEL_LABEL[r['level']]} · {r['basis']}"
+                     f"{r['unit']} · {LEVEL_LABEL[r['level']]} · {tpl(r)}"
                      + (f" · Δ: {r['delta_note']}" if r.get('delta_note') else ''))
+    analysis = design.get('analysis') or (
+        analysis_state(design['design'], design.get('blocked', '')) if design.get('design') in DESIGNS else
+        dict(pairing='설계 정보 없음 (직접 호출)',
+             n_note=('설계 정보 없음: n은 비교에 쓴 값의 개수입니다. 같은 패널을 여러 장 찍은 값이면 서로 독립된 표본이 아니므로 '
+                     'p값이 실제보다 작게 나올 수 있습니다.')))
     caveats = list(notes)
     if ranked:
-        caveats.append(f"{unit_line} · 짝지음 없음(정상·불량은 서로 다른 이미지) · {corr}")
+        caveats.append(f"{unit_line} · 짝지음·독립성: {analysis['pairing']} · {corr}")
         caveats.append(RULE_TEXT)
-        caveats.append({'folder': 'n은 독립 패널 수입니다 (같은 폴더의 사진은 그 패널의 평균 하나로 셈).',
-                        'image': 'n은 사진 수입니다 (사진마다 서로 다른 패널이라고 확인함).'}.get(
-                            design.get('design'), N_NOTE))
+        caveats.append(analysis['n_note'])
     # the final wording is checked before it is shown or saved; a problem withdraws every final verdict
-    # only the generated wording is checked: user-given item names are replaced by placeholders first, so a name
-    # such as ‘차이 없음’ is never taken for the system's own claim
-    def generated(text):
-        for r in sorted(ranked, key=lambda r: -len(r['name'] or '')):
-            if r['name']:
-                text = text.replace(r['name'], f"항목{r['order']}")
-        return text
-    problems = inf.guard(generated(headline + ' ' + ' '.join(lines)), [r for r in ranked if r['level'] != 'design'],
+    problems = inf.guard(headline + ' ' + ' '.join(lines), [r for r in ranked if r['level'] != 'design'],
                          family=len(tested), corrected=True)
     if problems:      # every output reads this final state: items, the overall summary, headline and lines
         for r in ranked:
             if r.get('lint'):
                 r['level'] = 'hold'
-                r['basis'] = f"{r['name']}: 판단 보류 (결론 문구 검사: {' · '.join(problems)})"
-        whole = inf.summarize([r for r in ranked if r['level'] != 'design'], name=lambda r: r['name'], what='항목')
+                r['basis_t'] = f"{NAME}: 판단 보류 (결론 문구 검사: {' · '.join(problems)})"
+                r['basis'] = fill(r['basis_t'], r['name'])
+        whole = inf.summarize([r for r in ranked if r['level'] != 'design'], name=slot, what='항목')
         headline = '판단 보류 — 결론 문구 검사에서 문제가 있어 확정 판정을 내지 않음: ' + ' · '.join(problems)
         level = 'hold'
-        lines = [f"{r['order']}. {r['name']}: {LEVEL_LABEL[r['level']]}" for r in sorted(results, key=lambda r: r['order'])]
+        lines = [f"{r['order']}. {slot(r)}: {LEVEL_LABEL[r['level']]}" for r in sorted(results, key=lambda r: r['order'])]
     # plain words first (anyone can read them); the technical sentence follows with its terms explained
     if level == 'design' and design.get('blocked') == 'shared':
         shared = (design.get('counts') or {}).get('shared')
@@ -356,8 +371,8 @@ def conclude(results, notes=(), design=None):
             r = few[0]
             shots = r.get('images') or {}
             easy, why = inf.explain('hold', cause='one_panel', scope=(
-                f"사진은 정상 {shots.get('normal', 0)}·불량 {shots.get('defect', 0)}장이지만 같은 패널을 여러 번 찍은 것이라 "
-                f"독립된 패널이 정상 {r['panels']['normal']}·불량 {r['panels']['defect']}개뿐이라서입니다 "
+                f"{slot(r)}에 실제로 쓴 사진은 정상 {shots.get('normal', 0)}·불량 {shots.get('defect', 0)}장이지만 "
+                f"서로 다른 패널은 정상 {r['panels']['normal']}·불량 {r['panels']['defect']}개뿐이라서입니다 "
                 f"(각 쪽 {MIN_N}개 이상 필요)"))
         else:
             easy, why = inf.explain('hold', cause='few')
@@ -366,14 +381,19 @@ def conclude(results, notes=(), design=None):
     else:
         lead = (by['diff'] or by['equiv'] or by['unclear'] or by['pending'] or by['nodelta'] or [None])[0]
         label = whole['label']
-        scope = (', '.join(r['name'] for r in by['diff']) + ' 항목') if label == '일부 차이' else (
+        scope = (', '.join(slot(r) for r in by['diff']) + ' 항목') if label == '일부 차이' else (
             whole['text'] if label == '부분 판정' else '')
         easy, why = inf.explain(label, delta=lead and lead.get('delta'), unit=lead['unit'] if lead else '',
                                 scope=scope, corrected=bool(lead and lead.get('family', 1) > 1
                                                             and lead.get('p_adj') is not None))
     caveats.append('용어 풀이: ' + ' · '.join(inf.GLOSSARY))
-    return dict(level=level, headline=headline, lines=lines, notes=caveats, summary=whole, lint=problems,
-                plain=easy, why=why, glossed=inf.gloss(headline),
+    def show(text):    # the checked wording with each item's own name put in its slot
+        for r in results:
+            text = text.replace(slot(r), r['name'] or f"항목{r['order']}") if 'order' in r else text
+        return text
+    whole = {k: show(v) if isinstance(v, str) else v for k, v in whole.items()}
+    return dict(level=level, headline=show(headline), lines=[show(x) for x in lines], notes=caveats, summary=whole,
+                lint=problems, plain=show(easy), why=show(why), glossed=show(inf.gloss(headline)),
                 design=dict(unit=unit_line, paired=False, correction=corr, version=inf.VERSION,
                             design=design.get('design', 'image'), analysis=design.get('analysis'),
                             bootstrap=dict(B=inf.BOOT, seed=inf.SEED, interval='percentile')))
@@ -442,7 +462,8 @@ def analyze(entries, items, values, names=None, edits=None, deltas=None, design=
     # the same panel on both sides is a paired design, which is not supported: observed values only, with why
     blocked = ('unconfirmed' if design == 'unconfirmed' else
                'shared' if counts['shared'] else '')
-    analysis = analysis_state(design, blocked)
+    few = (not blocked and min(counts['panels'][s] for s in SIDES) < MIN_N)
+    analysis = analysis_state(design, blocked, few)
     results, left_out = [], []
     for item in items:
         key = item['key']
@@ -466,14 +487,19 @@ def analyze(entries, items, values, names=None, edits=None, deltas=None, design=
                              [v for vs in panels['defect'].values() for v in vs], excluded, delta, note, confirmed,
                              why=(f"같은 패널 {counts['shared']}개가 정상·불량 두 조건에 모두 포함됨 (대응 설계는 아직 지원하지 않음)"
                                   if blocked == 'shared' else ''))
-        else:
+        thin = not blocked and min(len(panels[s]) for s in SIDES) < MIN_N
+        state = analysis_state(design, blocked, thin) if thin != few else analysis
+        if not blocked:
             r = compare_item(item_name(item, names), item['unit'], sides['normal'], sides['defect'], excluded, delta,
-                             note, confirmed)
+                             note, confirmed, analysis=state)
         r.update(order=item['order'], key=key, id=item['id'], design=design, images=shots,
+                 # registered photos (the whole comparison) apart from the photos this item actually used
+                 photos_used=dict(shots), photos_registered=dict(counts['images']),
                  panels={s: (len(panels[s]) if design != 'unconfirmed' else None) for s in SIDES},
-                 shared=counts['shared'], blocked=blocked, analysis=analysis,
+                 shared=counts['shared'], blocked=blocked,
+                 analysis=state,
                  # the interval of each side's mean on the counted unit — only when independent inference is allowed
-                 side_ci=None if blocked else {s: mean_ci(sides[s]) for s in SIDES})
+                 side_ci=None if (blocked or thin) else {s: mean_ci(sides[s]) for s in SIDES})
         results.append(r)
         left_out += [f"{item['order']}. {r['name']}: {excluded_text(x)}" for x in excluded]
     notes = []
@@ -486,7 +512,7 @@ def analyze(entries, items, values, names=None, edits=None, deltas=None, design=
         notes.append(f'읽지 못한 이미지 {len(failed)}장: ' + ', '.join(failed[:3]))
     correct(results)
     unit_line = ('분석 단위: ' + DESIGNS[design]
-                 + " · 사진 정상 {0}·불량 {1}장".format(*[counts['images'][s] for s in SIDES])
+                 + " · 등록 사진 정상 {0}·불량 {1}장".format(*[counts['images'][s] for s in SIDES])
                  + ("" if design == 'unconfirmed' else
                     " · 고유 패널 정상 {0}·불량 {1}개".format(*[counts['panels'][s] for s in SIDES])
                     + (f" · 두 조건에 겹치는 패널 {counts['shared']}개 → 독립 비교 안 함" if counts['shared'] else
@@ -496,9 +522,10 @@ def analyze(entries, items, values, names=None, edits=None, deltas=None, design=
 
 
 STATE_UNCONFIRMED, STATE_SHARED, STATE_INDEPENDENT = '설계 미확정', '독립 비교 불가 (패널 겹침)', '독립 비교 가능'
+STATE_FEW = '서로 다른 패널 확인 · 표본 부족으로 판단 보류'
 
 
-def analysis_state(design, blocked):
+def analysis_state(design, blocked, few=False):
     """The one record of what may be inferred, made once in analyze() and only read by every output (chart,
     Excel '분석 설계', slides, the case report, 그룹비교기록.json).  Only '독립 비교 가능' allows a p value, an
     inferential interval or a final verdict; the other two show observed values only, whatever Δ says."""
@@ -506,16 +533,30 @@ def analysis_state(design, blocked):
         return dict(state=STATE_UNCONFIRMED, independent=False, unit_shown='사진',
                     unit_text='사진 1장 (독립 단위 미확정 — 관찰값만)',
                     n_meaning='n = 사진 수 · 평균은 사진 평균 (패널 평균이 아님) · 추론 없음',
+                    n_note=('n은 실제로 쓴 사진 수입니다. 사진이 어느 패널에서 왔는지 확인하기 전이라 독립된 단위로 보지 않고, '
+                            'p값·신뢰구간·판정을 내지 않습니다 (관찰값만).'),
                     pairing='알 수 없음 (사진이 어느 패널에서 왔는지 확인 전)')
     if blocked == 'shared':
         return dict(state=STATE_SHARED, independent=False, unit_shown='사진',
                     unit_text='사진 1장 (같은 패널이 정상·불량 양쪽에 포함됨 — 대응 분석 미지원, 관찰값만)',
                     n_meaning='n = 사진 수 · 평균은 사진 평균 (패널 평균이 아님) · 추론 없음',
+                    n_note=('n은 실제로 쓴 사진 수입니다. 같은 패널이 정상·불량 양쪽에 있어 두 그룹이 서로 독립이 아니므로 '
+                            'p값·신뢰구간·판정을 내지 않습니다 (관찰값만, 대응 분석 미지원).'),
                     pairing='같은 패널이 양쪽에 포함됨 · 대응 분석은 아직 지원하지 않음 · 두 그룹은 서로 독립이 아님')
     unit = '패널 평균' if design == 'folder' else '패널'
+    n_note = ('n은 서로 다른 패널 수입니다 (같은 폴더의 사진은 그 패널의 평균 하나로 셈).' if design == 'folder' else
+              'n은 서로 다른 패널 수입니다 (사진 1장 = 서로 다른 패널 1개로 확인함).')
+    if few:      # distinct panels, but too few of them on a side: no interval, no p, no verdict
+        return dict(state=STATE_FEW, independent=True, unit_shown=unit,
+                    unit_text=('패널 1개 (같은 폴더 사진들의 평균 하나)' if design == 'folder' else
+                               '사진 1장 = 서로 다른 패널 1개'),
+                    n_meaning='n = 패널 수' + (' · 평균은 패널 평균' if design == 'folder' else '') + ' · 추론 없음',
+                    n_note=n_note + f' 한쪽이라도 패널이 {MIN_N}개 미만이라 p값·신뢰구간·판정을 내지 않습니다.',
+                    pairing=f'없음 · 정상부와 불량부는 서로 다른 패널 (겹침 없음) · 패널 수가 부족해 추론하지 않음')
     return dict(state=STATE_INDEPENDENT, independent=True, unit_shown=unit,
                 unit_text=('패널 1개 (같은 폴더 사진들의 평균 하나)' if design == 'folder' else '사진 1장 = 서로 다른 패널 1개'),
                 n_meaning='n = 패널 수' + (' · 평균은 패널 평균의 평균' if design == 'folder' else ''),
+                n_note=n_note,
                 pairing='없음 · 정상부와 불량부는 서로 다른 패널 (독립 표본)')
 
 
@@ -545,8 +586,9 @@ def observe_item(name, unit, normal, defect, excluded=(), delta=None, delta_note
         out['difference'] = b['mean'] - a['mean']
         out['estimate'] = '평균 차이(관찰값)'
         out['percent'] = out['difference'] / a['mean'] * 100 if a['mean'] and unit != '°' else None
-        out['basis'] = (f"{name}: 관찰된 평균 차이 {out['difference']:+.3g} {unit} · 사진 정상 {a['n']}·불량 {b['n']}장 · "
-                        + (why or "독립 단위(패널·시료·Lot) 미확정") + " → p·신뢰구간·판정 없음").replace('  ', ' ')
+        out['basis_t'] = (f"{NAME}: 관찰된 평균 차이 {out['difference']:+.3g} {unit} · 사진 정상 {a['n']}·불량 {b['n']}장 · "
+                          + (why or "독립 단위(패널·시료·Lot) 미확정") + " → p·신뢰구간·판정 없음").replace('  ', ' ')
+        out['basis'] = fill(out['basis_t'], name)
         if why:
             out['state'] = '독립 비교 불가 (관찰값만)'
     else:
@@ -744,7 +786,7 @@ def write_workbook(path, entries, items, values, results, conclusion, names, edi
         heads = ['순번', '항목', '단위', '정상 n', '정상 평균', '정상 표준편차', '불량 n', '불량 평균', '불량 표준편차',
                  '추정 대상', '차이(불량−정상)', '95% CI 하한', '95% CI 상한', '90% CI 하한', '90% CI 상한', '변화율(%)',
                  '검정', '선택 이유', 'p값', f'보정 후 p ({CORRECTION})', 'Δ (±)', 'Δ 출처', '판정', '근거', '비교에서 뺀 값',
-                 '집계 단위 · n 정의']
+                 '분석 상태 · 집계 단위 · n 정의 · 사용/등록 사진']
         for c, h in enumerate(heads):
             t.write(0, c, h, head)
         t.set_column(0, 0, 6)
@@ -785,7 +827,10 @@ def write_workbook(path, entries, items, values, results, conclusion, names, edi
             t.write(r_i, 23, r['basis'], cell)
             t.write(r_i, 24, '; '.join(excluded_text(x) for x in r.get('excluded') or []), cell)
             an = r.get('analysis') or {}
-            t.write(r_i, 25, f"{an.get('unit_shown', '-')} · {an.get('n_meaning', '-')}", cell)
+            used, reg = r.get('photos_used') or {}, r.get('photos_registered') or {}
+            t.write(r_i, 25, f"{an.get('state', '-')} · {an.get('unit_shown', '-')} · {an.get('n_meaning', '-')} · "
+                             f"사용 사진 정상 {used.get('normal', '-')}/등록 {reg.get('normal', '-')} · "
+                             f"불량 {used.get('defect', '-')}/등록 {reg.get('defect', '-')}", cell)
         t.freeze_panes(1, 2)
         v = book.add_worksheet('이미지별 측정값')
         v.write_row(0, 0, ['구분', '파일명'] + [f"{it['order']}. {item_name(it, names)} ({it['unit']})"
@@ -810,7 +855,7 @@ def write_workbook(path, entries, items, values, results, conclusion, names, edi
                 row += 1
         v.freeze_panes(1, 2)
         v.write(row + 1, 0, '노란 칸: 판독 확인 전 값 (비교에서 뺌) · 빈 칸: 그 이미지에 해당 순번 값이 없음')
-        v.write(row + 2, 0, N_NOTE)
+        v.write(row + 2, 0, ((conclusion.get('design') or {}).get('analysis') or analysis_state('unconfirmed', 'unconfirmed'))['n_note'])
         from suite import inference as inf
         d = book.add_worksheet('분석 설계')
         d.set_column(0, 0, 22)
@@ -882,7 +927,7 @@ def save_report(project, entries, items, values, names, edits, reference=None, d
                                   bootstrap=dict(B=inf.BOOT, seed=inf.SEED, interval='percentile'),
                                   version=inf.VERSION,
                                   inputs=[dict(file=Path(e['path']).name, sha256=e.get('sha256')) for e in entries]),
-                      n_definition=N_NOTE)
+                      n_definition=((conclusion.get('design') or {}).get('analysis') or {}).get('n_note'))
         (temp / RECORD).write_text(json.dumps(record, ensure_ascii=False, indent=2, allow_nan=False), 'utf-8')
         temp.rename(target)
     finally:

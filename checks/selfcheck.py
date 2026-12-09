@@ -1231,7 +1231,7 @@ from test_metrology import MetrologyGeometry, MetrologyWorkflow, GreenMarkerCali
 from test_data_accuracy import (SameNameImages, GroupReadings, EDSColumnsAndReports, StatisticsInput, SixteenBitImages,
                                 OutputsKeepEarlierFiles, StandaloneOCRExcel, GroupReadingsAccounted, StatisticsDecimals,
                                 ReadingStates, PlacementBoundaries)
-from test_judgement import Rules, ComparisonTool, AnalysisTool, Round2, Round3, Round4, Round5
+from test_judgement import Rules, ComparisonTool, AnalysisTool, Round2, Round3, Round4, Round5, Round6
 from test_user_flow import Verdicts, CaseResults, HubFlow, NoReferenceCycles, Warmup
 
 if __name__=='__main__':
