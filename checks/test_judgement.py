@@ -739,5 +739,109 @@ class Round4(unittest.TestCase):
         self.assertIn("90% CI) 전체가 실무 기준(Δ ±0.5 nm) 안", inf.explain(same["verdict"], delta=0.5, unit="nm")[1])
 
 
+class Round5(unittest.TestCase):
+    """2026-12-09 병합 블로커: 분석 상태와 집계 단위는 analyze()에서 한 번 — 저장 그래프·분석 설계·PPT·통합 Excel·JSON이
+    같은 결과를 읽고, 관찰값 전용 상태에서는 추론용 구간을 어디에도 그리지 않음."""
+
+    def case(self, t, layout):
+        import group_compare as gc
+        from test_comparison import entry
+        es = []
+        normal, defect = [100, 101, 99, 100.5], [110, 111, 109, 110.5]
+        for side, values in (("normal", normal), ("defect", defect)):
+            for i, v in enumerate(values):
+                folder = {"shared": f"패널{i}", "separate": f"{side}_패널{i}", "one": f"{side}_패널",
+                          "unequal": f"{side}_패널{min(i, 2)}"}[layout]
+                (Path(t) / folder).mkdir(exist_ok=True)
+                es.append(entry(side, f"{folder}/{side}_{i}.png", [(v, "nm", 400, 300)], t))
+        items, values, ref = gc.align(es)
+        return es, items, values, ref, {items[0]["id"]: 2.0}
+
+    def save(self, t, layout, design):
+        """Save through the product path, watching every interval bar the chart draws."""
+        import group_compare as gc
+        from unittest import mock
+        from matplotlib.axes import Axes
+        from suite.core import Project
+        es, items, values, ref, deltas = self.case(t, layout)
+        project = Project.create(t, layout)
+        with mock.patch.object(Axes, "errorbar", autospec=True, side_effect=Axes.errorbar) as bars:
+            folder, results, c = gc.save_report(project, es, items, values, {}, {}, ref, deltas, design=design)
+        return project, folder, results, c, bars.call_count
+
+    def outputs(self, project, folder):
+        """The saved files as a reader opens them: record, Excel (design sheet, embedded chart), deck, case report."""
+        import zipfile
+        import group_compare as gc
+        from openpyxl import load_workbook
+        from suite.case_pptx import build_pptx
+        from suite import case_results as cr
+        chart = (folder / "항목별_비교.png").read_bytes()
+        xlsx = folder / "정상불량_측정값_비교.xlsx"
+        with zipfile.ZipFile(xlsx) as z:
+            in_excel = any(z.read(n) == chart for n in z.namelist() if n.startswith("xl/media/"))
+        design_sheet = " ".join(str(c.value) for row in load_workbook(xlsx)["분석 설계"].iter_rows() for c in row if c.value)
+        deck = __import__("pptx").Presentation(build_pptx(project))
+        in_deck = any(sh.shape_type == 13 and sh.image.blob == chart for sl in deck.slides for sh in sl.shapes)
+        text = " ".join(sh.text_frame.text for sl in deck.slides for sh in sl.shapes if sh.has_text_frame)
+        report = load_workbook(cr.build_report(project))
+        case_text = " ".join(str(c.value) for ws in report.worksheets for row in ws.iter_rows() for c in row if c.value)
+        record = json.loads((folder / gc.RECORD).read_text("utf-8"))
+        return dict(in_excel=in_excel, in_deck=in_deck, design=design_sheet, deck=text, case=case_text, record=record)
+
+    def test_observed_only_states_draw_and_write_no_inference(self):
+        cases = [("shared", "folder", "독립 비교 불가 (패널 겹침)", "같은 패널이 양쪽에 포함됨"),
+                 ("separate", "unconfirmed", "설계 미확정", "독립 단위 미확정"),
+                 ("one", "folder", "독립 비교 가능", "패널 1개")]
+        for layout, design, state, words in cases:
+            with self.subTest(layout=layout), tempfile.TemporaryDirectory() as t:
+                project, folder, results, c, bars = self.save(t, layout, design)
+                r = results[0]
+                self.assertEqual(bars, 0)                                   # no interval bar in the saved chart
+                self.assertIsNone(r["p"])
+                self.assertIsNone(r["ci95"])
+                self.assertNotIn(r["verdict"], inf.FINAL)
+                self.assertEqual(r["analysis"]["state"], state)
+                out = self.outputs(project, folder)
+                self.assertTrue(out["in_excel"] and out["in_deck"])          # that very chart is in Excel and the deck
+                self.assertEqual(out["record"]["design"]["state"], state)
+                self.assertIn(state, out["design"])
+                if layout == "one":                     # distinct panels, but one a side: panel means, n=1, no inference
+                    self.assertEqual((r["normal"]["n"], r["defect"]["n"]), (1, 1))
+                    self.assertIn("n=1 패널 평균", out["case"])
+                else:
+                    self.assertNotIn("독립 표본", json.dumps(out["record"], ensure_ascii=False))
+                    self.assertNotIn("독립 표본", out["design"])
+                    self.assertFalse(out["record"]["design"]["independent"])
+                    self.assertIn("사진 평균", out["design"])               # photo means, said so
+                    self.assertIn("사진", out["record"]["results"][0]["analysis"]["unit_shown"])
+                    self.assertIn("n=4 사진", out["case"])
+                    self.assertIn(state, out["deck"])
+
+    def test_counts_means_and_n_use_one_unit(self):
+        with tempfile.TemporaryDirectory() as t:                           # panels with 1, 1 and 2 photos a side
+            project, folder, results, c, bars = self.save(t, "unequal", "folder")
+            r = results[0]
+            self.assertEqual(r["analysis"]["unit_shown"], "패널 평균")
+            self.assertEqual(r["images"], {"normal": 4, "defect": 4})
+            self.assertEqual((r["normal"]["n"], r["defect"]["n"]), (3, 3))
+            self.assertEqual(r["normal_values"], [100, 101, (99 + 100.5) / 2])  # each panel once
+            self.assertAlmostEqual(r["normal"]["mean"], (100 + 101 + 99.75) / 3)
+            self.assertAlmostEqual(r["difference"], r["defect"]["mean"] - r["normal"]["mean"])
+            out = self.outputs(project, folder)
+            self.assertIn("n=3 패널 평균", out["case"])
+
+    def test_separate_panels_keep_their_inference_and_bars(self):
+        with tempfile.TemporaryDirectory() as t:
+            project, folder, results, c, bars = self.save(t, "separate", "folder")
+            r = results[0]
+            self.assertAlmostEqual(r["p"], 3.090426110062124e-06, places=9)
+            self.assertEqual(r["verdict"], inf.DIFFERENT)
+            self.assertGreater(bars, 0)                                     # verified intervals are drawn
+            out = self.outputs(project, folder)
+            self.assertTrue(out["record"]["design"]["independent"])
+            self.assertEqual(out["record"]["design"]["state"], "독립 비교 가능")
+
+
 if __name__ == "__main__":
     unittest.main(verbosity=2)

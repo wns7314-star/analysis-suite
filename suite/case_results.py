@@ -588,7 +588,8 @@ def group_rows(record):
             if not s.get("n"):
                 return "-"
             sd = f" ± {_fmt(s['sd'])}" if isinstance(s.get("sd"), (int, float)) else ""
-            return f"{_fmt(s.get('mean'))}{sd} (n={s['n']})"
+            unit = (r.get("analysis") or {}).get("unit_shown")
+            return f"{_fmt(s.get('mean'))}{sd} (n={s['n']}{' ' + unit if unit else ''})"
         def pv(p):
             return ("<0.001" if p < 0.001 else _fmt(p, 3)) if isinstance(p, (int, float)) else "-"
         ci = r.get("ci95")

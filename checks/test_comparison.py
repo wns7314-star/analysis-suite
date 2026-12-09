@@ -884,7 +884,7 @@ class GroupComparison(unittest.TestCase):
             self.assertIn('판독 확인 전 값 1개 제외',text)
             cells=' '.join(cell.text for slide in Presentation(build_pptx(project)).slides for sh in slide.shapes
                            if sh.has_table for row in sh.table.rows for cell in row.cells)
-            self.assertIn('±5 · 판단 불가',cells);self.assertIn('(n=3)',cells);self.assertIn('웰치 t',cells)
+            self.assertIn('±5 · 판단 불가',cells);self.assertIn('(n=3 패널)',cells);self.assertIn('웰치 t',cells)
             # The excluded value itself — file, 300 nm, reason — can be traced in the case Excel and the slides.
             sheet=load_workbook(cr.build_report(project))['여러장 비교 제외값']
             self.assertEqual([c.value for c in sheet[3]],cr.EXCLUDED_HEAD)

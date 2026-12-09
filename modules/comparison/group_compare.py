@@ -375,7 +375,7 @@ def conclude(results, notes=(), design=None):
     return dict(level=level, headline=headline, lines=lines, notes=caveats, summary=whole, lint=problems,
                 plain=easy, why=why, glossed=inf.gloss(headline),
                 design=dict(unit=unit_line, paired=False, correction=corr, version=inf.VERSION,
-                            design=design.get('design', 'image'),
+                            design=design.get('design', 'image'), analysis=design.get('analysis'),
                             bootstrap=dict(B=inf.BOOT, seed=inf.SEED, interval='percentile')))
 
 
@@ -442,6 +442,7 @@ def analyze(entries, items, values, names=None, edits=None, deltas=None, design=
     # the same panel on both sides is a paired design, which is not supported: observed values only, with why
     blocked = ('unconfirmed' if design == 'unconfirmed' else
                'shared' if counts['shared'] else '')
+    analysis = analysis_state(design, blocked)
     results, left_out = [], []
     for item in items:
         key = item['key']
@@ -470,7 +471,9 @@ def analyze(entries, items, values, names=None, edits=None, deltas=None, design=
                              note, confirmed)
         r.update(order=item['order'], key=key, id=item['id'], design=design, images=shots,
                  panels={s: (len(panels[s]) if design != 'unconfirmed' else None) for s in SIDES},
-                 shared=counts['shared'], blocked=blocked)
+                 shared=counts['shared'], blocked=blocked, analysis=analysis,
+                 # the interval of each side's mean on the counted unit — only when independent inference is allowed
+                 side_ci=None if blocked else {s: mean_ci(sides[s]) for s in SIDES})
         results.append(r)
         left_out += [f"{item['order']}. {r['name']}: {excluded_text(x)}" for x in excluded]
     notes = []
@@ -488,7 +491,45 @@ def analyze(entries, items, values, names=None, edits=None, deltas=None, design=
                     " · 고유 패널 정상 {0}·불량 {1}개".format(*[counts['panels'][s] for s in SIDES])
                     + (f" · 두 조건에 겹치는 패널 {counts['shared']}개 → 독립 비교 안 함" if counts['shared'] else
                        " · n = 패널 수")))
-    return results, conclude(results, notes, dict(unit_line=unit_line, design=design, blocked=blocked, counts=counts))
+    return results, conclude(results, notes, dict(unit_line=unit_line, design=design, blocked=blocked, counts=counts,
+                                                  analysis=analysis))
+
+
+STATE_UNCONFIRMED, STATE_SHARED, STATE_INDEPENDENT = '설계 미확정', '독립 비교 불가 (패널 겹침)', '독립 비교 가능'
+
+
+def analysis_state(design, blocked):
+    """The one record of what may be inferred, made once in analyze() and only read by every output (chart,
+    Excel '분석 설계', slides, the case report, 그룹비교기록.json).  Only '독립 비교 가능' allows a p value, an
+    inferential interval or a final verdict; the other two show observed values only, whatever Δ says."""
+    if blocked == 'unconfirmed':
+        return dict(state=STATE_UNCONFIRMED, independent=False, unit_shown='사진',
+                    unit_text='사진 1장 (독립 단위 미확정 — 관찰값만)',
+                    n_meaning='n = 사진 수 · 평균은 사진 평균 (패널 평균이 아님) · 추론 없음',
+                    pairing='알 수 없음 (사진이 어느 패널에서 왔는지 확인 전)')
+    if blocked == 'shared':
+        return dict(state=STATE_SHARED, independent=False, unit_shown='사진',
+                    unit_text='사진 1장 (같은 패널이 정상·불량 양쪽에 포함됨 — 대응 분석 미지원, 관찰값만)',
+                    n_meaning='n = 사진 수 · 평균은 사진 평균 (패널 평균이 아님) · 추론 없음',
+                    pairing='같은 패널이 양쪽에 포함됨 · 대응 분석은 아직 지원하지 않음 · 두 그룹은 서로 독립이 아님')
+    unit = '패널 평균' if design == 'folder' else '패널'
+    return dict(state=STATE_INDEPENDENT, independent=True, unit_shown=unit,
+                unit_text=('패널 1개 (같은 폴더 사진들의 평균 하나)' if design == 'folder' else '사진 1장 = 서로 다른 패널 1개'),
+                n_meaning='n = 패널 수' + (' · 평균은 패널 평균의 평균' if design == 'folder' else ''),
+                pairing='없음 · 정상부와 불량부는 서로 다른 패널 (독립 표본)')
+
+
+def mean_ci(vals):
+    """95% t interval of a mean (independent units only); None when it cannot be made."""
+    if len(vals) < 2:
+        return None
+    from scipy import stats as _st
+    m = sum(vals) / len(vals)
+    sd = (sum((v - m) ** 2 for v in vals) / (len(vals) - 1)) ** .5
+    if not sd:
+        return None
+    h = float(_st.t.ppf(.975, len(vals) - 1) * sd / len(vals) ** .5)
+    return [m - h, m + h]
 
 
 def observe_item(name, unit, normal, defect, excluded=(), delta=None, delta_note='', delta_confirmed=False, why=''):
@@ -499,7 +540,7 @@ def observe_item(name, unit, normal, defect, excluded=(), delta=None, delta_note
                difference=None, percent=None, p=None, p_adj=None, level='design', basis='', excluded=list(excluded),
                ci95=None, ci90=None, method=None, reason='', estimate='', verdict=None, delta=delta,
                delta_note=delta_note, delta_confirmed=bool(delta_confirmed), test_kind='', family=1,
-               state='설계 미확정 (관찰값만)')
+               state='설계 미확정 (관찰값만)', side_ci=None)
     if a['n'] and b['n']:
         out['difference'] = b['mean'] - a['mean']
         out['estimate'] = '평균 차이(관찰값)'
@@ -648,15 +689,15 @@ def chart_png(results, path):
                 ax.scatter(spread, vals, s=22, color=colors[side], alpha=.8, zorder=3)
                 m = sum(vals) / len(vals)
                 ax.hlines(m, x - .28, x + .28, color=colors[side], linewidth=2.2, zorder=4)
-                if len(vals) >= 2:   # 95% CI of the mean beside the points
-                    from scipy import stats as _st
-                    sd = (sum((v - m) ** 2 for v in vals) / (len(vals) - 1)) ** .5
-                    h = _st.t.ppf(.975, len(vals) - 1) * sd / len(vals) ** .5
-                    ax.errorbar(x + .36, m, yerr=h, fmt='none', ecolor=colors[side], elinewidth=1.6, capsize=4, zorder=4)
+                band = (r.get('side_ci') or {}).get(side)     # from the common result only — never recomputed here
+                if band:
+                    ax.errorbar(x + .36, (band[0] + band[1]) / 2, yerr=(band[1] - band[0]) / 2, fmt='none',
+                                ecolor=colors[side], elinewidth=1.6, capsize=4, zorder=4)
                 ax.hlines(sorted(vals)[len(vals) // 2] if len(vals) % 2 else
                           (sorted(vals)[len(vals) // 2 - 1] + sorted(vals)[len(vals) // 2]) / 2,
                           x - .18, x + .18, color=colors[side], linewidth=1, linestyles='dashed', zorder=4)
-            ax.set_xticks([0, 1], ['정상부', '불량부'])
+            unit_shown = (r.get('analysis') or {}).get('unit_shown', '')
+            ax.set_xticks([0, 1], [f"정상부\n(n={r['normal']['n']} {unit_shown})", f"불량부\n(n={r['defect']['n']} {unit_shown})"])
             ax.set_xlim(-.6, 1.6)
             tag = LEVEL_LABEL[r['level']]
             ci = r.get('ci95')
@@ -702,7 +743,8 @@ def write_workbook(path, entries, items, values, results, conclusion, names, edi
         t = book.add_worksheet('항목별 비교')
         heads = ['순번', '항목', '단위', '정상 n', '정상 평균', '정상 표준편차', '불량 n', '불량 평균', '불량 표준편차',
                  '추정 대상', '차이(불량−정상)', '95% CI 하한', '95% CI 상한', '90% CI 하한', '90% CI 상한', '변화율(%)',
-                 '검정', '선택 이유', 'p값', f'보정 후 p ({CORRECTION})', 'Δ (±)', 'Δ 출처', '판정', '근거', '비교에서 뺀 값']
+                 '검정', '선택 이유', 'p값', f'보정 후 p ({CORRECTION})', 'Δ (±)', 'Δ 출처', '판정', '근거', '비교에서 뺀 값',
+                 '집계 단위 · n 정의']
         for c, h in enumerate(heads):
             t.write(0, c, h, head)
         t.set_column(0, 0, 6)
@@ -742,6 +784,8 @@ def write_workbook(path, entries, items, values, results, conclusion, names, edi
             t.write(r_i, 22, LEVEL_LABEL[r['level']], red if r['level'] == 'diff' else cell)
             t.write(r_i, 23, r['basis'], cell)
             t.write(r_i, 24, '; '.join(excluded_text(x) for x in r.get('excluded') or []), cell)
+            an = r.get('analysis') or {}
+            t.write(r_i, 25, f"{an.get('unit_shown', '-')} · {an.get('n_meaning', '-')}", cell)
         t.freeze_panes(1, 2)
         v = book.add_worksheet('이미지별 측정값')
         v.write_row(0, 0, ['구분', '파일명'] + [f"{it['order']}. {item_name(it, names)} ({it['unit']})"
@@ -771,8 +815,12 @@ def write_workbook(path, entries, items, values, results, conclusion, names, edi
         d = book.add_worksheet('분석 설계')
         d.set_column(0, 0, 22)
         d.set_column(1, 1, 110)
-        info = [('분석 단위', '이미지 1장 (한 이미지의 같은 순번 값 1개)'),
-                ('짝지음', '없음 · 정상부와 불량부는 서로 다른 이미지 (독립 표본)'),
+        a = (conclusion.get('design') or {}).get('analysis') or analysis_state('unconfirmed', 'unconfirmed')
+        info = [('분석 상태', a['state'] + (' · p값·추론용 신뢰구간·확정 판정 없음 (관찰값만)' if not a['independent'] else '')),
+                ('선택한 설계', DESIGNS.get((conclusion.get('design') or {}).get('design'), '-')),
+                ('집계 단위', a['unit_text']),
+                ('n 정의', a['n_meaning']),
+                ('짝지음·독립성', a['pairing']),
                 ('차이 정의', '불량 − 정상 (단위는 각 항목의 측정 단위)'),
                 ('검정 선택 규칙', '두 쪽 모두 정규 근사 가능 → 웰치 t (등분산 가정 안 함, 평균 차이 CI) · 아니면 만-휘트니 U '
                               '(중앙값 차이 부트스트랩 CI) · 각 쪽 3개 미만이면 추정·검정하지 않음'),
@@ -818,12 +866,16 @@ def save_report(project, entries, items, values, names, edits, reference=None, d
                       difference_definition='불량 − 정상',
                       test=('항목마다 규칙으로 선택: 정규 근사 가능 → 웰치 t(평균 차이 CI), 아니면 만-휘트니(중앙값 차이 '
                             f'부트스트랩 CI) · 각 쪽 {MIN_N}개 이상일 때만'),
-                      design=dict(conclusion.get('design') or {}, unit_of_analysis=DESIGNS.get(design, design),
-                                  independent=design != 'unconfirmed', paired=False,
+                      design=dict(conclusion.get('design') or {},
+                                  selected_design=DESIGNS.get(design, design),
+                                  state=(conclusion['design'].get('analysis') or {}).get('state'),
+                                  unit_of_analysis=(conclusion['design'].get('analysis') or {}).get('unit_text'),
+                                  unit_shown=(conclusion['design'].get('analysis') or {}).get('unit_shown'),
+                                  n_meaning=(conclusion['design'].get('analysis') or {}).get('n_meaning'),
+                                  independent=bool((conclusion['design'].get('analysis') or {}).get('independent')),
+                                  paired=False,
                                   **design_counts(entries, design),
-                                  n_meaning=('사진 수 (독립 단위 미확정: 추론 없음)' if design == 'unconfirmed' else
-                                             '패널 수 (같은 폴더 사진은 패널 평균 하나)' if design == 'folder' else
-                                             '사진 수 (사진마다 다른 패널)'),
+
                                   correction=f'{CORRECTION} (가족: 이 비교의 검정한 항목 전체)', alpha=ALPHA,
                                   verdict_rule=RULE_TEXT,
                                   deltas={r['name']: dict(delta=r.get('delta'), source=r.get('delta_note'), confirmed=r.get('delta_confirmed', False)) for r in results},
