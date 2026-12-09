@@ -96,7 +96,17 @@ class Acceptance(unittest.TestCase):
 
     def setUp(self):
         self.tmp=tempfile.TemporaryDirectory(prefix='분석 검증 ')
-        self.addCleanup(self.tmp.cleanup)
+        def cleanup():
+            # A closed tool's process may still be ending (Windows keeps its log open until then).
+            started=time.monotonic()
+            while True:
+                try:
+                    self.tmp.cleanup();break
+                except PermissionError:
+                    if time.monotonic()-started>20:raise
+                    time.sleep(0.5)
+            if time.monotonic()-started>2:print(f'\n(정리에 {time.monotonic()-started:.1f}초: 닫힌 도구 프로세스가 늦게 끝남)',flush=True)
+        self.addCleanup(cleanup)
         self.root=Path(self.tmp.name)
         self.project=Project.create(self.root,'시료 A #001')
         self.toolmap={t.id:t for t in TOOLS}
@@ -278,6 +288,191 @@ class Acceptance(unittest.TestCase):
                     hub.request_close()
             process.wait(timeout=10)
             self.assertEqual(process.returncode,0)
+
+    def _eds_real_input(self,engine):
+        """EDS input with real mouse clicks and key presses: Edge on Windows (SendInput), Qt elsewhere (xdotool)."""
+        import tkinter as tk
+        import uuid
+        import eds_real_flow as flow
+        from suite.ui import Hub
+        prefs=self.root/f'keys-{engine}'
+        prefs.mkdir()
+        root=tk.Tk()
+        root.geometry('1300x850')
+        report={'engine':engine}
+        env={'EDS_VIEW_TEST':'1'}
+        if engine=='qt':env['EDS_VIEW_ENGINE']='qt'
+        with patch.dict(os.environ,env),patch('suite.core.user_dir',return_value=prefs):
+            hub=Hub(root,self.root)
+            try:
+                root.update()
+                def open_eds():
+                    hub.tool_tree.selection_set('eds')
+                    until(lambda:hub.active and hub.active.tool.id=='eds',10,root.update)
+                    app=hub.active.app
+                    until(lambda:app.loaded or (app.process is None and app.retry.winfo_ismapped()),120,root.update)
+                    self.assertTrue(app.loaded)
+                    return app
+                eds=open_eds()
+                def pump(seconds):
+                    end=time.monotonic()+seconds
+                    while time.monotonic()<end:root.update();time.sleep(0.02)
+                class Driver:
+                    unicode=engine=='edge'
+                    def settle(_,seconds):pump(seconds)
+                    def reenter(_):
+                        hub.show_overview();pump(.5)
+                        self.assertIs(open_eds(),eds);pump(.8)
+                if engine=='edge':
+                    import real_input as ri
+                    def state():
+                        ident=uuid.uuid4().hex
+                        answer=eds.context.with_suffix(f'.test-{ident}.json')
+                        eds.send({'test_state':True,'id':ident})
+                        until(answer.exists,10,root.update)
+                        return json.loads(answer.read_text('utf-8'))['value']
+                    until(lambda:state()['page_seen'],30,root.update)
+                    def fitted():
+                        st=state()
+                        return st['parent_ok'] and st['page_rect'] and all(abs(a-b)<=1 for a,b in zip(st['page_rect'],st['pane_rect']))
+                    until(fitted,10,root.update)
+                    def page(name,timeout=60,**args):
+                        ident=uuid.uuid4().hex
+                        answer=eds.context.with_suffix(f'.test-{ident}.json')
+                        eds.send({'test_page':name,'id':ident,'args':args,'timeout':timeout})
+                        until(answer.exists,timeout+10,root.update)
+                        v=json.loads(answer.read_text('utf-8'))['value']
+                        self.assertNotIn('timeout',v if isinstance(v,dict) else {},(name,args))
+                        return v
+                    origin=lambda:state()['page_rect'][:2]
+                    press=lambda name,times=1:ri.key(name.capitalize() if len(name)>1 else name.upper(),times)
+                    Driver.ctrl=lambda _,letter:ri.key(letter.upper() if len(letter)==1 else letter,ctrl=True)
+                    Driver.shift=lambda _,name,times=1:(ri.key(name,times,shift=True),pump(.05))
+                    Driver.type=lambda _,text:ri.type_text(text)
+                    Driver.key=lambda _,name,times=1:(ri.key(name,times),pump(.05))
+                    def click_at(x,y):ri.click(x,y,pause=0.05)
+                    Driver.set_clipboard_image=lambda _,path:ri.set_clipboard_image(path)
+                    Driver.clear_clipboard=lambda _:ri.clear_clipboard()
+                    Driver.set_clipboard_text=lambda _,t:ri.set_clipboard_text(t)
+                else:
+                    import subprocess
+                    def js(expr):
+                        ident=uuid.uuid4().hex
+                        answer=eds.context.with_suffix(f'.test-{ident}.json')
+                        eds.send({'test_js':expr,'id':ident})
+                        until(answer.exists,20,root.update)
+                        return json.loads(answer.read_text('utf-8'))['value']
+                    def page(name,timeout=60,**args):
+                        js("window.__r=null;pageTest({test:"+json.dumps(name)+",args:"+json.dumps(args)+"}).then(v=>window.__r=JSON.stringify(v),e=>window.__r=JSON.stringify({error:String(e)}));true")
+                        until(lambda:js("window.__r"),timeout,root.update)
+                        return json.loads(js("window.__r"))
+                    origin=lambda:(eds.surface.winfo_rootx(),eds.surface.winfo_rooty())
+                    xd=lambda *a:subprocess.run(['xdotool',*a],check=True)
+                    names={'Backspace':'BackSpace','Enter':'Return','Escape':'Escape','Tab':'Tab','End':'End','Home':'Home',
+                           'Delete':'Delete','Down':'Down','Up':'Up','Right':'Right','Left':'Left'}
+                    Driver.ctrl=lambda _,letter:xd('key','ctrl+'+names.get(letter,letter))
+                    Driver.shift=lambda _,name,times=1:xd('key','--repeat',str(times),'--delay','30','shift+'+names[name])
+                    def x_image(_,path):
+                        subprocess.Popen(['xclip','-selection','clipboard','-t','image/png','-i',str(path)]).wait(5)
+                    Driver.set_clipboard_image=x_image
+                    # no program holds the clipboard any more: a Ctrl+V then brings nothing (as when it is not delivered)
+                    Driver.clear_clipboard=lambda _:subprocess.run(['pkill','-x','xclip'])
+                    Driver.set_clipboard_text=lambda _,t:subprocess.run(['xclip','-selection','clipboard'],input=t.encode())
+                    Driver.type=lambda _,text:xd('type','--delay','40',text)
+                    Driver.key=lambda _,name,times=1:xd('key','--repeat',str(times),'--delay','30',names[name])
+                    def click_at(x,y):xd('mousemove','--sync',str(int(x)),str(int(y)),'click','1')
+                def click(_,selector,index=0):
+                    r=page('rect',selector=selector,index=index)
+                    self.assertNotIn('missing',r,r)
+                    left,top=origin()
+                    click_at(left+(r['x']+min(r['w']/2,40))*r['dpr'],top+(r['y']+r['h']/2)*r['dpr'])
+                    pump(.35)
+                Driver.page=lambda _,name,**args:page(name,**args)
+                Driver.click=click
+                drv=Driver()
+                root.lift();root.focus_force();pump(.5)
+                only=os.environ.get('EDS_FLOW_ONLY')   # diagnosis on older code: one part only
+                if only=='SWAP':
+                    sys.path.insert(0,str(BASE/'modules'/'eds'/'tests'))
+                    import test_capture_ocr as tco,base64
+                    z=[['Si','14','1520','14','14'],['O','8','2210','8','8'],['Fe','26','812','26','26'],['Te','52','410','52','52']]
+                    swap=self.root/'swap.png'
+                    swap.write_bytes(base64.b64decode(tco.CaptureOCR().reported(['Element','At. No.','Netto','Mass\n[%]','Mass Norm.\n[%]','Atom\n[%]','Ref.\n[%]'],
+                        [r+['25',x] for r,x in zip(z,('27','34','31','8'))],[110,70,80,80,110,80,80]).split(',',1)[1]))
+                    flow.swapped_rows(self,drv,report,swap)
+                    return
+                if only=='REOPEN':
+                    sys.path.insert(0,str(BASE/'modules'/'eds'/'tests'))
+                    import test_capture_ocr as tco,base64
+                    conflict=self.root/'conflict.png'
+                    z=[['Si','14','14','21'],['O','8','8','21'],['Fe','26','26','20'],['Te','52','52','17']]
+                    conflict.write_bytes(base64.b64decode(tco.CaptureOCR().reported(['Element','Mass\n[%]','Mass Norm.\n[%]','Atom\n[%]'],
+                        z,[110,80,110,80]).split(',',1)[1]))
+                    if os.environ.get('EDS_FLOW_LATE')=='2':
+                        flow.same_box(self,drv,report,conflict)
+                    elif os.environ.get('EDS_FLOW_LATE')=='1':
+                        flow.late_answers(self,drv,report,'data:image/png;base64,'+base64.b64encode(conflict.read_bytes()).decode())
+                    else:
+                        flow.reopen_unconfirmed(self,drv,report,conflict)
+                    return
+                flow.individual(self,drv,report)
+                page('go',page='compare');pump(.5)
+                flow.compare_page(self,drv,report)
+                flow.detail_keeps_own_sample(self,drv,report)
+                sys.path.insert(0,str(BASE/'modules'/'eds'/'tests'))
+                import test_capture_ocr as tco
+                import base64
+                def png(name,head,rows,widths):
+                    path=self.root/f'{name}.png'
+                    path.write_bytes(base64.b64decode(tco.CaptureOCR().reported(head,rows,widths).split(',',1)[1]))
+                    return path
+                z=[['Si','14','1520','14','14'],['O','8','2210','8','8'],['Fe','26','812','26','26'],['Te','52','410','52','52']]
+                head=['Element','At. No.','Netto','Mass\n[%]','Mass Norm.\n[%]','Atom\n[%]']
+                imgs={'full':png('atom_full',head,[r+[a] for r,a in zip(z,('21','21','20','17'))],[110,70,80,80,110,80]),
+                      'first_only':png('atom_first',head,[r+[a] for r,a in zip(z,('14','','',''))],[110,70,80,80,110,80]),
+                      'last_blank':png('atom_last',head,[r+[a] for r,a in zip(z,('21','21','20',''))],[110,70,80,80,110,80]),
+                      'conflict':png('conflict',['Element','Mass\n[%]','Mass Norm.\n[%]','Atom\n[%]'],
+                                     [[r[0],r[3],r[4],a] for r,a in zip(z,('21','21','20','17'))],[110,80,110,80])}
+                flow.partial_columns(self,drv,report,imgs)
+                swap=png('swap',['Element','At. No.','Netto','Mass\n[%]','Mass Norm.\n[%]','Atom\n[%]','Ref.\n[%]'],
+                         [r+['25',x] for r,x in zip(z,('27','34','31','8'))],[110,70,80,80,110,80,80])
+                flow.swapped_rows(self,drv,report,swap)
+                flow.unclear_rows(self,drv,report,swap)
+                flow.reopen_unconfirmed(self,drv,report,imgs['conflict'])
+                flow.late_answers(self,drv,report,'data:image/png;base64,'+base64.b64encode(imgs['conflict'].read_bytes()).decode())
+                flow.same_box(self,drv,report,imgs['conflict'])
+                if engine=='edge':
+                    from PIL import Image
+                    pdf=BASE/'checks'/'fixtures'/'eds_report_pdf_capture.png'
+                    cut=self.root/'capture_header_cut.png'
+                    Image.open(pdf).crop((0,108,875,250)).save(cut)
+                    plain=self.root/'capture_plain.png'
+                    url=tco.CaptureOCR().reported(['Element','At. No.','Netto','Mass\n[%]','Mass Norm.\n[%]','Atom\n[%]',
+                                                   'abs. error [%]\n(1 sigma)','rel. error [%]\n(1 sigma)'],
+                                                  tco.CaptureOCR.ESPRIT,[110,70,80,80,110,80,130,130])
+                    plain.write_bytes(base64.b64decode(url.split(',',1)[1]))
+                    flow.captures(self,drv,report,pdf,plain,cut)
+                flow.after_reentry(self,drv,report)
+                if engine=='edge':report['focus_log']=state()['focus_log'][-3:]
+            finally:
+                print(f'REAL_INPUT_{engine.upper()} '+json.dumps(report,ensure_ascii=False,default=str),flush=True)
+                with patch('tkinter.messagebox.askyesno',return_value=True):
+                    hub.request_close()
+
+    def test_eds_real_keyboard_in_edge(self):
+        """Edge inside the program (Windows package): real clicks and keys reach element and concentration boxes."""
+        if os.name!='nt':self.skipTest('Edge view: Windows only')
+        sys.path.insert(0,str(BASE/'modules'/'eds'))
+        import edge_view
+        if not edge_view.find_edge():
+            self.skipTest('Edge is not installed')
+        self._eds_real_input('edge')
+
+    def test_eds_real_keyboard_in_qt_view(self):
+        """The other view (Qt, used when Edge is missing): the same real clicks and keys (xdotool on X)."""
+        import shutil
+        if os.name=='nt' or not shutil.which('xdotool'):self.skipTest('real X input not available here')
+        self._eds_real_input('qt')
 
     def test_eds_is_prepared_in_the_background(self):
         """EDS starts hidden once the PC is idle, so opening it shows a ready screen at once."""
@@ -537,7 +732,8 @@ class Acceptance(unittest.TestCase):
                         self.fail(js("JSON.stringify({paste:window.__pasteLog,info:document.querySelector('dialog[open] .capture-info')?.textContent,"
                                      "text:document.querySelector('dialog[open] textarea')?.value,clip:window.__clip,err:$('#error')?.textContent,"
                                      "r:window.__r,cmp:$('#cmp-paste-dialog')?.open,ask:$('#ask-dialog')?.open,page:document.body.dataset.page,"
-                                     "cmptext:$('#cmp-paste-text')?.value,dialogs:[...document.querySelectorAll('dialog[open]')].map(d=>d.id)})"))
+                                     "cmptext:$('#cmp-paste-text')?.value,dialogs:[...document.querySelectorAll('dialog[open]')].map(d=>d.id),"
+                                     "work:$('#paste-dialog').workLog})"))
                 js("go('input');window.__pasteLog=[];document.addEventListener('paste',e=>window.__pasteLog.push({types:[...(e.clipboardData?.types||[])],"
                    "items:[...(e.clipboardData?.items||[])].map(i=>i.kind+':'+i.type),target:e.target?.tagName}),true);"
                    "document.addEventListener('keydown',e=>window.__pasteLog.push({key:e.key,code:e.code,ctrl:e.ctrlKey}),true);true")
@@ -554,7 +750,14 @@ class Acceptance(unittest.TestCase):
                 js("$('#paste-btn').click();$('#paste-text').value='';document.querySelector('#paste-dialog .capture-box').focus();true")
                 command(test_key=True)
                 wait_js(r"/Si\s+46\.74/.test($('#paste-text').value)",120)
-                js("$('#paste-dialog').close()")
+                # Closed, opened and a new capture started in one go: the closed box's cleanup must not hide the new
+                # reading's message nor end its work.
+                import base64 as b64
+                shot='data:image/png;base64,'+b64.b64encode(capture.read_bytes()).decode()
+                self.assertTrue(js("(()=>{const d=$('#paste-dialog');d.close();$('#paste-btn').click();d.capture(dataURLBlob('"+shot+"'));"
+                                   "const i=d.querySelector('.capture-info');return !i.hidden&&i.textContent.includes('읽는 중')})()"),
+                                js("JSON.stringify($('#paste-dialog').workLog)"))
+                wait_js(r"/Si\s+46\.74/.test($('#paste-text').value)",120)
                 # 3. The button that reads this PC's clipboard without Ctrl+V.
                 if os.name!='nt':  # no Windows clipboard here: the page gets what the local server would return
                     import base64
@@ -562,8 +765,12 @@ class Acceptance(unittest.TestCase):
                     js("window.__clipData=[{kind:'image',image:'"+url+"'},{kind:'text',text:'Si\\t40\\r\\nO\\t60\\r\\n'}];"
                        "const realApi=api;api=async(a,p)=>a==='clipboard'?window.__clipData.shift():realApi(a,p);true")
                 if True:
-                    js("$('#paste-btn').click();$('#paste-text').value='';document.querySelector('#paste-dialog .capture-clip').click();true")
+                    # Closed and opened again at once: the closed session's cleanup (the dialog's 'close' event
+                    # comes later, as its own task) must not end the new session's work (CI run 48053693823).
+                    js("$('#paste-dialog').close();$('#paste-btn').click();$('#paste-text').value='';"
+                       "document.querySelector('#paste-dialog .capture-clip').click();true")
                     wait_js(r"/O\s+53\.26/.test($('#paste-text').value)",120)
+                    self.assertEqual(js(r"$('#paste-dialog').workLog.filter(w=>/^\d+:clipboard/.test(w)).length"),1)
                     js("$('#paste-dialog').close()")
                     set_clipboard('Si\t40\r\nO\t60\r\n',table)
                     js("$('#paste-btn').click();$('#paste-text').value='';document.querySelector('#paste-dialog .capture-clip').click();true")
@@ -1020,8 +1227,13 @@ class Acceptance(unittest.TestCase):
 
 from test_data_analysis import MeasurementAnalysis, MeasurementPanel
 from test_comparison import ComparisonMath, OverlayComparison, OverlayPairRules, GroupComparison, GroupComparisonScreen
-from test_metrology import MetrologyGeometry, MetrologyWorkflow, GreenMarkerCalibration
+from test_metrology import MetrologyGeometry, MetrologyWorkflow, GreenMarkerCalibration, SourceProtection
+from test_data_accuracy import (SameNameImages, GroupReadings, EDSColumnsAndReports, StatisticsInput, SixteenBitImages,
+                                OutputsKeepEarlierFiles, StandaloneOCRExcel, GroupReadingsAccounted, StatisticsDecimals,
+                                ReadingStates, PlacementBoundaries)
 from test_user_flow import Verdicts, CaseResults, HubFlow, NoReferenceCycles, Warmup
 
 if __name__=='__main__':
+    import faulthandler
+    faulthandler.dump_traceback_later(20*60,repeat=True)   # a check stuck for 20 minutes shows where it is
     unittest.main(verbosity=2)

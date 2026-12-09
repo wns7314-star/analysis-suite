@@ -496,6 +496,167 @@ class OverlayPairRules(unittest.TestCase):
             self.assertEqual((r['a_value'],r['b_value'],r['difference'],r['match']),(30,51,21,'user'),offset)
             self.assertEqual(rows[1].a is not None and rows[1].b is None,True)               # 50 px still alone
 
+    def test_reimport_does_not_bring_back_or_copy_placed_pairs(self):
+        """A50→B51 확정 후 ‘직접 측정 기록’을 여러 번 다시 가져와도 화면·CSV·JSON·통합 보고서에 한 번만."""
+        sys.path.insert(0,str(BASE/'modules/metrology'))
+        from measure_io import export,load_raster
+        from types import SimpleNamespace
+        from suite import case_results as cr
+        from openpyxl import load_workbook
+        root=tk.Tk();root.geometry('1400x900')
+        try:
+            folder=self.dir/'reimport';project=Project.create(folder,'재가져오기')
+            project.add_inputs(self.paths)
+            one=Scale.make('bar',[(0,0),(100,0)],100,'nm')
+            for path,lines in ((self.paths[0],[(CD,'가로',[(10,100),(40,100)]),(CD,'가로',[(10,150),(60,150)])]),
+                               (self.paths[1],[(CD,'가로',[(10,150),(61,150)])])):
+                raster,digest,_=load_raster(path,0)
+                export(project,path,0,digest,raster,SimpleNamespace(scale=one,dirty=False,rows=lines,footer={}))
+            hub=Hub(root,folder)
+            try:
+                hub.tool_tree.selection_set('comparison');root.update()
+                app=hub.active.app;app.show_pair();root.update()
+                p=app.pair
+                p.nudge(-p.offset[0],-p.offset[1]);root.update()
+                table=lambda:[p.table.item(k,'values') for k in p.table.get_children()]
+                p.import_records();root.update()
+                self.assertEqual([v[1:4] for v in table()],[('30 nm','-','-'),('50 nm','51 nm','+1')])
+                p.table.selection_set(('2',));p.pair_rows();root.update()          # the user confirms A50→B51
+                before=table()
+                for _ in range(3):
+                    p.import_records();root.update()
+                    self.assertEqual(table(),before)
+                saved=p.save()
+                record=json.loads((saved/'겹쳐비교기록.json').read_text('utf-8'))
+                pairs=[(t['a_value'],t['b_value'],t['match']) for t in record['measurements']]
+                self.assertEqual(pairs,[(30,None,''),(50,51,'user')])
+                with (saved/'측정값_비교.csv').open(encoding='utf-8-sig') as f:
+                    self.assertEqual(len(list(csv.reader(f)))-1,2)
+                sheet=load_workbook(cr.build_report(project))['두 장 겹쳐 비교']
+                listed=[[c.value for c in row][:4] for row in sheet.iter_rows(min_row=6,max_row=9)]
+                self.assertEqual([r for r in listed if r[0]],[['1','가로','30 nm','-'],['2','가로','50 nm','51 nm']])
+                # undo the pair: two single rows, and importing again does not bring the pair back
+                p.table.selection_set(('2',));p.unpair_rows();root.update()
+                before=table()
+                p.import_records();root.update()
+                self.assertEqual(table(),before)
+                self.assertEqual([v[1:3] for v in table()],[('30 nm','-'),('50 nm','-'),('-','51 nm')])
+            finally:
+                with patch('tkinter.messagebox.askyesno',return_value=True):hub.request_close()
+        finally:
+            try:root.destroy()
+            except tk.TclError:pass
+
+    def test_reimport_keeps_other_measurements_at_the_same_place(self):
+        """같은 좌표의 가로 30 px만 직접 확정 → 다시 가져와도 세로 20 px는 남음 (측정 기록·행 단위로 판단)."""
+        from types import SimpleNamespace
+        srt=lambda x:sorted(x,key=repr)
+        a,b=self.pics()
+        key=lambda pic:(pic.digest,1,pic.image.size)
+        same=[[10,100],[40,120]]                                   # one pair of points, measured twice
+        recA=[SimpleNamespace(rows=[dict(mode=CD,axis='가로',points=same),dict(mode=CD,axis='세로',points=same)])]
+        recB=[SimpleNamespace(rows=[dict(mode=CD,axis='가로',points=same),dict(mode=CD,axis='세로',points=same)])]
+        records={key(a):recA,key(b):recB}
+        rows=self.pc.rows_from_records(records,a,b)
+        vals=lambda rs:srt((r['a_value'],r['b_value'],r['axis_a'],r['axis_b']) for r in (self.pc.compare_row(x,a,b) for x in rs))
+        self.assertEqual(len(rows),4)                              # two measurements at one place → user decides
+        # the user pairs A 가로 with B 가로 by hand
+        ia=next(i for i,r in enumerate(rows) if r.a and r.axis_a=='가로')
+        ib=next(i for i,r in enumerate(rows) if r.b and r.b_axis=='가로')
+        rows=self.pc.join(rows,ia,ib)
+        for n in range(3):                                           # import again, several times
+            fresh=self.pc.rows_from_records(records,a,b,taken=self.pc.taken_lines(rows))
+            rows=[r for r in rows if not r.auto]+fresh
+            got=vals(rows)
+            self.assertEqual(got,srt([(30,30,'가로','가로'),(20,20,'세로','세로')]),n)
+        # records listed in another order: still each measurement once
+        recA[0].rows.reverse();recB[0].rows.reverse()
+        fresh=self.pc.rows_from_records(records,a,b,taken=self.pc.taken_lines(rows))
+        rows=[r for r in rows if not r.auto]+fresh
+        self.assertEqual(vals(rows),srt([(30,30,'가로','가로'),(20,20,'세로','세로')]))
+        # undo the pair: the two 가로 come back as single rows, never twice
+        k=next(i for i,r in enumerate(rows) if r.match=='user')
+        rows=self.pc.split(rows,k)
+        fresh=self.pc.rows_from_records(records,a,b,taken=self.pc.taken_lines(rows))
+        rows=[r for r in rows if not r.auto]+fresh
+        self.assertEqual(srt((r.a is not None,r.b is not None,r.axis_a if r.a else r.b_axis) for r in rows),
+                         srt([(True,False,'가로'),(False,True,'가로'),(True,True,'세로')]))
+        project=Project.create(self.dir/'same-place','같은 좌표')
+        _,_,table=self.pc.save_pair(project,a,b,1.0,(0,0),rows,76.5,'')
+        self.assertEqual(srt((t['a_value'],t['b_value'],t['axis_a']) for t in table),
+                         srt([(30,None,'가로'),(None,30,'가로'),(20,20,'세로')]))
+
+    def test_screen_reimport_with_two_measurements_at_one_place(self):
+        """화면: 같은 좌표의 가로 30·세로 20 — 가로만 직접 짝지은 뒤 여러 번 다시 가져와도 세로가 남고 중복 없음."""
+        sys.path.insert(0,str(BASE/'modules/metrology'))
+        from measure_io import export,load_raster
+        from types import SimpleNamespace
+        root=tk.Tk();root.geometry('1400x900')
+        try:
+            folder=self.dir/'same-screen';project=Project.create(folder,'같은 좌표 화면')
+            project.add_inputs(self.paths)
+            one=Scale.make('bar',[(0,0),(100,0)],100,'nm')
+            for path in self.paths:
+                raster,digest,_=load_raster(path,0)
+                lines=[(CD,'가로',[(10,100),(40,120)]),(CD,'세로',[(10,100),(40,120)])]
+                export(project,path,0,digest,raster,SimpleNamespace(scale=one,dirty=False,rows=lines,footer={}))
+            hub=Hub(root,folder)
+            try:
+                hub.tool_tree.selection_set('comparison');root.update()
+                app=hub.active.app;app.show_pair();root.update()
+                p=app.pair
+                p.nudge(-p.offset[0],-p.offset[1]);root.update()
+                table=lambda:sorted((v[0],v[1],v[2],v[3]) for v in (p.table.item(k,'values') for k in p.table.get_children()))
+                p.import_records();root.update()
+                self.assertEqual(len(p.table.get_children()),4)                 # two at one place: the user decides
+                ia=next(str(i+1) for i,r in enumerate(p.rows) if r.a and r.axis_a=='가로')
+                ib=next(str(i+1) for i,r in enumerate(p.rows) if r.b and r.b_axis=='가로')
+                p.table.selection_set((ia,ib));p.pair_rows();root.update()
+                want=sorted([('가로','30 nm','30 nm','+0'),('세로','20 nm','20 nm','+0')])
+                for _ in range(3):
+                    p.import_records();root.update()
+                    self.assertEqual(table(),want)
+                self.assertEqual(sorted(r.match for r in p.rows),['position','user'])
+                saved=p.save()
+                record=json.loads((saved/'겹쳐비교기록.json').read_text('utf-8'))
+                self.assertEqual(sorted((t['axis'],t['a_value'],t['b_value'],t['match']) for t in record['measurements']),
+                                 [('가로',30,30,'user'),('세로',20,20,'position')])
+                with (saved/'측정값_비교.csv').open(encoding='utf-8-sig') as f:
+                    self.assertEqual(len(list(csv.reader(f)))-1,2)
+            finally:
+                with patch('tkinter.messagebox.askyesno',return_value=True):hub.request_close()
+        finally:
+            try:root.destroy()
+            except tk.TclError:pass
+
+    def test_slides_hold_every_overlay_row(self):
+        """여섯 번째 이후 측정도 PPT에: 6번째가 가장 큰 변화인 7개 측정 → 전체 행·사유가 다음 슬라이드에."""
+        from suite import case_results as cr
+        from suite.case_pptx import build_pptx
+        from pptx import Presentation
+        a,b=self.pics()
+        rows=[self.pc.PairRow('가로',[[10,20*k],[40,20*k]],[[10,20*k],[41,20*k]]) for k in range(1,6)]
+        rows.append(self.pc.PairRow('가로',[[10,130],[40,130]],[[10,130],[70,130]]))          # #6: +100%
+        rows.append(self.pc.PairRow('가로',[[10,150],[40,150]],[[10,150],[10,170]],axis_b='세로'))  # #7: not comparable
+        project=Project.create(self.dir/'ppt7','여러 측정')
+        self.pc.save_pair(project,a,b,1.0,(0,0),rows,76.5,'')
+        record=cr.overlay_records(project)[-1]
+        self.assertIn('#6 +100.0%',cr.overlay_summary(record))
+        deck=Presentation(build_pptx(project))
+        def tables(title):
+            out=[]
+            for sl in deck.slides:
+                if any(sh.has_text_frame and title in sh.text_frame.text for sh in sl.shapes):
+                    out+=[[c.text for c in r.cells] for sh in sl.shapes if sh.has_table for r in list(sh.table.rows)[1:]]
+            return out
+        full=tables('같은 위치 두 장 비교 · 측정값 전체')
+        self.assertEqual([r[0] for r in full],[str(k) for k in range(1,8)])
+        self.assertEqual(full[5][2:6],['30 px','60 px','+30','+100.0%'])
+        self.assertEqual(full[6][4:7],['-','-','측정 방향이 달라 비교할 수 없음 (A 가로 · B 세로)'])
+        self.assertEqual(full,cr.overlay_rows(record))
+        main=' '.join(sh.text_frame.text for sl in deck.slides for sh in sl.shapes if sh.has_text_frame)
+        self.assertIn('측정 7개 중 5개만 표시',main)
+
     def test_screen_shows_the_same_verdict(self):
         root=tk.Tk();root.geometry('1400x900')
         try:
@@ -581,7 +742,7 @@ class GroupComparison(unittest.TestCase):
                 self.assertGreater(values[i][second]['value'],290)
                 self.assertGreater(values[i][third]['value'],80)
             self.assertAlmostEqual(values[4][second]['value'],338.5)  # µm → nm
-            names={first:'CD',second:'Depth',third:'Taper'}
+            names={items[0]['id']:'CD',items[1]['id']:'Depth',items[2]['id']:'Taper'}
             results,c=gc.analyze(entries,items,values,names,{})
             by={r['name']:r for r in results}
             self.assertEqual(by['Depth']['level'],'diff')
@@ -596,7 +757,8 @@ class GroupComparison(unittest.TestCase):
             extra=next(r for r in results if r['name'] not in names.values())
             self.assertEqual(extra['level'],'na')              # only in one defect image: not compared
             # The user's corrections: one wrong reading fixed, one value left out.
-            edits={gc.edit_key(entries[3],second):301.0,gc.edit_key(entries[4],second):None}
+            edits={}
+            gc.set_edit(edits,entries[3],items[1],values,3,301.0);gc.set_edit(edits,entries[4],items[1],values,4,None)
             results,c=gc.analyze(entries,items,values,names,edits)
             depth=next(r for r in results if r['name']=='Depth')
             self.assertEqual((depth['normal']['n'],depth['defect']['n']),(3,2))
@@ -652,7 +814,7 @@ class GroupComparison(unittest.TestCase):
             entries[-1]['detections'][0]['review']=True             # an unsure reading makes a big difference
             items,values,_=gc.align(entries)
             key=items[0]['key']
-            results,c=gc.analyze(entries,items,values,{key:'CD'},{})
+            results,c=gc.analyze(entries,items,values,{items[0]['id']:'CD'},{})
             r=results[0]
             self.assertEqual(r['defect']['n'],3)
             self.assertNotIn(180.0,r['defect_values'])
@@ -660,13 +822,13 @@ class GroupComparison(unittest.TestCase):
             self.assertEqual([(x['file'],x['value'],x['reason']) for x in r['excluded']],[('불량_3.png',180.0,'판독 확인 전')])
             self.assertTrue(any('확인되지 않은 판독값 1개는 비교에서 뺐습니다' in n and '불량_3.png' in n for n in c['notes']))
             # The user checks the picture and confirms the same value → included, recalculated.
-            confirmed={gc.edit_key(entries[-1],key):180.0}
-            r=gc.analyze(entries,items,values,{key:'CD'},confirmed)[0][0]
+            confirmed={};gc.set_edit(confirmed,entries[-1],items[0],values,len(entries)-1,180.0)
+            r=gc.analyze(entries,items,values,{items[0]['id']:'CD'},confirmed)[0][0]
             self.assertEqual((r['defect']['n'],r['excluded']),(4,[]))
             self.assertIn(180.0,r['defect_values'])
             # …or corrects it to what the picture shows.
-            fixed={gc.edit_key(entries[-1],key):100.2}
-            r=gc.analyze(entries,items,values,{key:'CD'},fixed)[0][0]
+            fixed={};gc.set_edit(fixed,entries[-1],items[0],values,len(entries)-1,100.2)
+            r=gc.analyze(entries,items,values,{items[0]['id']:'CD'},fixed)[0][0]
             self.assertEqual(r['defect']['n'],4);self.assertIn(100.2,r['defect_values'])
 
     def test_same_headline_numbers_and_exclusions_in_excel_and_slides(self):
@@ -680,7 +842,7 @@ class GroupComparison(unittest.TestCase):
             entries+=[entry('defect',f'불량_{i}.png',[(v,'nm',400,120)],t) for i,v in enumerate((100.0,110.0,120.0,300.0))]
             entries[-1]['detections'][0]['review']=True
             items,values,ref=gc.align(entries)
-            folder,results,c=gc.save_report(project,entries,items,values,{items[0]['key']:'CD'},{},ref)
+            folder,results,c=gc.save_report(project,entries,items,values,{items[0]['id']:'CD'},{},ref)
             book=load_workbook(folder/'정상불량_측정값_비교.xlsx')
             self.assertEqual(book['결론']['A3'].value,c['headline'])
             sheet=book['항목별 비교']
@@ -726,7 +888,7 @@ class GroupComparison(unittest.TestCase):
             for e in unsure:e['detections'][0]['review']=True
             entries+=unsure
             items,values,ref=gc.align(entries)
-            folder,results,c=gc.save_report(project,entries,items,values,{items[0]['key']:'CD'},{},ref)
+            folder,results,c=gc.save_report(project,entries,items,values,{items[0]['id']:'CD'},{},ref)
             self.assertEqual((results[0]['defect']['n'],len(results[0]['excluded'])),(3,12))
             sheet=load_workbook(cr.build_report(project))['여러장 비교 제외값']
             listed=[[c.value for c in row] for row in sheet.iter_rows(min_row=4)]
@@ -746,7 +908,7 @@ class GroupComparison(unittest.TestCase):
             project=Project.create(t,'여러장 비교')
             entries=self.cases(t)
             items,values,ref=gc.align(entries)
-            names={items[1]['key']:'Depth'}
+            names={items[1]['id']:'Depth'}
             folder,results,c=gc.save_report(project,entries,items,values,names,{},ref)
             self.assertEqual({p.name for p in folder.iterdir()},{'그룹비교기록.json','정상불량_측정값_비교.xlsx','항목별_비교.png'})
             from openpyxl import load_workbook

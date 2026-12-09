@@ -120,6 +120,11 @@ class App:
             self.var[key] = v
             ttk.Entry(line, textvariable=v, width=4).pack(side="left", padx=2)
             v.trace_add("write", lambda *_: self.invalidate_input())
+        ttk.Label(line, text="소수점").pack(side="left", padx=(8, 0))
+        self.var["decimal"] = tk.StringVar(inner, value="자동")
+        decimal = ttk.Combobox(line, textvariable=self.var["decimal"], values=("자동", ".", ","), width=4, state="readonly")
+        decimal.pack(side="left", padx=2)
+        self.var["decimal"].trace_add("write", lambda *_: self.invalidate_input())
         ttk.Button(line, text="구조 읽기", command=self.load).pack(side="right")
         self.cols = ttk.Treeview(
             inner,
@@ -576,11 +581,12 @@ class App:
         if not names:
             self.status.set("원본 시트를 선택하세요.")
             return
+        decimal = None if self.var["decimal"].get() == "자동" else self.var["decimal"].get()  # read here, not in the worker
         self.job(
             lambda check: (
                 json_records(paths)
                 if paths[0].suffix.lower() == ".json"
-                else read_table(paths[0], names, *params)
+                else read_table(paths[0], names, *params, decimal=decimal)
             ),
             self.loaded,
             "데이터 구조를 읽고 있습니다…",

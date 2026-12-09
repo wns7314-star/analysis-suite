@@ -5,6 +5,13 @@ BUILD_WINDOWS.cmd
 CHECK_WINDOWS.cmd
 README.md
 SOURCE_FILES.txt
+checks/eds_real_flow.py
+checks/fixtures/eds_report_pdf_capture.png
+checks/fixtures/eds_report_table.pdf
+checks/fixtures/make_pdf_capture.py
+checks/mutation_child.py
+checks/mutations.py
+checks/real_input.py
 checks/samples/Comparison/A_Normal.png
 checks/samples/Comparison/B_Defect.png
 checks/samples/DIDOV/generate.py
@@ -14,8 +21,11 @@ checks/samples/DIDOV/process.csv
 checks/samples/ZEISS_Scale_Test_200um.png
 checks/selfcheck.py
 checks/test_comparison.py
+checks/test_data_accuracy.py
 checks/test_data_analysis.py
 checks/test_metrology.py
+checks/test_mutation_harness.py
+checks/test_packaging.py
 checks/test_user_flow.py
 modules/comparison/comparison_data.py
 modules/comparison/group_compare.py
@@ -106,6 +116,7 @@ suite/guides.py
 suite/panels.py
 suite/preview.py
 suite/report.py
+suite/safe_output.py
 suite/theme.py
 suite/ui.py
 suite/warmup.py

@@ -1,0 +1,275 @@
+"""Do the data-accuracy checks catch the errors they are meant to catch?
+
+Each mutation puts one known error back into a copy of the program (protection removed, values linked by file
+name, confirmations keyed by order number T1/T2, EDS headers ignored, panels counted as independent, the last
+PPT row dropped, 16-bit pictures clipped, moved dimension lines matched by place) and runs the checks written
+for it: every one of them must fail.  The working tree itself is never changed.
+
+    python checks/mutations.py            → one line per mutation, exit code 1 if a mutation went unnoticed
+"""
+from __future__ import annotations
+
+import os
+import json
+import time
+import shutil
+import subprocess
+import sys
+import tempfile
+from pathlib import Path
+
+BASE = Path(__file__).resolve().parents[1]
+
+MUTATIONS = [
+    ("원본 보호 제거", "suite/safe_output.py",
+     "    for original in originals:\n        if same_file(target, original):",
+     "    for original in []:\n        if same_file(target, original):",
+     ["test_metrology.SourceProtection"]),
+    ("파일명만으로 연결", "suite/case_results.py",
+     "        target = None\n        if record.get(\"path\") and record.get(\"sha256\"):",
+     "        target = next((k for k, p in keys.items() if p.name.casefold() == str(record.get('name', '')).casefold()), None)\n"
+     "        if False:",
+     ["test_data_accuracy.SameNameImages"]),
+    ("확인 키를 T1/T2 순번으로", "modules/comparison/group_compare.py",
+     "    cell = values[i].get(item['key']) if i < len(values) else None\n    if cell and cell.get('id'):\n        return cell['id']",
+     "    return entry['path'] + '|' + item['key']\n    cell = None\n    if cell and cell.get('id'):\n        return cell['id']",
+     ["test_data_accuracy.GroupReadings.test_reference_change_keeps_depth_correction_on_depth"]),
+    ("확인 항목 검사 생략", "modules/comparison/group_compare.py",
+     "    if edit.get('item') == item['id'] or edit.get('item') in item.get('members', ()):",
+     "    if True:",
+     ["test_data_accuracy.GroupReadings.test_confirmation_does_not_follow_a_reading_into_another_item"]),
+    ("함께 이동한 치수선을 확인 없이 승인 (비교 도구)", "modules/ocr/measurement_ocr_v2.py",
+     "                detection.review_required = detection.review_required or moved_review\n",
+     "",
+     ["test_data_accuracy.GroupReadings.test_dimension_lines_moved_together_keep_order_or_ask"]),
+    ("EDS 머리글 순서 무시", "modules/eds/eds_engine.py",
+     "    if role in row: row[role]=value",
+     "    pass\n   for role,value in zip(('element',*FIELDS),values): row[role]=value",
+     ["test_data_accuracy.EDSColumnsAndReports.test_named_columns_follow_their_headers"]),
+    ("EDS 최대 변화를 첫 불량부만", "suite/case_results.py",
+     "    for comp in data.get(\"comparisons\") or []:\n        for item in comp.get(\"rows\") or []:",
+     "    for comp in (data.get(\"comparisons\") or [])[:1]:\n        for item in comp.get(\"rows\") or []:",
+     ["test_data_accuracy.EDSColumnsAndReports.test_overview_takes_every_defect_and_slides_hold_every_row"]),
+    ("PPT 마지막 행 생략", "suite/case_pptx.py",
+     "                for page, chunk in _chunks(rows, TABLE_ROWS):   # every element, over as many slides as it takes",
+     "                for page, chunk in _chunks(rows[:-1], TABLE_ROWS):   # every element, over as many slides as it takes",
+     ["test_data_accuracy.EDSColumnsAndReports.test_overview_takes_every_defect_and_slides_hold_every_row"]),
+    ("패널을 독립으로 계산", "modules/statistics_tool/data_stats.py",
+     "    if lot and mode == GROUP:\n        lot_conditions, lot_units = defaultdict(set), defaultdict(set)",
+     "    if False:\n        lot_conditions, lot_units = defaultdict(set), defaultdict(set)",
+     ["test_data_accuracy.StatisticsInput.test_condition_assigned_per_lot_is_compared_per_lot"]),
+    ("순위 검정을 평균 차이로 보고", "modules/statistics_tool/data_verdict.py",
+     "    rank_test = test.get(\"compares\") == \"순위·분포\" or \"Kruskal\" in str(r.get(\"method\", \"\"))",
+     "    rank_test = False",
+     ["test_data_accuracy.StatisticsInput.test_rank_test_on_equal_means_is_worded_as_ranks"]),
+    ("소수점 쉼표 추정", "modules/statistics_tool/data_input.py",
+     "    if unclear:\n        raise AmbiguousNumbers(",
+     "    if False:\n        raise AmbiguousNumbers(",
+     ["test_data_accuracy.StatisticsInput.test_decimal_comma_and_duplicate_headings"]),
+    ("중복 머리글 합치기", "modules/statistics_tool/data_input.py",
+     "        names0 = [n if counts[n] == 1 else tagged(n, f\"{column_letter(j)}열\") for j, n in enumerate(names0)]",
+     "        names0 = list(names0)",
+     ["test_data_accuracy.StatisticsInput.test_decimal_comma_and_duplicate_headings"]),
+    ("예제 경로를 이스케이프로", "SOURCE_FILES.txt",
+     "modules/statistics_tool/examples/예제1_정상불량_CD비교.csv\n",
+     "\"modules/statistics_tool/examples/\\354\\230\\210\\354\\240\\2341_CD.csv\"\n",
+     ["test_packaging.PackageList.test_list_ships_every_required_file_under_its_real_name"]),
+    ("필수 파일 하나 빼기", "SOURCE_FILES.txt",
+     "시작하기.html\n", "",
+     ["test_packaging.PackageList.test_list_ships_every_required_file_under_its_real_name"]),
+    ("기존 원본값 폴더 삭제", "modules/image/excel_image_organizer_final_ux.py",
+     "    lossless_dir_name = f\"{output.stem}_원본값_{time.strftime('%Y%m%d_%H%M%S')}_{run_id}\"",
+     "    lossless_dir_name = f\"{output.stem}_원본값\"",
+     ["test_data_accuracy.OutputsKeepEarlierFiles.test_image_excel_never_removes_an_earlier_copy_folder"]),
+    ("단독 OCR 해시 검사 제거", "modules/ocr/measurement_ocr_v2.py",
+     "    changed = changed_originals(selected)\n", "    changed = set()\n",
+     ["test_data_accuracy.StandaloneOCRExcel.test_changed_original_gets_neither_new_picture_nor_old_values",
+      "test_data_accuracy.ReadingStates.test_changed_original_has_one_state_in_every_sheet_and_does_not_block_units"]),
+    ("단독 OCR 위치만 매칭", "modules/ocr/measurement_ocr_v2.py",
+     "        plan = place_unnamed(unnamed, pool)\n", "        plan = Placement()\n",
+     ["test_data_accuracy.StandaloneOCRExcel.test_moved_lines_keep_their_order_or_ask"]),
+    ("그룹 판독 누락 (칸을 못 찾은 판독 버림)", "modules/ocr/measurement_ocr_v2.py",
+     "            if column is None:\n                column = ExportColumn(key=f\"E{len(extra_columns) + 1}\", display_order=0, x_norm=here[0],",
+     "            if column is None:\n                continue\n                column = ExportColumn(key=f\"E{len(extra_columns) + 1}\", display_order=0, x_norm=here[0],",
+     ["test_data_accuracy.GroupReadingsAccounted"]),
+    ("EDS 공통 상태 불일치", "suite/case_results.py",
+     "item.get(\"presence\") in (\"both\", None)", "item.get(\"presence\") == \"common\"",
+     ["test_data_accuracy.EDSColumnsAndReports.test_overview_takes_every_defect_and_slides_hold_every_row"]),
+    ("소수점 선택과 다른 표기를 변환", "modules/statistics_tool/data_input.py",
+     "            if wrong:\n                unclear.append(f\"{k}: 소수점을 ,로 골랐지만",
+     "            if False:\n                unclear.append(f\"{k}: 소수점을 ,로 골랐지만",
+     ["test_data_accuracy.StatisticsDecimals.test_mixed_marks_are_asked_not_averaged"]),
+    ("중복 열 이름 뒤에 표시(단위 잃음)", "modules/statistics_tool/data_input.py",
+     "    return f\"{name[:m.start()]} · {tag}{name[m.start():]}\" if m else f\"{name} · {tag}\"",
+     "    return f\"{name} · {tag}\"",
+     ["test_data_accuracy.StatisticsDecimals.test_duplicate_heading_keeps_its_unit_and_workbook_numbers_stay"]),
+    ("16비트를 잘라서 변환", "modules/image/excel_image_organizer_final_ux.py",
+     "    if image.mode not in HIGH_BIT_MODES:\n        return image,",
+     "    if True:\n        return image,",
+     ["test_data_accuracy.SixteenBitImages"]),
+    ("근접 치수 순서 역전 (이동 보정 없이 가까운 칸)", "modules/ocr/measurement_ocr_v2.py",
+     "                shifts.add((round(cx - ax, 6), round(cy - ay, 6)))",
+     "                pass",
+     ["test_data_accuracy.ReadingStates.test_near_dimensions_keep_their_order"]),
+    ("정확한 이름 매칭 덮어쓰기", "modules/ocr/measurement_ocr_v2.py",
+     "        unnamed = [d for d in detections if not point_name_key(d.point_name)]",
+     "        unnamed = list(detections)",
+     ["test_data_accuracy.ReadingStates.test_exact_names_win_over_a_position_shift",
+      "test_data_accuracy.ReadingStates.test_names_reserved_first_and_unnamed_points_never_share_a_column"]),
+    ("확인 상태 누락 (승인 전 판독을 값으로)", "suite/case_results.py",
+     "            elif hit[0][\"state\"] != \"승인\":   # 3)",
+     "            elif False:   # 3)",
+     ["test_data_accuracy.ReadingStates.test_integrated_excel_and_slides_use_only_approved_readings"]),
+    ("소수점 앞 0 무시 (0,125를 천 단위로)", "modules/statistics_tool/data_input.py",
+     "GROUPED = re.compile(r\"^\\s*[+-]?[1-9]\\d{0,2}(?:,\\d{3})+",
+     "GROUPED = re.compile(r\"^\\s*[+-]?\\d{1,3}(?:,\\d{3})+",
+     ["test_data_accuracy.StatisticsDecimals.test_nd_does_not_skip_the_check_and_a_leading_zero_is_a_decimal"]),
+    ("단위와 표시 이름 혼동 (자리 표시를 단위처럼)", "modules/statistics_tool/data_input.py",
+     "    return f\"{name[:m.start()]} · {tag}{name[m.start():]}\" if m else f\"{name} · {tag}\"",
+     "    return f\"{name} [{tag}]\"",
+     ["test_data_accuracy.StatisticsDecimals.test_units_come_from_the_heading_as_written"]),
+    ("ZIP 누락 (런타임·런처 확인 생략)", "tools/build_windows.py",
+     "        for name in RUNTIME_REQUIRED:\n            data = read(name)",
+     "        for name in ():\n            data = read(name)",
+     ["test_packaging.FinalZip.test_whole_zip_passes_and_any_missing_piece_fails_by_name"]),
+    ("템플릿 보정 생략 (템플릿 열은 위치 그대로)", "modules/ocr/measurement_ocr_v2.py",
+     "        pool = [c for c in columns + extra_columns if not c.point_name and c.key not in used_keys]",
+     "        pool = [c for c in extra_columns if not c.point_name and c.key not in used_keys]",
+     ["test_data_accuracy.ReadingStates.test_near_dimensions_keep_their_order_with_an_unnamed_template"]),
+    ("보고 시 원본 재검증 생략", "suite/case_results.py",
+     "            verify_current(rows, image_inputs(project) if images is None else images)\n",
+     "",
+     ["test_data_accuracy.ReadingStates.test_original_replaced_after_saving_leaves_every_report"]),
+    ("행 번호만으로 승인 복구", "suite/case_results.py",
+     "            cands = [c for c in ident if c.get(\"row_id\") == row[\"row_id\"]]",
+     "            cands = [c for c in ident if c[\"line\"] == row[\"line\"]]",
+     ["test_data_accuracy.ReadingStates.test_reordered_rows_keep_their_own_originals"]),
+
+    ("중복 이름 중 첫 점 승인", "modules/ocr/measurement_ocr_v2.py",
+     "        if len(members) == 1:\n            unique.extend(members)\n            continue\n",
+     "        unique.append(members[0])\n        members = members[1:]\n        if not members:\n            continue\n",
+     ["test_data_accuracy.ReadingStates.test_a_name_used_twice_in_one_image_is_never_approved"]),
+    ("편집값으로 다른 원본 후보 선택", "suite/case_results.py",
+     '            cands = [c for c in ident if c.get("row_id") == row["row_id"]]\n        else:\n            if by_name[row["file"].casefold()] > 1:\n                demote("이전 형식 · 같은 파일명의 원본이 여럿이라 어느 것인지 모름 · 재확인")\n                continue\n            cands = [c for c in ident if c["name"].casefold() == row["file"].casefold()]\n        if len(cands) != 1:\n            demote("행을 원본 기록에 연결할 수 없음 (" + ("기록 없음" if not cands else "기록이 여럿") + ") · 재확인")\n            continue\n        c = cands[0]\n        if c["name"].casefold() != row["file"].casefold():\n            demote("행 ID의 원본과 파일명이 다름 · 재확인")\n            continue\n        row["source"] = dict(path=c["path"], sha256=c["sha256"], frame=c["frame"])\n        readings = [st for st in by_source.get(f"{c[\'path\']}|{c[\'sha256\']}", [])\n                    if not row.get("has_row_ids") or st.get("row_id") == row["row_id"]]',
+     '            cands = [c for c in ident if c["name"].casefold() == row["file"].casefold() and all(any(st["header"] == h and st["value"] == v for st in by_source.get(c["path"] + "|" + c["sha256"], [])) for h, (v, _) in row["values"].items())]\n        else:\n            if by_name[row["file"].casefold()] > 1:\n                demote("이전 형식 · 같은 파일명의 원본이 여럿이라 어느 것인지 모름 · 재확인")\n                continue\n            cands = [c for c in ident if c["name"].casefold() == row["file"].casefold()]\n        if len(cands) != 1:\n            demote("행을 원본 기록에 연결할 수 없음 (" + ("기록 없음" if not cands else "기록이 여럿") + ") · 재확인")\n            continue\n        c = cands[0]\n        if c["name"].casefold() != row["file"].casefold():\n            demote("행 ID의 원본과 파일명이 다름 · 재확인")\n            continue\n        row["source"] = dict(path=c["path"], sha256=c["sha256"], frame=c["frame"])\n        readings = [st for st in by_source.get(f"{c[\'path\']}|{c[\'sha256\']}", [])\n                    if True]',
+     ["test_data_accuracy.ReadingStates.test_a_row_is_identified_by_its_id_before_its_numbers"]),
+
+]
+
+
+NOT_A_CATCH = ("ImportError", "ModuleNotFoundError", "SyntaxError", "IndentationError")
+
+
+def child(root, tests=(), imports=()):
+    """One run of the copy's checks through checks/mutation_child.py — the probe and every mutation use exactly this.
+    The child puts the copy's checks and root first on sys.path itself (the portable runtime's ._pth ignores
+    PYTHONPATH and is not touched) and reports, from that same run, where each check and product module came from."""
+    report = root.parent / f"child_{time.monotonic_ns()}.json"
+    env = {k: v for k, v in os.environ.items() if k != "PYTHONPATH"}
+    env.update(PYTHONDONTWRITEBYTECODE="1", ANALYSIS_PRELAUNCH="0")
+    cmd = [sys.executable, "-I", "-B", "-X", "utf8", str(root / "checks" / "mutation_child.py"), "--root", str(root),
+           "--checks", str(root / "checks"), "--report", str(report), "--original", str(BASE)]
+    for name in imports:
+        cmd += ["--import", name]
+    proc = subprocess.run(cmd + list(tests), cwd=root / "checks", env=env, capture_output=True, text=True,
+                          encoding="utf-8", errors="replace", timeout=900)
+    try:
+        info = json.loads(report.read_text("utf-8"))
+        report.unlink()
+    except (OSError, ValueError):
+        info = dict(loaded={}, outside=["(보고 파일 없음 — 자식 실행이 시작 전에 끝남)"])
+    return proc.returncode, proc.stdout + proc.stderr, info
+
+
+def run(tests, root):
+    code, out, info = child(root, tests)
+    tested = sorted({f for n, f in info["loaded"].items() if n.startswith("test_")})
+    if info.get("outside"):
+        return 3, out + "\nOUTSIDE " + "; ".join(info["outside"]), info
+    if code == 0 or tested:
+        out += "\nLOADED_CHECKS " + " · ".join(tested)
+    return code, out, info
+
+
+def probe(root):
+    """Where the copy's checks import the product from, in the same child set-up the mutations use."""
+    names = ["suite.safe_output", "suite.case_results", "group_compare", "data_input",
+             "excel_image_organizer_final_ux", "measurement_ocr_v2", "build_windows"]
+    code, out, info = child(root, imports=["test_data_accuracy", "test_packaging", "test_metrology", *names])
+    files = [f for n, f in sorted(info["loaded"].items()) if n.split(".")[-1] in {x.split(".")[-1] for x in names}]
+    outside = list(info.get("outside") or [])
+    missing = [x for x in names if not any(n.split(".")[-1] == x.split(".")[-1] for n in info["loaded"])]
+    if missing:
+        outside.append("복사본에서 읽히지 않은 모듈: " + ", ".join(missing)
+                       + (f" ({info.get('import_errors')})" if info.get("import_errors") else ""))
+    return files, outside, info
+
+
+def verdict(code, out):
+    """'검출' only when a check itself failed (an assertion or an error inside the product); an import or syntax
+    error of the copy means the check could not run, which is not a catch."""
+    if code == 0:
+        return "놓침"
+    blocks = out.split("======================================================================")
+    failed = [b for b in blocks if b.lstrip().startswith(("FAIL:", "ERROR:"))]
+    if code == 3 or "OUTSIDE " in out:
+        return "실행 불가"
+    if not failed or all(any(w in b for w in NOT_A_CATCH) for b in failed):
+        return "실행 불가"
+    return "검출"
+
+
+def main():
+    missed = 0
+    start = time.monotonic()
+    budget = float(os.environ.get("MUTATION_BUDGET_S", "2400"))
+    with tempfile.TemporaryDirectory(prefix="mutations_") as t:
+        copy = Path(t) / "suite_copy"
+        shutil.copytree(BASE, copy, ignore=shutil.ignore_patterns(".git", "dist", "__pycache__", "runtime", "build"))
+        print(f"MUTATION copy root · {copy}")
+        print(f"MUTATION copy checks · {copy / 'checks'}")
+        files, outside, info = probe(copy)
+        print(f"MUTATION child · {info.get('executable')} · sys.path {info.get('sys_path')} · "
+              f"runtime modules {info.get('runtime_modules')} (e.g. {info.get('runtime_sample', [''])[:1]})")
+        print("MUTATION product modules · " + " · ".join(files))
+        if outside:
+            print("MUTATION 복사본 밖·누락: " + "; ".join(outside))
+            return 2
+        tests = sorted({x for m in MUTATIONS for x in m[4]})
+        code, out, info = run(tests, copy)
+        loaded = sorted(f for n, f in info["loaded"].items() if n.startswith("test_"))
+        print(f"MUTATION baseline (no change) · {'통과' if code == 0 else '실패'} · 검사 {len(tests)}개 · "
+              f"검사 파일 {len(loaded)}개 모두 복사본: {all(Path(f).is_relative_to(copy.resolve()) for f in loaded)} · "
+              f"원본 코드 로드 {len(info.get('outside') or [])}건")
+        if code != 0:
+            print(out[-3000:])
+            return 2
+        for name, rel, old, new, checks in MUTATIONS:
+            if time.monotonic() - start > budget:
+                print(f"MUTATION 시간 제한 {budget:.0f}s 초과 — 남은 변이는 검사하지 못함")
+                return 1
+            file = copy / rel
+            text = file.read_text("utf-8")
+            if text.count(old) != 1:
+                print(f"MUTATION {name} · 넣을 자리를 찾지 못함 ({rel})")
+                missed += 1
+                continue
+            file.write_text(text.replace(old, new), "utf-8")
+            t0 = time.monotonic()
+            try:
+                code, out, info = run(checks, copy)
+            finally:
+                file.write_text(text, "utf-8")
+            if info.get("outside"):
+                print(f"MUTATION {name} · 원본 코드가 섞임: " + "; ".join(info["outside"][:3]))
+            result = verdict(code, out)
+            missed += result != "검출"
+            failed = [line for line in out.splitlines() if line.startswith(("FAIL:", "ERROR:"))]
+            print(f"MUTATION {name} · {result} · {time.monotonic() - t0:.1f}s · "
+                  + ("; ".join(failed[:3]) or out.strip().splitlines()[-1]))
+    print(f"MUTATIONS {len(MUTATIONS) - missed}/{len(MUTATIONS)} 검출 · {time.monotonic() - start:.0f}s (제한 {budget:.0f}s)")
+    return 1 if missed else 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

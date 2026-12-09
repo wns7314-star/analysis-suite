@@ -9,6 +9,12 @@ from pathlib import Path
 
 from PIL import Image,ImageDraw,ImageFont
 from measure_math import measure,segments,display,MODES
+try:
+    from suite.safe_output import check_output
+except ImportError:  # the tool started on its own
+    import sys
+    sys.path.insert(0,str(Path(__file__).resolve().parents[2]))
+    from suite.safe_output import check_output
 
 FORMATS={'.png','.jpg','.jpeg','.jfif','.bmp','.tif','.tiff','.webp'}
 
@@ -72,10 +78,11 @@ def measured_rows(state):
 IMAGE_TYPES=[('JPG 이미지','*.jpg'),('PNG 이미지','*.png'),('TIF 이미지','*.tif'),('BMP 이미지','*.bmp')]
 
 
-def save_image(raster,state,target):
-    """The image with the measured lines and values drawn on it, in the format of the file name."""
+def save_image(raster,state,target,sources=(),project=None):
+    """The image with the measured lines and values drawn on it, in the format of the file name.
+    Never onto an original (the image measured, a registered input, or that file under another name)."""
     rows=measured_rows(state)
-    target=Path(target)
+    target=check_output(target,sources,project)
     kind={'.jpg':'JPEG','.jpeg':'JPEG','.png':'PNG','.tif':'TIFF','.tiff':'TIFF','.bmp':'BMP'}.get(target.suffix.lower())
     if not kind:
         raise ValueError('JPG, PNG, TIF, BMP 중 하나로 저장하세요.')
@@ -97,7 +104,7 @@ def export(project,path,page,digest,raster,state):
     root=project.output_dir('metrology')
     stamp=datetime.now().strftime('%Y%m%d_%H%M%S')
     unique=uuid.uuid4().hex
-    target=root/f'{path.stem[:42]}_p{page+1}_{stamp}_{unique[:8]}'
+    target=check_output(root/f'{path.stem[:42]}_p{page+1}_{stamp}_{unique[:8]}',[path],project)
     temp=root/('.'+unique)
     temp.mkdir()
     try:

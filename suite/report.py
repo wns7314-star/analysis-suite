@@ -3,12 +3,13 @@ import uuid
 from datetime import datetime
 from html import escape
 from pathlib import Path
+from .safe_output import check_output
 from urllib.parse import quote
 
 
 def write_index(project, names):
     """Create an offline, portable index of this project's original and output files."""
-    target=project.folder/'분석_결과_목록.html'
+    target=check_output(project.folder/'분석_결과_목록.html',(),project)
     def link(path):
         try:
             href=quote(path.relative_to(project.folder).as_posix(),safe='/')

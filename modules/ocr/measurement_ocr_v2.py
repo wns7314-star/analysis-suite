@@ -1,9 +1,11 @@
 from __future__ import annotations
 
 import hashlib
+import io
 import json
 import math
 import os
+import sys
 import re
 import tempfile
 import time
@@ -196,6 +198,9 @@ class ImageScanResult:
     used_full_fallback: bool = False
     identity_inferred: bool = False
     error: str = ""
+    # which original was read: its SHA-256 when it was read (the same bytes the reading used) and the frame
+    source_sha256: str = ""
+    frame: int = 1
 
     @property
     def included_detections(self) -> list[MeasurementDetection]:
@@ -1359,7 +1364,8 @@ def scan_image(
 ) -> ImageScanResult:
     started = time.perf_counter()
     try:
-        with Image.open(identity.path) as source:
+        data = Path(identity.path).read_bytes()   # read once: the values and the recorded version are one
+        with Image.open(io.BytesIO(data)) as source:
             image = ImageOps.exif_transpose(source).convert("RGB")
             rgb = np.asarray(image)
         height, width = rgb.shape[:2]
@@ -1370,6 +1376,8 @@ def scan_image(
             image_width=width,
             image_height=height,
             identity_inferred=identity.inferred,
+            source_sha256=hashlib.sha256(data).hexdigest(),
+            frame=1,
         )
         regions, threshold = detect_colored_measurement_regions(rgb)
         result.color_threshold = threshold
@@ -1533,14 +1541,30 @@ def order_result_by_template(
         detection.order = index
 
 
+def _check_output(target, sources=()):
+    """The suite's one save check (never onto an original), also when this tool runs on its own."""
+    try:
+        from suite.safe_output import check_output
+    except ImportError:
+        sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
+        from suite.safe_output import check_output
+    return check_output(target, sources)
+
+
 def save_template(template: MeasurementTemplate, path: str | os.PathLike[str]) -> Path:
-    destination = Path(path).expanduser().resolve()
+    destination = _check_output(Path(path).expanduser())
+    destination = destination.resolve()
     destination.parent.mkdir(parents=True, exist_ok=True)
-    temporary = destination.with_name(destination.name + ".tmp")
-    temporary.write_text(
-        json.dumps(template.to_dict(), ensure_ascii=False, indent=2), encoding="utf-8"
-    )
-    os.replace(temporary, destination)
+    # a temporary file of this save only (created exclusively), never a fixed name another file may already use
+    handle, name = tempfile.mkstemp(prefix="." + destination.stem + "_", suffix=".tmp", dir=destination.parent)
+    temporary = Path(name)
+    try:
+        with os.fdopen(handle, "w", encoding="utf-8") as stream:
+            stream.write(json.dumps(template.to_dict(), ensure_ascii=False, indent=2))
+        os.replace(temporary, destination)
+    finally:
+        if temporary.exists():
+            temporary.unlink()
     return destination
 
 
@@ -1558,77 +1582,184 @@ def _match_to_template(
     *,
     maximum_distance: float = 0.25,
 ) -> tuple[dict[str, MeasurementDetection], list[MeasurementDetection]]:
+    """Screen order by the template, by the same rule as the Excel columns: exact names reserved first, the rest
+    by one checked shift (place_unnamed).  A placement with a problem places nothing (those points stay unordered
+    at the end of their group, for the user to check)."""
     assignments: dict[str, MeasurementDetection] = {}
-    used_detections: set[int] = set()
-    used_points: set[int] = set()
-
-    # A unique OCR point name is stronger evidence than image position.
-    for point_index, point in enumerate(points):
+    used: set[str] = set()
+    taken: set[int] = set()
+    unique, clashing = unique_names(detections)
+    allowed = {id(d) for d in unique}
+    for point in points:
         key = point_name_key(point.point_name)
         if not key:
             continue
-        candidates = [
-            (
-                math.dist(
-                    (point.x_norm, point.y_norm), detection.center_normalized
-                ),
-                detection_index,
-            )
-            for detection_index, detection in enumerate(detections)
-            if detection_index not in used_detections
-            and point_name_key(detection.point_name) == key
-            and (point.group_key or measurement_group(point.expected_unit))
-            in ("unknown", detection.group_key)
-        ]
-        if not candidates:
-            continue
-        _, detection_index = min(candidates)
-        detection = detections[detection_index]
-        detection.column_key = point.slot_id
-        assignments[point.slot_id] = detection
-        used_points.add(point_index)
-        used_detections.add(detection_index)
-
-    pairs: list[tuple[float, int, int]] = []
-    for point_index, point in enumerate(points):
-        if point_index in used_points:
-            continue
-        point_group = point.group_key or measurement_group(point.expected_unit)
-        for detection_index, detection in enumerate(detections):
-            if detection_index in used_detections:
-                continue
-            if point_group != "unknown" and detection.group_key != point_group:
-                continue
-            # A different explicit point name is not a missing template point.
-            if (point_name_key(point.point_name) and point_name_key(detection.point_name)
-                    and point_name_key(point.point_name) != point_name_key(detection.point_name)):
-                continue
-            distance = math.dist(
-                (point.x_norm, point.y_norm), detection.center_normalized
-            )
-            if distance <= maximum_distance:
-                pairs.append((distance, point_index, detection_index))
-    for _, point_index, detection_index in sorted(pairs):
-        if point_index in used_points or detection_index in used_detections:
-            continue
-        point = points[point_index]
-        detection = detections[detection_index]
-        detection.column_key = point.slot_id
-        assignments[point.slot_id] = detection
-        used_points.add(point_index)
-        used_detections.add(detection_index)
-    unmatched = [
-        detection
-        for index, detection in enumerate(detections)
-        if index not in used_detections
-    ]
+        group = point.group_key or measurement_group(point.expected_unit)
+        candidates = [(math.dist((point.x_norm, point.y_norm), d.center_normalized), n)
+                      for n, d in enumerate(detections)
+                      if n not in taken and id(d) in allowed and point_name_key(d.point_name) == key
+                      and group in ("unknown", d.group_key)]
+        if candidates:
+            _, n = min(candidates)
+            detections[n].column_key = point.slot_id
+            assignments[point.slot_id] = detections[n]
+            used.add(point.slot_id)
+            taken.add(n)
+    pool = [ExportColumn(key=p.slot_id, display_order=p.order, x_norm=p.x_norm, y_norm=p.y_norm, label=p.label,
+                         expected_unit=p.expected_unit, point_name="",
+                         group_key=p.group_key or measurement_group(p.expected_unit), points=[])
+            for p in points if not point_name_key(p.point_name) and p.slot_id not in used]
+    rest = [d for n, d in enumerate(detections) if n not in taken and not point_name_key(d.point_name)]
+    plan = place_unnamed(rest, pool)
+    if not plan.problem:
+        for d in rest:
+            column = plan.mapping.get(d.detection_id)
+            if column is not None:
+                d.column_key = column.key
+                assignments[column.key] = d
+                taken.add(next(n for n, x in enumerate(detections) if x is d))
+    unmatched = [d for n, d in enumerate(detections) if n not in taken]
     return assignments, unmatched
+
+
+def changed_originals(results: Sequence[ImageScanResult]) -> set[int]:
+    """Positions of results whose original is not the version that was read (or cannot be read any more)."""
+    out = set()
+    for i, result in enumerate(results):
+        if not result.source_sha256:
+            continue
+        try:
+            now = file_sha256(result.path)
+        except OSError:
+            now = None
+        if now != result.source_sha256:
+            out.add(i)
+    return out
+
+
+NAME_CLASH = "같은 이름·측정 종류가 이 이미지에 둘 이상 · 어느 것도 승인하지 않음 (값·위치는 검토 목록에)"
+
+
+def unique_names(detections: Sequence[MeasurementDetection]) -> tuple[list[MeasurementDetection], list[MeasurementDetection]]:
+    """(named points whose name is unique in this image, the clashing ones) — decided before any column is chosen.
+
+    Two or more points of one image with the same normalized name and kind of measurement: none of them gets a
+    column (neither the first, nor the nearest, nor one moved by a position correction); each keeps its value and
+    place and goes to the review list with the reason.  The same rule for the Excel columns, the template order on
+    screen and the comparison tool."""
+    groups: dict[tuple[str, str], list[MeasurementDetection]] = {}
+    for d in detections:
+        key = point_name_key(d.point_name)
+        if key:
+            groups.setdefault((key, d.group_key), []).append(d)
+    unique, clashing = [], []
+    for members in groups.values():
+        if len(members) == 1:
+            unique.extend(members)
+            continue
+        for d in members:
+            d.column_key = ""
+            d.review_required = True
+            if NAME_CLASH not in d.note:
+                d.note = (d.note + "; " if d.note else "") + NAME_CLASH
+            clashing.append(d)
+    return unique, clashing
+
+
+PLACE_TOLERANCE = 0.04     # normalized distance a point may differ from its column after the common shift
+
+
+@dataclass
+class Placement:
+    mapping: dict[str, ExportColumn] = field(default_factory=dict)
+    shift: tuple[float, float] = (0.0, 0.0)
+    residual: float = 0.0
+    moved: bool = False
+    problem: str = ""
+    displaced: set = field(default_factory=set)   # left out by the shift, yet sitting on a column where it stands
+
+
+def place_unnamed(detections: Sequence[MeasurementDetection], columns: Sequence[ExportColumn]) -> Placement:
+    """Columns for one image's unnamed points.
+
+    The same number of points is no evidence by itself.  Every common shift of the whole image is tried; the
+    one placing most points (then the smallest residual) is taken only when
+      - each placed point is within PLACE_TOLERANCE of its column after that shift (residual),
+      - the placed points keep the columns' left-right and top-bottom order,
+      - no other shift places as many points as well with a different matching (uniqueness), and
+      - a shift beyond the tolerance rests on at least two placed points.
+    Otherwise the points are placed as the best try but marked for a check (problem), so the columns' averages
+    are held."""
+    out = Placement()
+    if not detections or not columns:
+        return out
+
+    def centre(column):
+        return column.x_norm, column.y_norm
+
+    def try_shift(dx, dy):
+        pairs = []
+        for d in detections:
+            cx, cy = d.center_normalized
+            for column in columns:
+                if (column.group_key or "unknown") not in ("unknown", d.group_key):
+                    continue
+                ax, ay = centre(column)
+                dist = math.hypot(cx - dx - ax, cy - dy - ay)
+                if dist <= PLACE_TOLERANCE:
+                    pairs.append((dist, d.detection_id, column.key, column))
+        used_d, used_c, mapping, total = set(), set(), {}, 0.0
+        for dist, did, key, column in sorted(pairs, key=lambda x: x[:3]):
+            if did in used_d or key in used_c:
+                continue
+            used_d.add(did); used_c.add(key); mapping[did] = column; total += dist
+        return mapping, total
+
+    shifts = {(0.0, 0.0)}
+    for d in detections:
+        cx, cy = d.center_normalized
+        for column in columns:
+            if (column.group_key or "unknown") in ("unknown", d.group_key):
+                ax, ay = centre(column)
+                shifts.add((round(cx - ax, 6), round(cy - ay, 6)))
+    tried = []
+    for shift in shifts:
+        mapping, total = try_shift(*shift)
+        tried.append((len(mapping), -total, shift, mapping))
+    tried.sort(key=lambda t: (t[0], t[1], -math.hypot(*t[2])), reverse=True)
+    n, neg_total, shift, mapping = tried[0]
+    if not n:
+        return out
+    out.mapping, out.shift, out.residual = mapping, shift, -neg_total / n
+    out.moved = math.hypot(*shift) > PLACE_TOLERANCE
+    signature = {k: c.key for k, c in mapping.items()}
+    rivals = [t for t in tried[1:] if t[0] == n and -t[1] <= -neg_total + PLACE_TOLERANCE
+              and {k: c.key for k, c in t[3].items()} != signature]
+    by_id = {d.detection_id: d for d in detections}
+    placed = [(by_id[k].center_normalized, centre(c)) for k, c in mapping.items()]
+    order_broken = any(
+        (p1[0] - p2[0]) * (c1[0] - c2[0]) < 0 and abs(p1[0] - p2[0]) > PLACE_TOLERANCE
+        or (p1[1] - p2[1]) * (c1[1] - c2[1]) < 0 and abs(p1[1] - p2[1]) > PLACE_TOLERANCE
+        for i, (p1, c1) in enumerate(placed) for (p2, c2) in placed[i + 1:])
+    if out.moved:
+        still, _ = try_shift(0.0, 0.0)
+        out.displaced = {k for k in still if k not in mapping}
+    if rivals:
+        out.problem = "위치 매칭이 둘 이상 가능 · 순서 확인 필요"
+    elif order_broken:
+        out.problem = "이동 뒤 치수선 순서가 바뀜 · 순서 확인 필요"
+    elif out.moved and n < 2:
+        out.problem = "이동 근거 부족(맞는 점 1개) · 순서 확인 필요"
+    return out
 
 
 def assign_export_columns(
     results: Sequence[ImageScanResult],
     template: MeasurementTemplate | None,
+    *,
+    moved_review: bool = False,
 ) -> list[ExportColumn]:
+    """moved_review: a placement that needed a shift is also sent for a check (the comparison tool's rule)."""
     selected = [result for result in results if result.selected and not result.error]
     columns: list[ExportColumn] = []
     template_points = (
@@ -1650,58 +1781,61 @@ def assign_export_columns(
             )
         )
 
-    unmatched_by_result: list[tuple[ImageScanResult, list[MeasurementDetection]]] = []
+    # One rule for every image, with or without a template:
+    #   1) an exact point name is reserved for the column of that name (never moved by a position correction);
+    #   2) the remaining unnamed points share one checked shift (place_unnamed) over the unnamed columns —
+    #      the template's unnamed points first, then the columns earlier images opened;
+    #   3) a point without a column opens a new one; one column never takes two points of one image.
+    extra_columns: list[ExportColumn] = []
     for result in selected:
         detections = result.included_detections
         for detection in detections:
             detection.column_key = ""
-        _, unmatched = _match_to_template(detections, template_points)
-        unmatched_by_result.append((result, unmatched))
-
-    extra_columns: list[ExportColumn] = []
-    for _, detections in unmatched_by_result:
         used_keys: set[str] = set()
-        for detection in detections:
+        named, clashing = unique_names(detections)
+        unnamed = [d for d in detections if not point_name_key(d.point_name)]
+        for detection in named:
             point = detection.center_normalized
             name_key = point_name_key(detection.point_name)
-            if name_key:
-                candidates = [
-                    (math.dist((column.x_norm, column.y_norm), point), column)
-                    for column in extra_columns
-                    if column.key not in used_keys
-                    and point_name_key(column.point_name) == name_key
-                    and column.group_key == detection.group_key
-                ]
-            else:
-                candidates = [
-                    (math.dist((column.x_norm, column.y_norm), point), column)
-                    for column in extra_columns
-                    if column.key not in used_keys
-                    and not column.point_name
-                    and column.group_key == detection.group_key
-                ]
-            candidates.sort(key=lambda item: item[0])
-            if candidates and (name_key or candidates[0][0] <= 0.14):
-                column = candidates[0][1]
-                count = len(column.points)
-                column.x_norm = (column.x_norm * count + point[0]) / (count + 1)
-                column.y_norm = (column.y_norm * count + point[1]) / (count + 1)
-                column.points.append(point)
-            else:
-                column = ExportColumn(
-                    key=f"E{len(extra_columns) + 1}",
-                    display_order=0,
-                    x_norm=point[0],
-                    y_norm=point[1],
-                    label=detection.point_name,
-                    expected_unit=detection.unit,
-                    point_name=detection.point_name,
-                    group_key=detection.group_key,
-                    points=[point],
-                )
+            same = [c for c in columns + extra_columns
+                    if point_name_key(c.point_name) == name_key
+                    and (c.group_key or measurement_group(c.expected_unit)) in ("unknown", detection.group_key)]
+            free = [c for c in same if c.key not in used_keys]
+            column = min(free, key=lambda c: math.dist((c.x_norm, c.y_norm), point)) if free else None
+            if column is None:
+                column = ExportColumn(key=f"E{len(extra_columns) + 1}", display_order=0, x_norm=point[0],
+                                      y_norm=point[1], label=detection.point_name, expected_unit=detection.unit,
+                                      point_name=detection.point_name, group_key=detection.group_key, points=[])
                 extra_columns.append(column)
+            column.points.append(point)
             detection.column_key = column.key
             used_keys.add(column.key)
+        pool = [c for c in columns + extra_columns if not c.point_name and c.key not in used_keys]
+        plan = place_unnamed(unnamed, pool)
+        for detection in unnamed:
+            point = detection.center_normalized
+            here = (point[0] - plan.shift[0], point[1] - plan.shift[1])   # in the reference frame
+            column = plan.mapping.get(detection.detection_id)
+            if column is None:
+                column = ExportColumn(key=f"E{len(extra_columns) + 1}", display_order=0, x_norm=here[0],
+                                      y_norm=here[1], label="", expected_unit=detection.unit, point_name="",
+                                      group_key=detection.group_key, points=[])
+                extra_columns.append(column)
+            column.points.append(here)
+            detection.column_key = column.key
+            used_keys.add(column.key)
+            if plan.problem:
+                detection.review_required = True
+                detection.note = (detection.note + "; " if detection.note else "") + plan.problem
+            elif detection.detection_id in plan.displaced:
+                detection.review_required = True
+                detection.note = ((detection.note + "; " if detection.note else "")
+                                  + "이동 보정 뒤 제자리 칸과 겹침 · 순서 확인 필요 (값은 남김)")
+            elif plan.moved and detection.detection_id in plan.mapping:
+                detection.review_required = detection.review_required or moved_review
+                detection.note = ((detection.note + "; " if detection.note else "")
+                                  + f"치수선 위치가 함께 이동 · 잔차 {plan.residual:.3f} · 순서 "
+                                  + ("확인 필요" if moved_review else "유지 확인"))
 
     columns.extend(extra_columns)
     if template and template.group_order:
@@ -1813,6 +1947,17 @@ def _fit_images_to_cells(path: Path, row_height: float) -> None:
     os.replace(temporary, path)
 
 
+READING_SHEET = "판독 상태"
+ROW_ID = "행 ID"   # one per row of 측정 데이터, in the row itself: it moves with the row when the sheet is sorted
+READING_HEADERS = ["측정 데이터 행", "열 머리글", "판독 ID", "수치", "단위", "상태", "사유", ROW_ID]   # 승인 · 재확인 · 미매칭
+
+
+def row_id(index: int, result: ImageScanResult) -> str:
+    """A stable ID of one row: its place in the export and the original (path, SHA-256 when read, frame)."""
+    origin = f"{Path(result.path).resolve()}|{result.source_sha256 or ''}|{result.frame}"
+    return f"R{index + 1:04d}-{hashlib.sha256(origin.encode('utf-8')).hexdigest()[:12]}"
+
+
 def _write_workbook_cells(
     path: Path,
     results: Sequence[ImageScanResult],
@@ -1829,8 +1974,16 @@ def _write_workbook_cells(
     selected = [result for result in results if result.selected and not result.error]
     if not selected:
         raise ValueError("Excel에 저장할 선택 이미지가 없습니다.")
-    columns = assign_export_columns(selected, template)
-    units = _column_units(selected, columns)
+    # 1) original check first: a row whose original changed after it was read takes no part in column
+    #    matching, units or averages, and gets neither the new picture nor the old values
+    changed = changed_originals(selected)
+    kept = [r for i, r in enumerate(selected) if i not in changed]
+    for i in changed:
+        for d in selected[i].included_detections:
+            d.column_key = ""
+    # 2) candidate matching over the rows whose original is the one read
+    columns = assign_export_columns(kept, template)
+    units = _column_units(kept, columns)
     review_count = sum(
         detection.status != "정상"
         for result in selected
@@ -1916,7 +2069,8 @@ def _write_workbook_cells(
             f"{column.label} ({units[column.key][0]})"
             for column in columns
         ]
-        tail = [] if compact else ["판독상태", "검토 필요 수", "소요시간(초)", "원본 경로"]
+        tail = ([] if compact else ["판독상태", "검토 필요 수", "소요시간(초)", "원본 경로"]) + [ROW_ID]
+        row_ids = [row_id(i, r) for i, r in enumerate(selected)]   # moves with its row when the sheet is sorted
         if image_cell:
             # Image first, its values right beside it, then the file details.
             data_start = 1
@@ -1935,12 +2089,21 @@ def _write_workbook_cells(
             cell_h = int(4.0 / 3.0 * image_cell[1])
 
         for row, result in enumerate(selected, 1):
+            stale = (row - 1) in changed
             if image_cell:
                 sheet.set_row(row, image_cell[1])
                 sheet.write_blank(row, 0, None, center)
                 try:
+                    if stale:
+                        raise MeasurementError("원본이 판독 뒤 바뀜")
                     from PIL import Image as _Image, ImageOps as _ImageOps
-                    with _Image.open(result.path) as source:
+                    # the picture is made from the very bytes whose SHA-256 is checked here
+                    data = Path(result.path).read_bytes()
+                    if result.source_sha256 and hashlib.sha256(data).hexdigest() != result.source_sha256:
+                        changed.add(row - 1)
+                        stale = True
+                        raise MeasurementError("원본이 판독 뒤 바뀜")
+                    with _Image.open(io.BytesIO(data)) as source:
                         picture = _ImageOps.exif_transpose(source).convert("RGB")
                     width, height = picture.size
                     # Keep twice the cell's pixels: sharp when zoomed, small file.
@@ -1951,7 +2114,7 @@ def _write_workbook_cells(
                         "x_scale": cell_w / picture.width, "y_scale": cell_h / picture.height,
                         "object_position": 1, "description": result.path.name})
                 except Exception:
-                    sheet.write_string(row, 0, "이미지 열기 실패", warning)
+                    sheet.write_string(row, 0, "원본 변경 · 재확인 필요" if stale else "이미지 열기 실패", warning)
             sheet.write_string(row, fixed_start, result.sample_id, center)
             if compact:
                 sheet.write_string(row, fixed_start + 1, result.path.name, normal)
@@ -1966,7 +2129,9 @@ def _write_workbook_cells(
             for offset, column in enumerate(columns):
                 detection = by_key.get(column.key)
                 col = data_start + offset
-                if detection and detection.numeric_value is not None:
+                if stale:
+                    sheet.write_string(row, col, "재확인 필요", warning)
+                elif detection and detection.numeric_value is not None:
                     fmt = measurement_number_format(
                         detection.value_text, detection.review_required
                     )
@@ -1985,6 +2150,7 @@ def _write_workbook_cells(
                 sheet.write_number(row, tail_start + 1, result_review, center)
                 sheet.write_number(row, tail_start + 2, result.elapsed_seconds, center)
                 sheet.write_string(row, tail_start + 3, str(result.path), normal)
+            sheet.write_string(row, tail_start + len(tail) - 1, row_ids[row - 1], normal)
 
         average_row = len(selected) + 1
         sheet.write_string(average_row, 0, "평균", average)
@@ -1997,13 +2163,14 @@ def _write_workbook_cells(
             unit_consistent = units[column.key][1]
             stable_position = bool(column.point_name) or column.spread <= 0.18
             unresolved = any(d.review_required or d.numeric_value is None
-                             for r in selected for d in r.included_detections
+                             for i, r in enumerate(selected) if i not in changed for d in r.included_detections
                              if d.column_key == column.key)
             if unit_consistent and stable_position and not unresolved:
                 col_name = xl_col_to_name(col)
                 values = [
                     detection.numeric_value
-                    for result in selected
+                    for i, result in enumerate(selected)
+                    if i not in changed
                     for detection in result.included_detections
                     if detection.column_key == column.key
                     and detection.numeric_value is not None
@@ -2041,6 +2208,73 @@ def _write_workbook_cells(
         sheet.set_landscape()
         sheet.fit_to_pages(1, 0)
 
+        def write_identity():
+            # Which original each row was read from (the suite links values to images by this, not by file name).
+            ident = workbook.add_worksheet("원본 식별")
+            for col, heading in enumerate(["측정 데이터 행", "시료번호", "파일명", "원본 경로", "원본 SHA-256(판독 시점)", "프레임",
+                                           "상태", ROW_ID]):
+                ident.write_string(0, col, heading, header)
+            for line, item in enumerate(selected, 1):
+                ident.write_number(line, 0, line + 1, center)
+                ident.write_string(line, 1, item.sample_id, center)
+                ident.write_string(line, 2, item.path.name, normal)
+                ident.write_string(line, 3, str(Path(item.path).resolve()), normal)
+                ident.write_string(line, 4, item.source_sha256 or "", normal)
+                ident.write_number(line, 5, item.frame, center)
+                ident.write_string(line, 6, "재확인 필요 (원본이 판독 뒤 바뀜)" if (line - 1) in changed else
+                                   ("확인 필요 값 있음" if any(d.review_required for d in item.included_detections)
+                                    else "판독 완료"), normal)
+                ident.write_string(line, 7, row_ids[line - 1], normal)
+            ident.set_column(0, 2, 16)
+            ident.set_column(3, 4, 60)
+
+        # one state per reading, used by every sheet below and by the suite's report (machine-readable sheet)
+        position = {id(r): i for i, r in enumerate(selected)}
+        heading_of = {column.key: measurement_headers[k] for k, column in enumerate(columns)}
+
+        def state_of(result, detection):
+            i = position.get(id(result))
+            if i is None or not detection.included:
+                return "제외", "선택하지 않은 이미지" if i is None else "사용하지 않음"
+            if i in changed:
+                return "재확인", "원본이 판독 뒤 바뀜"
+            if not detection.column_key:
+                return "미매칭", detection.note or "열에 배정되지 않음"
+            if detection.numeric_value is None or not detection.unit:
+                return "재확인", "값·단위 확인 필요"
+            if detection.review_required:
+                return "재확인", detection.note or "확인 필요"
+            if not units[detection.column_key][1]:
+                return "재확인", "열의 단위가 섞임"
+            return "승인", ""
+
+        states = workbook.add_worksheet(READING_SHEET)
+        for col, heading in enumerate(READING_HEADERS):
+            states.write_string(0, col, heading, header)
+        line = 1
+        for result in selected:
+            for detection in sorted(result.included_detections, key=lambda item: item.order):
+                state, why = state_of(result, detection)
+                states.write_number(line, 0, position[id(result)] + 2, center)
+                states.write_string(line, 1, "" if position[id(result)] in changed
+                                    else heading_of.get(detection.column_key, ""), normal)
+                states.write_string(line, 2, f"{Path(result.path).resolve()}|{result.source_sha256 or ''}|d{detection.order}",
+                                    normal)
+                if detection.numeric_value is not None:
+                    states.write_number(line, 3, detection.numeric_value, normal)
+                else:
+                    states.write_blank(line, 3, None, normal)
+                states.write_string(line, 4, detection.unit, normal)
+                states.write_string(line, 5, state, warning if state != "승인" else center)
+                states.write_string(line, 6, why, normal)
+                states.write_string(line, 7, row_ids[position[id(result)]], normal)
+                line += 1
+        states.set_column(0, 0, 12)
+        states.set_column(1, 1, 22)
+        states.set_column(2, 2, 70)
+        states.set_column(5, 6, 30)
+        review_count = sum(state_of(r, d)[0] in ("재확인", "미매칭") for r in selected for d in r.included_detections)
+
         detail = workbook.add_worksheet("전체 검출 목록")
         detail_headers = [
             "시료번호",
@@ -2063,6 +2297,7 @@ def _write_workbook_cells(
             "width",
             "height",
             "열 키",
+            "판독 상태",
         ]
         for col, heading in enumerate(detail_headers):
             detail.write_string(0, col, heading, header)
@@ -2091,8 +2326,12 @@ def _write_workbook_cells(
                     detection.box.h,
                     detection.column_key,
                 ]
+                state, why = state_of(result, detection)
+                if state == "재확인" and position.get(id(result)) in changed:
+                    values[10] = "재확인 필요 (원본 변경)"
+                values.append(state + (f" · {why}" if why else ""))
                 for col, value in enumerate(values):
-                    fmt = warning if detection.status != "정상" else normal
+                    fmt = warning if state not in ("승인", "제외") or detection.status not in ("정상", "제외") else normal
                     if isinstance(value, (int, float)) and not isinstance(value, bool):
                         if col == 8 and detection.value_text:
                             fmt = measurement_number_format(
@@ -2125,15 +2364,13 @@ def _write_workbook_cells(
             9,
             9,
             12,
+            34,
         ]
         for col, width in enumerate(detail_widths):
             detail.set_column(col, col, width)
         detail.freeze_panes(1, 0)
         detail.autofilter(0, 0, max(1, row - 1), len(detail_headers) - 1)
         detail.hide_gridlines(2)
-
-        if compact:
-            return measurement_count, review_count, len(columns)
 
         review = workbook.add_worksheet("검토 필요")
         review_headers = [
@@ -2154,7 +2391,8 @@ def _write_workbook_cells(
         review_row = 1
         for result in results:
             for detection in result.detections:
-                if detection.status == "정상":
+                state, why = state_of(result, detection)
+                if state in ("승인", "제외"):
                     continue
                 row_values = [
                     result.sample_id,
@@ -2165,8 +2403,8 @@ def _write_workbook_cells(
                     measurement_group_label(detection.group_key),
                     detection.value_text,
                     detection.unit,
-                    detection.status,
-                    detection.note,
+                    state,
+                    why,
                     detection.raw_text,
                 ]
                 for col, value in enumerate(row_values):
@@ -2181,6 +2419,9 @@ def _write_workbook_cells(
             review.set_column(col, col, width)
         review.freeze_panes(1, 0)
         review.hide_gridlines(2)
+        if compact:
+            write_identity()
+            return measurement_count, review_count, len(columns)
 
         info = workbook.add_worksheet("설정 정보")
         info.write_string(0, 0, "항목", header)
@@ -2196,7 +2437,8 @@ def _write_workbook_cells(
             ("실행 방식", "로컬 처리; 이미지·OCR 결과 외부 전송 없음"),
             ("선택 이미지 수", str(len(selected))),
             ("측정값 수", str(measurement_count)),
-            ("검토 필요 수", str(review_count)),
+            ("검토 필요 수 (재확인·미매칭 판독)", str(review_count)),
+            ("원본 변경으로 재확인할 행", str(len(changed))),
             ("열 수", str(len(columns))),
             ("기준 이미지", template.reference_name if template else "미설정"),
             (
@@ -2211,6 +2453,7 @@ def _write_workbook_cells(
         info.set_column(0, 0, 24)
         info.set_column(1, 1, 70)
         info.hide_gridlines(2)
+        write_identity()
 
     return measurement_count, review_count, len(columns)
 
@@ -2237,8 +2480,8 @@ def verify_xlsx(path: str | os.PathLike[str]) -> None:
             workbook = ElementTree.fromstring(archive.read("xl/workbook.xml"))
             tag = "{http://schemas.openxmlformats.org/spreadsheetml/2006/main}sheet"
             names = [node.attrib.get("name", "") for node in workbook.iter(tag)]
-            expected = ["측정 데이터", "전체 검출 목록", "검토 필요", "설정 정보"]
-            if names not in (expected, expected[:2]):
+            full = ["측정 데이터", READING_SHEET, "전체 검출 목록", "검토 필요", "설정 정보", "원본 식별"]
+            if names not in (full, [n for n in full if n != "설정 정보"]):
                 raise MeasurementError(f"시트 검증 실패: {names}")
     except zipfile.BadZipFile as exc:
         raise MeasurementError("올바른 XLSX 파일이 아닙니다.") from exc
@@ -2255,9 +2498,10 @@ def export_excel(
     compact: bool = True,
     image_cell: tuple[float, float] | None = None,
 ) -> ExportSummary:
-    destination = Path(output_path).expanduser().resolve()
+    destination = Path(output_path).expanduser()
     if destination.suffix.lower() != ".xlsx":
         destination = destination.with_suffix(".xlsx")
+    destination = _check_output(destination, [r.path for r in results]).resolve()
     if destination.exists() and not overwrite:
         raise FileExistsError(f"이미 존재하는 파일입니다: {destination}")
     destination.parent.mkdir(parents=True, exist_ok=True)

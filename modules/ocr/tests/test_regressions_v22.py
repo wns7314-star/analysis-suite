@@ -156,13 +156,14 @@ class SimpleExcelTests(unittest.TestCase):
             export_excel(self.results(), p)
             verify_xlsx(p)
             values, names, root = workbook_values(p)
-        self.assertEqual(names, ["측정 데이터", "전체 검출 목록"])
+        self.assertEqual(names, ["측정 데이터", "판독 상태", "전체 검출 목록", "검토 필요", "원본 식별"])
         self.assertEqual([values[x] for x in ["A1", "B1", "C1"]], ["시료번호", "파일명", "H1 (nm)"])
         self.assertEqual(values["C2"], 10)
         self.assertEqual(values["C3"], 12)
         self.assertEqual(values["C4"], 11)
         self.assertEqual(root.find(".//s:c[@r='C4']/s:f", NS).text, 'IFERROR(AVERAGE(C2:C3),"")')
-        self.assertEqual(root.find("s:dimension", NS).get("ref"), "A1:C4")
+        self.assertEqual(root.find("s:dimension", NS).get("ref"), "A1:D4")   # + 행 ID (moves with its row)
+        self.assertEqual(values["D1"], "행 ID")
 
     def test_image_first_then_values_by_position(self):
         """첫 열 = 측정 이미지(이미지 정리 도구와 같은 셀 크기), 옆 = 위치별 값, 그 뒤 = 시료·파일명."""
@@ -240,7 +241,7 @@ class SimpleExcelTests(unittest.TestCase):
             export_excel(self.results(), p, compact=False)
             verify_xlsx(p)
             values, names, root = workbook_values(p)
-        self.assertEqual(len(names), 4)
+        self.assertEqual(len(names), 6)   # + 판독 상태, 원본 식별
         self.assertEqual(values["C1"], "데이터 이미지")
         self.assertEqual(values["D4"], 11)
 

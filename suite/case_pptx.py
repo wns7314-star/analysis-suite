@@ -13,6 +13,8 @@ import re
 from datetime import datetime
 from pathlib import Path
 
+from .safe_output import check_output
+
 from pptx import Presentation
 from pptx.dml.color import RGBColor
 from pptx.enum.shapes import MSO_SHAPE
@@ -240,6 +242,7 @@ def build_pptx(project, titles=None, purpose=None):
     if images:
         org = cr.organizer()
         ordered = [item for _, items in org.organize_paths(images) for item in items]
+        shown_names = cr.display_names([item.path for item in ordered])
         per = 6
         groups = sorted({item.group for item in ordered})
         for page, items in _chunks(ordered, per):
@@ -255,11 +258,14 @@ def build_pptx(project, titles=None, purpose=None):
             for i, item in enumerate(items):
                 left = MARGIN + (cell_w + gap) * (i % cols)
                 top = BODY_TOP + (cell_h + gap) * (i // cols)
-                vals = values.get(item.path.name.casefold(), {})
-                lines = [(f"{item.group} · {item.path.name}", dict(size=11, bold=True))]
+                vals = values.get(cr.image_key(item.path), {})
+                problems = values.issues.get(cr.image_key(item.path), [])
+                lines = [(f"{item.group} · {shown_names[cr.image_key(item.path)]}", dict(size=11, bold=True))]
                 shown = [_short_value(h, vals[h]) for h in headers if h in vals][:3]
                 if shown:
                     lines.append(("  /  ".join(shown), dict(size=11, color=RED, bold=True)))
+                if problems:
+                    lines.append((problems[0], dict(size=10, color=MUTED)))
                 text_h = Inches(0.62)
                 try:
                     data, _ = cr._png_bytes(item.path)
@@ -276,8 +282,11 @@ def build_pptx(project, titles=None, purpose=None):
             nums = [r["values"][h][0] for r in ocr_rows if h in r["values"]]
             fmt = next((r["values"][h][1] for r in ocr_rows if h in r["values"]), "0.000")
             avg.append(_value_text(sum(nums) / len(nums), fmt) if nums else "")
-        body = [[r["sample"], r["file"], *[_value_text(*r["values"][h]) if h in r["values"] else "" for h in ocr_headers]]
+        body = [[r["sample"], r["file"], *[_value_text(*r["values"][h]) if h in r["values"] else
+                                          (cr.RECHECK if h in r.get("review", {}) else "")
+                                          for h in ocr_headers]]
                 for r in ocr_rows]
+        waiting = sum(len(r.get("review", {})) for r in ocr_rows)
         key = " · ".join(f"평균 {_header_unit(h)[0]} {a} {_header_unit(h)[1]}" for h, a in zip(ocr_headers, avg) if a)
         pages = (len(body) - 1) // TABLE_ROWS + 1
         for page, rows in _chunks(body, TABLE_ROWS):
@@ -285,7 +294,8 @@ def build_pptx(project, titles=None, purpose=None):
                 rows = rows + [["평균", "", *avg]]
             s = deck.slide("측정값 (자동 읽기)" + (f" ({page + 1}/{pages})" if pages > 1 else ""),
                            "사진에 표시된 치수·각도를 자동 판독해 시료별로 정리",
-                           f"이미지 {len(ocr_rows)}장 · 측정 항목 {len(ocr_headers)}개" + (f" · {key}" if key else ""))
+                           f"이미지 {len(ocr_rows)}장 · 측정 항목 {len(ocr_headers)}개" + (f" · {key}" if key else "")
+                           + (f" · 승인 전 판독 {waiting}개는 평균에서 뺌" if waiting else ""))
             _table(s, MARGIN, BODY_TOP, BODY_W, ["시료", "파일명", *ocr_headers], rows,
                    widths=[1.2, 2.6, *([1.6] * len(ocr_headers))], left_cols=(0, 1))
 
@@ -315,7 +325,8 @@ def build_pptx(project, titles=None, purpose=None):
                  cr._fmt((r.get("comparison") or {}).get("normal")) if (r.get("comparison") or {}) else "",
                  cr._fmt((r.get("comparison") or {}).get("defect")) if (r.get("comparison") or {}) else "",
                  cr._fmt((r.get("comparison") or {}).get("difference")) if (r.get("comparison") or {}) else "",
-                 (r.get("comparison") or {}).get("unit", "")] for r in cmp_records[-4:]]
+                 (r.get("comparison") or {}).get("unit", "")] for r in cmp_records]
+        every, rows = rows, rows[-4:]       # the latest four beside the picture; all of them on the next slides
         picture = rec["_folder"] / "정상부_불량부.png"
         if picture.is_file():
             _picture(s, str(picture), MARGIN, BODY_TOP, int(BODY_W), int(BODY_H - Inches(0.34) * (len(rows) + 1) - Inches(0.2)))
@@ -323,6 +334,13 @@ def build_pptx(project, titles=None, purpose=None):
                ["정상부", "불량부", "항목", "정상", "불량", "차이(불량−정상)", "단위"], rows, widths=[2.6, 2.6, 1.4, 1.1, 1.1, 1.6, 0.8])
         if rec.get("observation"):
             _text(s, MARGIN, BODY_TOP - Inches(0.05), BODY_W, Inches(0.3), "관찰 · " + rec["observation"], size=10, color=MUTED)
+        if len(every) > len(rows):
+            pages = math.ceil(len(every) / TABLE_ROWS)
+            for page, chunk in _chunks(every, TABLE_ROWS):
+                s = deck.slide("정상부·불량부 비교 · 전체 기록" + (f" ({page + 1}/{pages})" if pages > 1 else ""),
+                               f"저장된 비교 {len(every)}건 모두", result)
+                _table(s, MARGIN, BODY_TOP, BODY_W, ["정상부", "불량부", "항목", "정상", "불량", "차이(불량−정상)", "단위"],
+                       chunk, widths=[2.6, 2.6, 1.4, 1.1, 1.1, 1.6, 0.8])
 
     # 5c. two images of the same place
     overlays = cr.overlay_records(project)
@@ -333,15 +351,26 @@ def build_pptx(project, titles=None, purpose=None):
                        f"정상 A {rec['a']['file']}와 불량 B {rec['b']['file']}를 겹쳐 차이를 보고 같은 부분을 측정",
                        cr.overlay_summary(rec) + (f" · {rec['note']}" if rec.get("note") else ""))
         table_h = Inches(0.32) * (min(len(rows), 5) + 1) if rows else 0
-        pic_h = int(BODY_H - table_h - (Inches(0.2) if rows else 0))
+        note_h = Inches(0.3) if len(rows) > 5 else 0
+        pic_h = int(BODY_H - table_h - note_h - (Inches(0.2) if rows else 0))
         half = int((BODY_W - Inches(0.2)) / 2)
         for i, name in enumerate(("나란히.png", "차이_강조.png")):
             picture = rec["_folder"] / name
             if picture.is_file():
                 _picture(s, str(picture), MARGIN + i * (half + int(Inches(0.2))), BODY_TOP, half, pic_h)
         if rows:
-            _table(s, MARGIN, SLIDE_H - Inches(0.45) - table_h, BODY_W, cr.OVERLAY_HEAD,
+            _table(s, MARGIN, SLIDE_H - Inches(0.45) - note_h - table_h, BODY_W, cr.OVERLAY_HEAD,
                    rows[:5], widths=[0.6, 1.3, 1.6, 1.6, 1.0, 0.9, 3.0], size=10)
+        if len(rows) > 5:
+            _text(s, MARGIN, SLIDE_H - Inches(0.45) - note_h + Inches(0.04), BODY_W, Inches(0.26),
+                  f"측정 {len(rows)}개 중 5개만 표시 · 전체 측정값과 비교 불가 사유는 다음 슬라이드", size=10, color=MUTED)
+            pages = math.ceil(len(rows) / 12)
+            for page, chunk in _chunks(rows, 12):
+                s = deck.slide("같은 위치 두 장 비교 · 측정값 전체" + (f" ({page + 1}/{pages})" if pages > 1 else ""),
+                               f"정상 A {rec['a']['file']} · 불량 B {rec['b']['file']} · 측정 {len(rows)}개 모두",
+                               cr.overlay_summary(rec))
+                _table(s, MARGIN, BODY_TOP, BODY_W, cr.OVERLAY_HEAD, chunk,
+                       widths=[0.6, 1.3, 1.6, 1.6, 1.0, 0.9, 3.0], size=10)
 
     # 5b. normal vs defect over many images
     groups = cr.group_comparison_records(project)
@@ -377,7 +406,26 @@ def build_pptx(project, titles=None, purpose=None):
     if eds:
         data = eds[-1]
         if "comparisons" in data:
-            for comp in data["comparisons"][:4]:
+            comps = data["comparisons"]
+            largest = cr.eds_largest_change(data)
+            if len(comps) > 1:   # the overview over every defect sample, then each sample in full
+                over = []
+                for comp in comps:
+                    common = [(i.get("element", ""), cr.eds_common_delta(i)) for i in comp.get("rows", [])
+                              if cr.eds_common_delta(i) is not None]
+                    big = max(common, key=lambda x: abs(x[1]), default=None)
+                    only = [i.get("element", "") for i in comp.get("rows", []) if i.get("presence") == "defect_only"]
+                    top = cr._top_candidate(comp.get("analysis"))
+                    over.append([str(comp.get("sample_id", "")), f"{big[0]} {big[1]:+.2f}" if big else "-",
+                                 ", ".join(only) or "-", top[0] if top else "-"])
+                pages = math.ceil(len(over) / TABLE_ROWS)
+                for page, chunk in _chunks(over, TABLE_ROWS):
+                    s = deck.slide("EDS 성분 비교 · 불량부 전체" + (f" ({page + 1}/{pages})" if pages > 1 else ""),
+                                   "모든 불량부의 가장 큰 조성 변화와 물질 후보",
+                                   cr.eds_summary(data))
+                    _table(s, MARGIN, BODY_TOP, BODY_W, ["불량부", "가장 큰 변화 (%p)", "불량부에만 있는 원소", "1순위 후보"],
+                           chunk, widths=[1.6, 2.0, 2.4, 2.4])
+            for comp in comps:
                 rows = []
                 top = cr._top_candidate(comp.get("analysis"))
                 for item in comp.get("rows", []):
@@ -400,12 +448,14 @@ def build_pptx(project, titles=None, purpose=None):
                     result.append("불량부에만 " + ", ".join(only))
                 if top:
                     result.append(f"1순위 후보 {top[0]}")
-                s = deck.slide(f"EDS 성분 비교 · 불량부 {comp.get('sample_id', '')}",
-                               "정상부 대비 불량부의 원소 조성 변화로 이물·불량 원인 물질 추정",
-                               " · ".join(result) or "조성 비교")
-                table_w = int(BODY_W * 0.62)
-                _table(s, MARGIN, BODY_TOP, table_w, ["원소", "정상 (Mass %)", "불량 (Mass %)", "차이 (%p)", "비고"],
-                       rows[:TABLE_ROWS], widths=[1, 1.4, 1.4, 1.2, 1.4])
+                pages = math.ceil(len(rows) / TABLE_ROWS) if rows else 1
+                for page, chunk in _chunks(rows, TABLE_ROWS):   # every element, over as many slides as it takes
+                    s = deck.slide(f"EDS 성분 비교 · 불량부 {comp.get('sample_id', '')}" + (f" ({page + 1}/{pages})" if pages > 1 else ""),
+                                   "정상부 대비 불량부의 원소 조성 변화로 이물·불량 원인 물질 추정",
+                                   " · ".join(result) or "조성 비교")
+                    table_w = int(BODY_W * 0.62)
+                    _table(s, MARGIN, BODY_TOP, table_w, ["원소", "정상 (Mass %)", "불량 (Mass %)", "차이 (%p)", "비고"],
+                           chunk, widths=[1, 1.4, 1.4, 1.2, 1.4])
                 side = MARGIN + table_w + Inches(0.3)
                 lines = [("불량부 물질 후보", dict(size=14, bold=True))]
                 for rank, cand in enumerate(((comp.get("analysis") or {}).get("candidates") or [])[:3], 1):
@@ -457,7 +507,7 @@ def build_pptx(project, titles=None, purpose=None):
     out_dir = project.output_dir(cr.REPORT_TOOL)
     stamp = datetime.now().strftime("%Y%m%d_%H%M%S")
     safe = re.sub(r'[\\/:*?"<>|]', "_", project.name)[:40]
-    target = out_dir / f"통합보고서_{safe}_{stamp}.pptx"
+    target = check_output(out_dir / f"통합보고서_{safe}_{stamp}.pptx", (), project)
     temp = out_dir / f".{target.stem}.tmp.pptx"
     try:
         deck.prs.save(str(temp))

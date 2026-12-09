@@ -25,7 +25,12 @@ class Bridge:
  """Commands from the host (an Edge window has no script channel): the page asks for them twice a second."""
  def __init__(self):
   import threading
-  self.lock=threading.Lock();self.commands=[];self.replies={};self.seen=0.0;self.pending=0;self.info={}
+  self.lock=threading.Lock();self.commands=[];self.replies={};self.seen=0.0;self.pending=0;self.info={};self.on_focus=None;self.focus_log=[]
+ def focus(self):
+  """The page was clicked: the Edge host hands the keyboard to the page (a window inside another
+  program's window does not get the keys by itself)."""
+  if not self.on_focus: return {'ok':False}
+  r=self.on_focus();self.focus_log=(self.focus_log+[r])[-20:];return r
  def push(self,command):
   with self.lock: self.commands.append(command)
  def poll(self,p):
@@ -60,6 +65,7 @@ class Application:
    if action=='ocr_cancel': return SERVICE.cancel(str(p.get('job','')))
    return SERVICE.warm()
   if action=='bridge': return BRIDGE.poll(p)
+  if action=='focus': return BRIDGE.focus()
   if action=='comparison_validate': return validate_project(p.get('project'))
   if action=='compare':
    r=compare(p.get('project'),self.store.refs());self.comparisons[r['result_id']]=r

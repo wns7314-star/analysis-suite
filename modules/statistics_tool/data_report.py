@@ -9,6 +9,13 @@ import math
 import shutil
 import uuid
 from datetime import datetime
+from pathlib import Path
+try:
+    from suite.safe_output import check_output
+except ImportError:  # the tool started on its own
+    import sys as _sys
+    _sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
+    from suite.safe_output import check_output
 from data_stats import fmt, GROUP, PAIR, CROSS, MATRIX, STAGES
 from data_charts import WHY
 from data_verdict import verdict
@@ -136,7 +143,7 @@ def export(project, r, png, kind):
     root = project.output_dir("statistics_tool")
     ident = uuid.uuid4().hex
     temp = root / ("." + ident)
-    target = root / (datetime.now().strftime("%Y%m%d_%H%M%S_") + ident[:8])
+    target = check_output(root / (datetime.now().strftime("%Y%m%d_%H%M%S_") + ident[:8]), (), project)
     temp.mkdir()
 
     def esc(v):

@@ -118,18 +118,49 @@ def analyze(rows,context=None,basis='auto',mode='simple',custom=None):
   sensitivity=dict(excluded=excluded,mass=normalize(retained),candidates=rank(normalize(retained),mats,3),note='사용자가 지정한 원소를 제외한 가정 비교입니다. 실제 기판·코팅 보정값이 아닙니다.')
  return dict(version=VERSION,db_version=DB_VERSION,result_id=uuid.uuid4().hex,created_at=datetime.now(timezone.utc).isoformat(),input=p,context=c,candidates=ranked,status=status,gap=round(gap,3),process_candidates=process_hypotheses(p['mass']),sensitivity=sensitivity,limitations=['유사도는 조성 거리 점수이며 정확도·확률이 아닙니다.','EDS 정량표만으로 결합 상태·결정상·유기물 종류·실제 발생원을 확정할 수 없습니다.','선택한 공정은 점수에 가산하지 않습니다. 공정 안내는 점검 가설입니다.','기본 DB는 이론·예시 조성입니다. 실측 자재 DB와 정상 기판 비교가 필요합니다.'])
 
+def header_roles(cells):
+ """Roles of a header row's columns ('element', a field, or 'skip'), or None when the row is not a header.
+ A named column is never guessed: a header the program does not know, or two columns with the same meaning,
+ stops the paste with the reason, so the user picks the columns instead."""
+ from eds_ocr import role_of
+ names=[c.strip() for c in cells]
+ roles=[role_of(n) if n else 'skip' for n in names]
+ if 'element' not in roles or roles.index('element')!=next(i for i,n in enumerate(names) if n): return None
+ if roles.count('element')>1: raise InputError('Element 열이 둘 이상입니다. 원소 열 하나만 남겨 붙여넣으세요.')
+ known=[r for r in roles if r in FIELDS]
+ unknown=[n for n,r in zip(names,roles) if r is None]
+ if unknown: raise InputError('머리글을 알 수 없는 열이 있습니다: '+', '.join(unknown[:3])+'. Mass·Norm. mass·Norm. atomic 열만 남기거나 이름을 확인하세요.')
+ dup=sorted({LABELS[r] for r in known if known.count(r)>1})
+ if dup: raise InputError('같은 뜻의 열이 둘 있습니다: '+', '.join(dup)+'. 쓸 열 하나만 남겨 붙여넣으세요.')
+ if not known: raise InputError('농도 열(Mass·Norm. mass·Norm. atomic)을 머리글에서 찾지 못했습니다.')
+ return roles
+
 def parse_table(text):
  if not isinstance(text,str) or len(text)>200000: raise InputError('표 크기를 확인하세요.')
- text=text.lstrip('\ufeff').strip()
- if not text: raise InputError('붙여넣을 표가 없습니다.')
+ # empty lines before/after the table go; the tabs that end a row stay (they mark its empty last cells)
+ lines=text.lstrip('\ufeff').replace('\r\n','\n').replace('\r','\n').split('\n')
+ while lines and not lines[0].strip(): lines.pop(0)
+ while lines and not lines[-1].strip(): lines.pop()
+ text='\n'.join(lines)
+ if not text.strip(): raise InputError('붙여넣을 표가 없습니다.')
  records=list(csv.reader(io.StringIO(text),delimiter='\t' if '\t' in text else ','))
- if records and records[0] and records[0][0].strip().lower() in ('element','원소'): records=records[1:]
+ roles=header_roles(records[0]) if records else None
  rows=[]
- for i,values in enumerate(records,1):
-  if not any(v.strip() for v in values): continue
-  if len(values) not in (2,4): raise InputError(f'{i}행: Element+Mass 2열 또는 전체 4열을 붙여넣으세요.')
-  rows.append(dict(zip(('element',*FIELDS),values+['']*(4-len(values)))))
- mode='advanced' if any(r['norm_mass'] or r['norm_atomic'] for r in rows) else 'simple'
+ if roles is not None:
+  # A header row: each named column is read by its name, in whatever order the columns come.
+  for i,values in enumerate(records[1:],2):
+   if not any(v.strip() for v in values): continue
+   if len(values)>len(roles) and any(v.strip() for v in values[len(roles):]): raise InputError(f'{i}행: 머리글보다 칸이 많습니다. 표를 다시 복사하세요.')
+   row={'element':'',**{f:'' for f in FIELDS}}
+   for role,value in zip(roles,values):
+    if role in row: row[role]=value
+   rows.append(row)
+ else:
+  for i,values in enumerate(records,1):
+   if not any(v.strip() for v in values): continue
+   if len(values) not in (2,4): raise InputError(f'{i}행: Element+Mass 2열 또는 전체 4열을 붙여넣으세요.')
+   rows.append(dict(zip(('element',*FIELDS),values+['']*(4-len(values)))))
+ mode='advanced' if any(str(r['norm_mass'] or '').strip() or str(r['norm_atomic'] or '').strip() for r in rows) else 'simple'
  p=prepare(rows,mode=mode)
  return dict(rows=p['rows'],mode=mode)
 

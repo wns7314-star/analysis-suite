@@ -471,14 +471,14 @@ class MeasurementPanel(unittest.TestCase):
         import tkinter as tk
         from suite.ui import Hub
 
-        def wait(fn):
+        def wait(fn, who=None):
             stop = time.monotonic() + 35
             while time.monotonic() < stop:
                 root.update()
                 if fn():
                     return
                 time.sleep(0.02)
-            self.fail(app.status.get())
+            self.fail((who or app).status.get())
 
         with tempfile.TemporaryDirectory() as d:
             path = Path(d)
@@ -538,7 +538,7 @@ class MeasurementPanel(unittest.TestCase):
                 other_app = select("statistics_tool")
                 self.assertFalse(other_app.files)
                 other_app.try_example()  # '예제로 해보기': a bundled table, not registered in the case
-                wait(lambda: other_app.table is not None and not other_app.busy)
+                wait(lambda: other_app.table is not None and not other_app.busy, other_app)
                 self.assertTrue(other_app.source.get().startswith("예제 · "))
                 self.assertEqual(other_app.simple_y.get(), "CD (nm)")
                 self.assertEqual(other.inputs(), [])

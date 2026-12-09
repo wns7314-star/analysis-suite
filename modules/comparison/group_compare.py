@@ -18,6 +18,12 @@ import sys
 import uuid
 from datetime import datetime
 from pathlib import Path
+try:
+    from suite.safe_output import check_output
+except ImportError:  # the tool started on its own
+    import sys as _sys
+    _sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
+    from suite.safe_output import check_output
 
 SIDES = ('normal', 'defect')
 SIDE_LABEL = {'normal': '정상부', 'defect': '불량부'}
@@ -128,7 +134,7 @@ def align(entries, reference=None):
     if not ref.included_detections:
         return [], values, None
     template = o.create_template_from_result(ref)
-    columns = o.assign_export_columns([r for _, r in pairs], template)
+    columns = o.assign_export_columns([r for _, r in pairs], template, moved_review=True)
     items = []
     for c in columns:
         group = c.group_key or o.measurement_group(c.expected_unit)
@@ -144,8 +150,17 @@ def align(entries, reference=None):
             unit = o.normalize_unit(d.unit)
             if unit == 'µm':
                 value *= 1000.0  # lengths are compared in nm
+            j = int(d.detection_id.split('-')[1])   # this reading in its image: the measurement's own identity
             values[i][d.column_key] = dict(value=value, review=d.review_required, unit=unit,
-                                           box=[d.box.x, d.box.y, d.box.w, d.box.h])
+                                           moved='순서 확인' in (d.note or ''),
+                                           box=[d.box.x, d.box.y, d.box.w, d.box.h], det=j,
+                                           id=reading_id(entries[i], j))
+    # Each item is named after a reading, not after its place in the order (T1, T2 change with the reference
+    # image): the reference image's reading in it, else the first image's.  members: every reading it holds.
+    order = [reference] + [i for i in range(len(entries)) if i != reference]
+    for item in items:
+        item['members'] = [values[i][item['key']]['id'] for i in range(len(entries)) if item['key'] in values[i]]
+        item['id'] = next((values[i][item['key']]['id'] for i in order if item['key'] in values[i]), 'empty|' + item['key'])
     # The reference image's positions keep numbers 1..n; values seen only in other images follow.
     items.sort(key=lambda it: (not it['key'].startswith('T'), it['order']))
     for n, item in enumerate(items, 1):
@@ -159,7 +174,6 @@ def align(entries, reference=None):
     return items, values, reference
 
 
-# --------------------------------------------------------------------------- statistics
 def describe(values):
     n = len(values)
     if not n:
@@ -289,14 +303,14 @@ def analyze(entries, items, values, names=None, edits=None):
         sides = {s: [] for s in SIDES}
         excluded = []
         for i, e in enumerate(entries):
-            v, reason = usable_value(values, edits, i, key, e)
+            v, reason = usable_value(values, edits, i, item, e)
             if reason:
                 excluded.append(dict(side=e['side'], file=Path(e['path']).name, value=v, reason=reason))
                 continue
             if v is not None:
                 sides[e['side']].append(v)
-        r = compare_item(names.get(key) or item['label'], item['unit'], sides['normal'], sides['defect'], excluded)
-        r.update(order=item['order'], key=key)
+        r = compare_item(item_name(item, names), item['unit'], sides['normal'], sides['defect'], excluded)
+        r.update(order=item['order'], key=key, id=item['id'])
         results.append(r)
         left_out += [f"{item['order']}. {r['name']}: {excluded_text(x)}" for x in excluded]
     notes = []
@@ -310,29 +324,102 @@ def analyze(entries, items, values, names=None, edits=None):
     return results, conclude(results, notes)
 
 
-def needs_review(values, edits, i, key, entry):
-    """OCR asked for a check and the user has neither confirmed nor edited the value."""
-    cell = values[i].get(key) if i < len(values) else None
-    return bool(cell and cell.get('review')) and edit_key(entry, key) not in edits
+def reading_id(entry, j):
+    """One reading: the original (path and its version when read) and the reading's place in that image."""
+    return f"{entry['path']}|{entry.get('sha256', '')}|d{j}"
 
 
-def usable_value(values, edits, i, key, entry):
+def edit_key(entry, item, values, i):
+    """Where a confirmation or correction is kept: the reading itself; for an empty cell, this image + this item."""
+    cell = values[i].get(item['key']) if i < len(values) else None
+    if cell and cell.get('id'):
+        return cell['id']
+    return f"{entry['path']}|{entry.get('sha256', '')}|empty|{item['id']}"
+
+
+def set_edit(edits, entry, item, values, i, value):
+    """value: a number, None (left out) or ... (back to the reading).  The item it was confirmed as is kept."""
+    key = edit_key(entry, item, values, i)
+    if value is ...:
+        edits.pop(key, None)
+    else:
+        edits[key] = dict(value=value, item=item['id'])
+
+
+def _edit(edits, entry, item, values, i):
+    """(edit, state): state 'ok' when the confirmation was made for this same item; 'moved' when the reading now
+    sits under another item (a new reference image, moved dimension lines): then it is not used, it asks again."""
+    edit = edits.get(edit_key(entry, item, values, i))
+    if not isinstance(edit, dict) or 'value' not in edit:
+        return None, None          # nothing, or an old-style note (kept by order number): never applied
+    if edit.get('item') == item['id'] or edit.get('item') in item.get('members', ()):
+        return edit, 'ok'
+    return edit, 'moved'
+
+
+def is_edited(values, edits, i, item, entry):
+    return _edit(edits, entry, item, values, i)[1] == 'ok'
+
+
+def item_name(item, names):
+    """A name the user gave follows the reading it was given for, not the order number."""
+    names = names or {}
+    if names.get(item.get('id')):
+        return names[item['id']]
+    return next((names[m] for m in item.get('members', ()) if names.get(m)), None) or item['label']
+
+
+def account(entries, items, values, edits):
+    """Every included reading of every read image, in exactly one place:
+    '승인' (used in the comparison), '재확인' (waits for the user's look), '미매칭' (in no item).
+    Returns {reading id: (state, item key or None)}."""
+    out = {}
+    for i, e in enumerate(entries):
+        if e.get('status') != 'read':
+            continue
+        where = {cell.get('id'): key for key, cell in values[i].items() if cell.get('id')}
+        for j, d in enumerate(e.get('detections') or []):
+            if not d.get('included', True):
+                continue
+            rid = reading_id(e, j)
+            if rid in out:
+                raise ValueError(f'판독이 두 번 나옴: {rid}')
+            key = where.get(rid)
+            if key is None:
+                out[rid] = ('미매칭', None)
+                continue
+            item = next((it for it in items if it['key'] == key), None)
+            out[rid] = (('재확인' if item is None or needs_review(values, edits, i, item, e) else '승인'), key)
+    return out
+
+
+def needs_review(values, edits, i, item, entry):
+    """OCR asked for a check (or a confirmation was made for another item) and the user has not confirmed it here."""
+    cell = values[i].get(item['key']) if i < len(values) else None
+    edit, state = _edit(edits, entry, item, values, i)
+    if state == 'moved':
+        return cell is not None
+    return bool(cell and cell.get('review')) and state != 'ok'
+
+
+def usable_value(values, edits, i, item, entry):
     """(value, reason it is left out or '')."""
-    v = cell_value(values, edits, i, key, entry)
-    if v is not None and needs_review(values, edits, i, key, entry):
+    v = cell_value(values, edits, i, item, entry)
+    if v is not None and needs_review(values, edits, i, item, entry):
+        moved = _edit(edits, entry, item, values, i)[1] == 'moved'
+        if moved:
+            return v, '재확인 필요 (확인한 뒤 항목 배치가 바뀜)'
+        if (values[i].get(item['key']) or {}).get('moved'):
+            return v, '치수선 위치가 함께 이동 · 순서 확인 필요'
         return v, '판독 확인 전'
     return v, ''
 
 
-def edit_key(entry, key):
-    return entry['path'] + '|' + key
-
-
-def cell_value(values, edits, i, key, entry):
-    edit = edits.get(edit_key(entry, key), ...)
-    if edit is not ...:
-        return edit  # number or None (= excluded by the user)
-    cell = values[i].get(key) if i < len(values) else None
+def cell_value(values, edits, i, item, entry):
+    edit, state = _edit(edits, entry, item, values, i)
+    if state == 'ok':
+        return edit['value']  # number or None (= excluded by the user)
+    cell = values[i].get(item['key']) if i < len(values) else None
     return None if cell is None else cell['value']
 
 
@@ -429,7 +516,7 @@ def write_workbook(path, entries, items, values, results, conclusion, names, edi
             t.write(r_i, 14, '; '.join(excluded_text(x) for x in r.get('excluded') or []), cell)
         t.freeze_panes(1, 2)
         v = book.add_worksheet('이미지별 측정값')
-        v.write_row(0, 0, ['구분', '파일명'] + [f"{it['order']}. {names.get(it['key']) or it['label']} ({it['unit']})"
+        v.write_row(0, 0, ['구분', '파일명'] + [f"{it['order']}. {item_name(it, names)} ({it['unit']})"
                                                    for it in items], head)
         v.set_column(0, 0, 8)
         v.set_column(1, 1, 30)
@@ -442,8 +529,8 @@ def write_workbook(path, entries, items, values, results, conclusion, names, edi
                 v.write(row, 0, SIDE_LABEL[side], cell)
                 v.write(row, 1, Path(e['path']).name + ('' if e.get('status') == 'read' else ' (읽기 실패)'), cell)
                 for c, it in enumerate(items, 2):
-                    value = cell_value(values, edits, i, it['key'], e)
-                    flagged = (values[i].get(it['key']) or {}).get('review') and edit_key(e, it['key']) not in edits
+                    value = cell_value(values, edits, i, it, e)
+                    flagged = needs_review(values, edits, i, it, e)
                     if value is None:
                         v.write(row, c, '', cell)
                     else:
@@ -465,18 +552,19 @@ def save_report(project, entries, items, values, names, edits, reference=None):
             raise ValueError(f"{Path(e['path']).name} 원본이 바뀌었습니다. 다시 읽은 뒤 저장하세요.")
     root = project.output_dir('comparison')
     ident = uuid.uuid4().hex
-    target = root / (datetime.now().strftime('%Y%m%d_%H%M%S') + '_여러장_' + ident[:6])
+    target = check_output(root / (datetime.now().strftime('%Y%m%d_%H%M%S') + '_여러장_' + ident[:6]), (), project)
     temp = root / ('.' + ident)
     temp.mkdir(parents=True)
     try:
         chart = chart_png(results, temp / '항목별_비교.png')
         write_workbook(temp / '정상불량_측정값_비교.xlsx', entries, items, values, results, conclusion, names, edits, chart)
         images = [dict(side=e['side'], file=Path(e['path']).name, path=e['path'], sha256=e.get('sha256'),
-                       values={it['key']: cell_value(values, edits, i, it['key'], e) for it in items})
+                       values={it['key']: cell_value(values, edits, i, it, e) for it in items},
+                       readings={it['key']: (values[i].get(it['key']) or {}).get('id') for it in items})
                   for i, e in enumerate(entries)]
         record = dict(schema=1, kind='group', case_id=project.id, created=datetime.now().isoformat(timespec='seconds'),
                       reference=Path(entries[reference]['path']).name if reference is not None else None,
-                      items=[dict(it, name=names.get(it['key']) or it['label']) for it in items],
+                      items=[dict(it, name=item_name(it, names)) for it in items],
                       results=results, conclusion=conclusion, images=images,
                       difference_definition='불량 − 정상', test=f'Welch t-test, 유의수준 0.05, 각 쪽 값 {MIN_N}개 이상일 때만',
                       n_definition=N_NOTE)
@@ -502,7 +590,7 @@ def load_state(project):
 
 
 def save_state(project, state):
-    path = project.output_dir('comparison') / STATE_FILE
+    path = check_output(project.output_dir('comparison') / STATE_FILE, (), project)
     temp = path.with_name(path.name + '.tmp')
     temp.write_text(json.dumps(state, ensure_ascii=False), 'utf-8')
     os.replace(temp, path)

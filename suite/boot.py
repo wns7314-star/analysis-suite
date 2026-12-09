@@ -15,6 +15,42 @@ def setup_runtime():
         os.environ['TK_LIBRARY'] = str(BASE/'runtime/tcl/tk8.6')
 
 
+def check_examples(root,out):
+    """The installed package itself, as a user starts it: in a first case and in a second case switched to,
+    '예제로 해보기' of the measurement analysis tool shows the bundled table.  Writes the result to out and exits 1
+    when either case did not show it."""
+    import time
+    from tempfile import TemporaryDirectory
+    from .core import Project,write_json
+    from .ui import Hub
+    found={}
+    with TemporaryDirectory() as scratch:
+        hub=Hub(root,Path(scratch))
+        for key,name in (('first','첫 프로젝트'),('second','두 번째 프로젝트')):
+            case=Project.create(scratch,name)
+            hub.reload_projects(case.id)
+            root.update()
+            hub.tool_tree.selection_set('statistics_tool')
+            root.update()
+            app=hub.active.app
+            app.try_example()
+            end=time.monotonic()+60
+            while time.monotonic()<end and (app.table is None or app.busy):
+                root.update()
+                time.sleep(.05)
+            table=app.table
+            found[key]=dict(case=name,case_id=case.id,
+                            active_case=getattr(hub.project,'id',None),source=app.source.get(),status=app.status.get(),
+                            columns=list(table.columns) if table else [],rows=len(table.rows) if table else 0,
+                            file=(table.source or {}).get('file','') if table else '')
+        root.destroy()
+    ok=(all(v['rows']>0 and v['source'].startswith('예제 · ') and v['active_case']==v['case_id'] for v in found.values())
+        and found['first']['case_id']!=found['second']['case_id'])
+    write_json(out,dict(ok=ok,**found))
+    if not ok:
+        raise SystemExit(1)
+
+
 def launch():
     setup_runtime()
     try:
@@ -26,7 +62,9 @@ def launch():
         except ImportError:
             TkinterDnD=None
         root=native_window(TkinterDnD)
-        if len(sys.argv)==3 and sys.argv[1]=='--check-launcher':
+        if len(sys.argv)==3 and sys.argv[1]=='--check-examples':
+            check_examples(root,Path(sys.argv[2]))
+        elif len(sys.argv)==3 and sys.argv[1]=='--check-launcher':
             from tempfile import TemporaryDirectory
             from .core import write_json
             with TemporaryDirectory() as scratch:
@@ -43,7 +81,7 @@ def launch():
         folder.mkdir(parents=True,exist_ok=True)
         log=folder/'startup_error.txt'
         log.write_text(message,encoding='utf-8')
-        if '--check-launcher' in sys.argv:
+        if '--check-launcher' in sys.argv or '--check-examples' in sys.argv:
             raise
         if os.name=='nt':
             import ctypes

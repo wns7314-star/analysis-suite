@@ -103,6 +103,16 @@ class Win32:
         u.GetClientRect.argtypes = [wintypes.HWND, ctypes.POINTER(wintypes.RECT)]
         u.ClientToScreen.argtypes = [wintypes.HWND, ctypes.POINTER(wintypes.POINT)]
         self.RECT, self.POINT = wintypes.RECT, wintypes.POINT
+        u.GetForegroundWindow.restype = wintypes.HWND
+        u.GetWindowThreadProcessId.argtypes = [wintypes.HWND, ctypes.POINTER(wintypes.DWORD)]
+        u.GetWindowThreadProcessId.restype = wintypes.DWORD
+        u.AttachThreadInput.argtypes = [wintypes.DWORD, wintypes.DWORD, wintypes.BOOL]
+        u.SetFocus.argtypes = [wintypes.HWND]
+        u.SetFocus.restype = wintypes.HWND
+        u.GetFocus.restype = wintypes.HWND
+        u.GetAncestor.argtypes = [wintypes.HWND, wintypes.UINT]
+        u.GetAncestor.restype = wintypes.HWND
+        self.kernel = ctypes.WinDLL('kernel32')
         # Physical pixels everywhere: Edge works in them, so the pane must be measured in them too
         # (otherwise a scaled display leaves gaps beside the page).
         try:
@@ -136,6 +146,44 @@ class Win32:
             return True
         self.user.EnumChildWindows(hwnd, self.EnumProc(visit), 0)
         return out[:8]
+
+    def page_window(self, hwnd):
+        """Edge's page window (the one that takes the keys)."""
+        found = []
+        buffer = self.ctypes.create_unicode_buffer(256)
+
+        def visit(child, _):
+            self.user.GetClassNameW(child, buffer, 256)
+            if buffer.value == 'Chrome_RenderWidgetHostHWND' and self.user.IsWindowVisible(child):
+                found.append((self.window_rect(child), child))
+            return True
+        self.user.EnumChildWindows(hwnd, self.EnumProc(visit), 0)
+        if not found:
+            return None
+        return max(found, key=lambda f: (f[0][2] - f[0][0]) * (f[0][3] - f[0][1]))[1]
+
+    def give_keyboard(self, hwnd, parent):
+        """After a click in the page: send the keys to the page, not to the program around it.
+        Windows leaves the keyboard with the program's own window when a window of another
+        program sits inside it; the page then sees the click but none of the typing."""
+        page = self.page_window(hwnd)
+        if not page:
+            return {'ok': False, 'why': 'no page window'}
+        top = self.user.GetAncestor(parent, 2)          # GA_ROOT: the program's main window
+        fg = self.user.GetForegroundWindow()
+        if fg != top:
+            return {'ok': False, 'why': 'program not in front'}
+        me = self.kernel.GetCurrentThreadId()
+        threads = {self.user.GetWindowThreadProcessId(fg, None), self.user.GetWindowThreadProcessId(page, None)}
+        threads.discard(me)
+        attached = [t for t in threads if self.user.AttachThreadInput(me, t, True)]
+        try:
+            self.user.SetFocus(page)
+            now = self.user.GetFocus()
+        finally:
+            for t in attached:
+                self.user.AttachThreadInput(me, t, False)
+        return {'ok': now == page}
 
     def content(self, hwnd):
         """Edge's page area inside its window (the window also draws its own title bar)."""
@@ -317,6 +365,7 @@ def run(parent_id, context, serve):
         time.sleep(0.1)
     mark('Edge 창 연결')
     BRIDGE.info = {'engine': 'Edge', 'marks': marks}
+    BRIDGE.on_focus = lambda: win.give_keyboard(hwnd, parent_id)
     write_json(ready.with_suffix('').with_suffix('.view.json'), {'loaded': True, 'child': int(hwnd), 'engine': 'edge',
                                                                   'marks': marks})
     commands = []
@@ -387,7 +436,8 @@ def run(parent_id, context, serve):
                     'window_rect': win.window_rect(hwnd), 'parent_ok': win.user.GetParent(hwnd) == parent_id,
                     'child': win.is_child(parent_id, hwnd), 'alive': win.alive(hwnd), 'page_seen': BRIDGE.seen > 0,
                     'seen_ago': round(time.monotonic() - BRIDGE.seen, 2) if BRIDGE.seen else None, 'marks': marks,
-                    'pending': BRIDGE.pending, 'queued': list(BRIDGE.commands), 'replies': list(BRIDGE.replies)}})
+                    'pending': BRIDGE.pending, 'queued': list(BRIDGE.commands), 'replies': list(BRIDGE.replies),
+                    'focus_log': list(BRIDGE.focus_log)}})
         if not win.alive(hwnd):
             fail('closed', 'Edge 창이 닫혔습니다', code=4)
         now = time.monotonic()

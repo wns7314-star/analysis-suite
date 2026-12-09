@@ -40,7 +40,7 @@ NUM = re.compile(
 
 def splitnum(v):
     m = NUM.fullmatch(str(v).strip())
-    if not m or ((m[2] or "").strip().startswith(("-", "+", "/", ":", "."))):
+    if not m or ((m[2] or "").strip().startswith(("-", "+", "/", ":", ".", ","))):   # 12,5 is never 12
         return None, ""
     try:
         n = float(m[1].replace(",", ""))
@@ -141,6 +141,96 @@ class Table:
     origins: list
     source: dict
     log: list
+    ids: list = None     # one ID per physical column (its letter in the sheet), whatever its heading says
+    units: list = None   # the unit each column's own heading gives (kept apart from the shown name)
+
+
+class AmbiguousNumbers(ValueError):
+    """Numbers whose decimal mark cannot be told (1,234 = 1234 or 1.234?): the user chooses."""
+
+
+DECIMAL_COMMA = re.compile(r"^\s*[+-]?\d+,\d+(?:\s*[^\d\s,.].*)?$")      # 12,5  ·  0,125 nm
+GROUPED = re.compile(r"^\s*[+-]?[1-9]\d{0,2}(?:,\d{3})+(?:\.\d+)?(?:\s*[^\d\s,.].*)?$")  # 1,234 · 12,500.5 (never 0,125)
+MISSING = {"nd", "n.d.", "n/a", "na", "-", "—", "없음", "미측정", "fail", "실패", "error"}   # not numbers, not text either
+EURO = re.compile(r"^\s*[+-]?[1-9]\d{0,2}(?:\.\d{3})+(?:,\d+)?(?:\s*[^\d\s,.].*)?$")   # 1.234,5
+POINT = re.compile(r"^\s*[+-]?(?:\d+\.\d*|\.\d+)(?:[eE][+-]?\d+)?(?:\s*[^\d\s,.].*)?$")
+
+
+def tagged(name, tag):
+    """A place tag that never reads as a unit: 'CD · B열 (nm)', 'CD · C열 [nm]', 'CD · B열'."""
+    m = re.search(r"\s*[\[(][^()\[\]]+[\])]\s*$", name)
+    return f"{name[:m.start()]} · {tag}{name[m.start():]}" if m else f"{name} · {tag}"
+
+
+def column_letter(index):
+    out = ""
+    index += 1
+    while index:
+        index, rem = divmod(index - 1, 26)
+        out = chr(65 + rem) + out
+    return out
+
+
+def decimal_marks(columns, rows, decimal=None, numeric=frozenset()):
+    """Per column: '.', ',' or None (no decimals) — or AmbiguousNumbers when it cannot be told.
+
+    numeric: (row, column) of cells a workbook stored as numbers: they are numbers already and never re-read.
+    decimal: the user's choice for the file ('.' or ','), else it is read from the column itself:
+    12,5 means 12.5 only when that column has no point decimals and its commas are never thousands groups;
+    a column with only 1,234-like values (thousands or decimal?) or with both 12,5 and 12.5 is asked.
+    With a choice made, a cell that does not follow it (1.2 under ',' — unless 1.234,5 grouping — or 2,5 under
+    '.') is asked too: never turned into another number."""
+    marks, unclear = {}, []
+    for j, k in enumerate(columns):
+        vals = [str(r.get(k, "")).strip() for n, r in enumerate(rows) if (n, j) not in numeric and str(r.get(k, "")).strip()
+                and str(r.get(k, "")).strip().casefold() not in MISSING]   # ND and blanks do not excuse the rest
+        comma = [v for v in vals if DECIMAL_COMMA.match(v) and not GROUPED.match(v)]
+        grouped = [v for v in vals if GROUPED.match(v)]
+        point = [v for v in vals if POINT.match(v)]
+        # 1.234,5 · 1.234.567: points that can only be thousand groups (a single 1.234 stays a point decimal)
+        dotted = [v for v in vals if EURO.match(v) and ("," in v or v.count(".") > 1)]
+        plain = [v for v in vals if re.match(r"^\s*[+-]?\d+(?:\s*[^\d\s,.].*)?$", v)]
+        if not vals or len(comma) + len(grouped) + len(point) + len(plain) + len(dotted) < 0.8 * len(vals):
+            marks[k] = None          # not a number column (names, IDs, notes): left as written
+            continue
+        if decimal == ",":
+            wrong = [v for v in point if v not in dotted]
+            if wrong:
+                unclear.append(f"{k}: 소수점을 ,로 골랐지만 {wrong[0]} (점 소수)")
+            marks[k] = "," if (comma or grouped or dotted) else None
+            continue
+        if decimal == ".":
+            wrong = comma + [v for v in dotted if "," in v]
+            if wrong:
+                unclear.append(f"{k}: 소수점을 .로 골랐지만 {wrong[0]} (쉼표 소수)")
+            marks[k] = "." if (point or grouped) else None
+            continue
+        if comma and (point or grouped):
+            unclear.append(f"{k}: {comma[0]} 와 {(point or grouped)[0]}")
+        elif dotted and (point or grouped):
+            unclear.append(f"{k}: {dotted[0]} 와 {(point or grouped)[0]}")
+        elif grouped and not comma:
+            unclear.append(f"{k}: {grouped[0]} (천 단위 쉼표인지 소수점인지)")
+        elif comma or dotted:
+            marks[k] = ","
+        else:
+            marks[k] = "." if (point or grouped) else None
+    if unclear:
+        raise AmbiguousNumbers("소수점 기호를 알 수 없는 열이 있습니다 (" + "; ".join(unclear[:3])
+                               + "). ‘소수점’에서 . 또는 , 를 골라 다시 읽으세요. 추정해서 읽지 않습니다.")
+    return marks
+
+
+def apply_decimal(value, mark):
+    """A cell written with a decimal comma (12,5 · 1.234,5) as the point form the analysis reads — only when it
+    is written by that rule; anything else is left exactly as written."""
+    if mark != "," or not value:
+        return value
+    m = re.match(r"^(\s*[+-]?)(\d{1,3}(?:\.\d{3})+|\d+)(,\d+)?(\s*[^\d\s,.].*)?$", value)
+    if not m or not (m[3] or "." in m[2]):
+        return value
+    whole = m[2].replace(".", "")          # 1.234,5: the points group thousands
+    return m[1] + whole + ("." + m[3][1:] if m[3] else "") + (m[4] or "")
 
 
 def sheets(path):
@@ -164,12 +254,19 @@ def _text(cell):
     return str(v).strip()
 
 
+class Cells(list):
+    """Rows of cell text; .numeric holds (row, column) of cells the workbook stored as numbers."""
+    numeric = frozenset()
+
+
 def grid(path, sheet):
     if path.suffix.lower() == ".xlsx":
         book = load_workbook(path, data_only=True)
         try:
             ws = book[sheet]
-            cells = [[_text(c) for c in row] for row in ws.iter_rows()]
+            cells = Cells([[_text(c) for c in row] for row in ws.iter_rows()])
+            cells.numeric = frozenset((i, j) for i, row in enumerate(ws.iter_rows()) for j, c in enumerate(row)
+                                      if isinstance(c.value, (int, float)) and not isinstance(c.value, bool))
             merges = []
             # Only horizontally merged labels inherit text; missing measurements stay empty.
             for block in ws.merged_cells.ranges:
@@ -216,9 +313,10 @@ def digest(path):
         return hashlib.file_digest(f, "sha256").hexdigest()
 
 
-def read_table(path, names, header=0, depth=1, start=0, end=0):
+def read_table(path, names, header=0, depth=1, start=0, end=0, decimal=None):
     ident = digest(path)
     allrows = []
+    numeric = set()
     origins = []
     logs = []
     cols = None
@@ -258,13 +356,14 @@ def read_table(path, names, header=0, depth=1, start=0, end=0):
                     for j, n in enumerate(names0)
                 ]
                 first += 1
-        seen = Counter()
-
-        def unique(k):
-            seen[k] += 1
-            return k if seen[k] == 1 else f"{k} #{seen[k]}"
-
-        names0 = list(map(unique, names0))
+        # Two columns with the same heading stay two columns: each keeps its own place (its column letter).
+        # The unit a heading gives stays at its end ('CD · B열 (nm)'): the place tag goes before it.
+        counts = Counter(names0)
+        heading_units = [heading_unit(n) for n in names0]    # the unit from the heading as written, first
+        names0 = [n if counts[n] == 1 else tagged(n, f"{column_letter(j)}열") for j, n in enumerate(names0)]
+        while len(set(names0)) < len(names0):   # a heading that happens to read like that: still apart
+            again = Counter(names0)
+            names0 = [n if again[n] == 1 else tagged(n, f"{column_letter(j)}열 #{j + 1}") for j, n in enumerate(names0)]
         if cols is not None and names0 != cols:
             raise ValueError("시트의 열 이름·단위·순서가 다릅니다. 시트를 개별 선택하세요.")
         cols = names0
@@ -279,13 +378,26 @@ def read_table(path, names, header=0, depth=1, start=0, end=0):
                 continue
             if any(row[width:]):
                 raise ValueError(f"{loc} · 헤더 밖의 데이터가 있습니다. 헤더와 범위를 확인하세요.")
+            stored = getattr(data, "numeric", frozenset())
+            numeric |= {(len(allrows), j) for j in range(width) if (n - 1, j) in stored}
             allrows.append(dict(zip(cols, (row + [""] * width)[:width])))
             origins.append(loc)
     if digest(path) != ident:
         raise ValueError("읽는 중 파일이 변경되었습니다.")
     if not allrows:
         raise ValueError("분석할 데이터 행이 없습니다.")
-    return Table(cols, allrows, origins, {"file": str(path), "sha256": ident, "시트범위": layouts}, logs)
+    marks = decimal_marks(cols, allrows, decimal, numeric)
+    if any(m == "," for m in marks.values()):
+        for n, row in enumerate(allrows):
+            for j, (k, m) in enumerate(marks.items()):
+                if (n, j) not in numeric:          # a workbook number is a number already
+                    row[k] = apply_decimal(row[k], m)
+    ids = [column_letter(j) for j in range(len(cols))]
+    units = heading_units
+    return Table(cols, allrows, origins, {"file": str(path), "sha256": ident, "시트범위": layouts,
+                                          "열 ID": dict(zip(cols, ids)),
+                                          "열": [dict(id=i, name=k, unit=u) for i, k, u in zip(ids, cols, units)],
+                                          "소수점": {k: m for k, m in marks.items() if m}}, logs, ids, units)
 
 
 def json_records(paths):
