@@ -365,14 +365,20 @@ class InstrumentLabels(unittest.TestCase):
             with self.subTest(name):
                 result, excel, group = self.scan_columns([(310, 320, line), (310, 200, 'W1 = 210.5 nm')], name,
                                                          size=18, background=(128, 128, 128))
-                report = [(d.point_name, d.value_text, d.unit, d.included, d.review_required, d.note)
-                          for d in result.detections]
+                report = [(d.point_name, d.value_text, d.unit, d.included, d.review_required, d.note,
+                           [(x.text, x.item_index, x.value_text) for x in d.alternatives]) for d in result.detections]
                 self.assertEqual(excel, sorted(want + [('W1 (nm)', 210.5)]), report)
                 self.assertEqual(group, sorted([(v, 'nm') for _, v in want] + [(210.5, 'nm')]), report)
-                shown = {d.point_name: (float(d.value_text), d.unit, d.review_required)
-                         for d in result.detections if d.included}
-                self.assertEqual(shown, {**{k.split()[0]: (v, 'nm', False) for k, v in want},
-                                         'W1': (210.5, 'nm', False)}, report)
+                shown = {d.point_name: (float(d.value_text), d.unit) for d in result.detections if d.included}
+                self.assertEqual(shown, {**{k.split()[0]: (v, 'nm') for k, v in want}, 'W1': (210.5, 'nm')}, report)
+                # the second item (the one a neighbour's digits could be moved onto) and W1 are never put under
+                # review by the other item; the first item may be, only for a differing reading of its own
+                # number (Windows RapidOCR read H1's 123.4 also as 23.4, its 456.7 as 156.7) — its value is kept
+                review = {d.point_name: d.note for d in result.detections if d.included and d.review_required}
+                self.assertLessEqual(set(review), {'H1'}, report)
+                for note in review.values():
+                    self.assertRegex(note, '앞자리 불일치|전체 OCR와 불일치', report)
+                self.assertFalse([d for d in result.detections if not d.included], report)
 
     def test_p0_2b_one_point_read_in_two_tiles_counts_once(self):
         """인접 타일이 겹치는 자리(x 512~640)의 한 측정점: 여러 번 읽혀도 값은 하나."""
