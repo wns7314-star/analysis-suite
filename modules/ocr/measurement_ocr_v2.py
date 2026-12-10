@@ -110,6 +110,8 @@ class ParsedMeasurement:
     unit: str
     item_index: int = 0
     label: str = ""          # the words written right before this number in its line (its own label)
+    start: int = -1          # where this number (with its unit) sits in the normalised text: its token position
+    end: int = -1
 
 
 @dataclass
@@ -541,7 +543,7 @@ def parse_measurement_items(text: str) -> list[ParsedMeasurement]:
         if unit:
             parsed.append(
                 ParsedMeasurement(point_name, value, unit, item_index=len(parsed),
-                                  label=prefix.strip(" =:\t"))
+                                  label=prefix.strip(" =:\t"), start=match.start(), end=match.end())
             )
         previous_end = match.end()
     return parsed
@@ -1407,6 +1409,88 @@ def _centers_close(first: Box, second: Box, width: int, height: int) -> bool:
     return math.hypot(dx, dy) <= 0.09
 
 
+def _label_key(label: str | None) -> str | None:
+    """A parsed label in comparable form (None: the reading was not parsed from text, so it has no known label)."""
+    if label is None:
+        return None
+    return " ".join(unicodedata.normalize("NFKC", label).casefold().strip(" =:\t").split())
+
+
+def _compact(text: str) -> str:
+    return "".join(unicodedata.normalize("NFKC", text or "").casefold().split())
+
+
+def _token_at(whole: str, item_index: int, whole_box: Box, part_box: Box, value: str, unit: str) -> bool | None:
+    """A reading of the bare number alone (OCR boxed only ‘30.00 nm’) inside a box read as a whole line: is it
+    this line's item ``item_index``?  Told by the token positions the parser gives: the only item with that value
+    and unit, or the one whose place in the line lies under the bare box (and clearly nearer than any other)."""
+    items = parse_measurement_items(whole)
+    same = [p for p in items if (p.value_text, p.unit) == (value, unit)]
+    mine = next((p for p in items if p.item_index == item_index), None)
+    if mine is None or (mine.value_text, mine.unit) != (value, unit):
+        return False
+    if len(same) == 1:
+        return True
+    length = max(1, len(unicodedata.normalize("NFKC", whole)))
+    where = (part_box.cx - whole_box.x) / max(1, whole_box.w)
+    near = sorted((abs((p.start + p.end) / 2 / length - where), p.item_index) for p in same)
+    if near[1][0] - near[0][0] < 0.1:
+        return None                                  # not clear which of them
+    return near[0][1] == item_index
+
+
+def same_item(detection: "MeasurementDetection", attempt: OCRAttempt, box: Box | None = None) -> bool | None:
+    """Is this new reading the same measured item as an existing detection at the same place?
+
+    Decided by what the parser already told apart — the item's own name, its own label, and its token
+    (the exact OCR text and the position of the number in it) — never by the number and unit alone: one OCR
+    line can hold two items with the same value (‘H1 = 30.00 nm  H2 = 30.00 nm’, ‘HFW = 2.07 µm  CD = 2.07 µm’).
+    True: the same item read again (an overlapping tile, the whole frame); False: a different item;
+    None: cannot tell — the caller keeps it, for review, instead of folding it away."""
+    readings = [(a.text, a.item_index) for a in detection.alternatives] or [(detection.raw_text, 0)]
+    if attempt.text and (attempt.text, attempt.item_index) in readings:
+        return True                                  # the very same token, read again
+    texts = [t for t, _ in readings] + [detection.raw_text]
+
+    def cropped(a: str, b: str) -> bool:
+        # a tile edge cut the front of the label (‘Aperture Size’ → ‘ze’) and the rest of the text is the same
+        # text: one item read again, its number at the same place after the same words
+        if not (a and b) or a == b or not (a.endswith(b) or b.endswith(a)):
+            return False
+        mine_text = [_compact(t) for t in texts if t]
+        their_text = _compact(attempt.text)
+        return bool(their_text) and any(their_text in t or t in their_text for t in mine_text if t)
+
+    a, b = point_name_key(detection.point_name or ""), point_name_key(attempt.point_name or "")
+    if a and b and (a == b or cropped(a.casefold(), b.casefold())):
+        return True
+    mine = [k for k in [_label_key(detection.label)] + [_label_key(a.label) for a in detection.alternatives]
+            if k]
+    theirs = _label_key(attempt.label)
+    if mine and theirs:
+        return theirs in mine or any(cropped(k, theirs) for k in mine)
+
+    def bare(text: str, label: str | None, point: str) -> bool:
+        return label == "" and not point_name_key(point or "") and len(parse_measurement_items(text)) == 1
+
+    if box is not None:
+        # the number read alone, inside the place where the whole line (with its label) was read
+        if bare(attempt.text, attempt.label, attempt.point_name) and mine:
+            whole = next((a for a in detection.alternatives if _label_key(a.label)), None)
+            if whole is not None:
+                return _token_at(whole.text, whole.item_index, detection.box, box,
+                                 attempt.value_text, attempt.unit)
+        if theirs and not mine and detection.alternatives and all(
+                bare(a.text, a.label, a.point_name) for a in detection.alternatives):
+            return _token_at(attempt.text, attempt.item_index, box, detection.box,
+                             attempt.value_text, attempt.unit)
+    if not mine and theirs == "" and _label_key(detection.label) == "" and detection.alternatives and \
+            all(a.item_index == attempt.item_index for a in detection.alternatives) and \
+            all(len(parse_measurement_items(t)) == 1 for t in (attempt.text, detection.raw_text)):
+        return True                                  # one unlabelled number in each text, at the same place
+    return None
+
+
 def _merge_full_image_attempts(
     result: ImageScanResult,
     full_items: list[tuple[Box, OCRAttempt]],
@@ -1430,11 +1514,16 @@ def _merge_full_image_attempts(
                          (detection.value_text, detection.unit) == (attempt.value_text, attempt.unit))
                         and (not detection.alternatives or
                              detection.alternatives[0].item_index == attempt.item_index)
+                        # a differing reading of this place stays a mismatch to check (below); the same value
+                        # and unit with nothing saying it is the same item is left to the unsure path
+                        and (same_item(detection, attempt, box) is True or (
+                            same_item(detection, attempt, box) is None and (detection.value_text, detection.unit)
+                            != (attempt.value_text, attempt.unit)))
                     )
-                    # the same number and unit at this place: one item, whatever its position in the OCR line
-                    # (item_index counts the numbers of one line, so it means nothing between two lines)
+                    # the same item read again (another tile, the whole frame): its own name, label or token
+                    # says so — the same number and unit alone never do (two items can share a value)
                     or (attempt.value_text and (detection.value_text, detection.unit)
-                        == (attempt.value_text, attempt.unit))
+                        == (attempt.value_text, attempt.unit) and same_item(detection, attempt, box) is True)
                 )
             ),
             None,
@@ -1473,6 +1562,11 @@ def _merge_full_image_attempts(
                 ) + f"전체 OCR와 불일치({attempt.value_text} {attempt.unit})"
             continue
 
+        # the same number and unit at this place, but nothing says whether it is the same item: kept, not
+        # folded away — left out of the values until someone checks it (never counted twice, never lost)
+        unsure = attempt.value_text and any(
+            _same_text_box(d.box, box) and (d.value_text, d.unit) == (attempt.value_text, attempt.unit)
+            and same_item(d, attempt, box) is None for d in result.detections)
         item = MeasurementDetection(
             detection_id=f"F{len(result.detections) + 1}",
             box=box.clipped(result.image_width, result.image_height),
@@ -1492,6 +1586,10 @@ def _merge_full_image_attempts(
                 "; 선을 지운 보조 화면에서만 검출 — 확인 필요" if attempt.mode.startswith("nolines") else ""),
             alternatives=[attempt],
         )
+        if unsure:
+            item.included = False
+            item.review_required = True
+            _append_note(item, "같은 자리에 같은 값 — 같은 항목의 중복인지 확인 필요")
         result.detections.append(item)
 
 

@@ -303,6 +303,98 @@ class InstrumentLabels(unittest.TestCase):
                 self.assertTrue(aperture and all(not d.included and '장비 정보 — 측정값 아님' in d.note
                                                  for d in aperture), report)
 
+    def scan_columns(self, lines, name):
+        """Real RapidOCR → saved Excel re-opened (column name, value) → ‘여러 장 비교’ included (value, unit)."""
+        from PIL import ImageDraw
+        from benchmark_regressions import test_font
+        from measurement_ocr_v2 import RapidOCREngine, scan_image, ImageIdentity, export_excel
+        from openpyxl import load_workbook
+        image = Image.new('RGB', (1000, 600), (70, 70, 70))
+        draw = ImageDraw.Draw(image)
+        for x, y, text in lines:
+            draw.text((x, y), text, font=test_font(24), fill=(240, 240, 240))
+        engine = RapidOCREngine()
+        with tempfile.TemporaryDirectory() as t:
+            path = Path(t) / f'{name}.png'
+            image.save(path)
+            result = scan_image(ImageIdentity(path, '1', 1), engine)
+            out = Path(t) / f'{name}.xlsx'
+            try:
+                export_excel([result], out)
+            except ValueError:
+                excel = []
+            else:
+                sheet = load_workbook(out).worksheets[0]
+                excel = sorted((h.value, c.value) for h, c in zip(sheet[1], sheet[2]) if isinstance(c.value, (int, float)))
+            group = sorted((d['value'], d['unit']) for d in gc.scan(path, engine)['detections'] if d['included'])
+        return result, excel, group
+
+    def test_p0_2b_same_value_is_not_the_same_item(self):
+        """한 줄에 같은 값·단위의 서로 다른 항목: 라벨이 다르면 따로 남음 — H1·H2는 둘 다 30 nm, HFW·CD는 순서와
+        무관하게 CD만 남고 HFW는 장비 정보로 제외. 다른 단위도 그대로. (저장 Excel 열 이름·값, 여러 장 비교 입력)"""
+        cases = (('H1_H2', 'H1 = 30.00 nm      H2 = 30.00 nm',
+                  [('H1 (nm)', 30), ('H2 (nm)', 30)], [(30.0, 'nm'), (30.0, 'nm')], set()),
+                 ('HFW_CD', 'HFW = 2.07 µm      CD = 2.07 µm',
+                  [('CD (µm)', 2.07)], [(2.07, 'µm')], {('HFW', '2.07', 'µm')}),
+                 ('CD_HFW', 'CD = 2.07 µm      HFW = 2.07 µm',
+                  [('CD (µm)', 2.07)], [(2.07, 'µm')], {('HFW', '2.07', 'µm')}),
+                 ('units', 'H1 = 30.00 nm      H2 = 30.00 µm',
+                  [('H1 (nm)', 30), ('H2 (µm)', 30)], [(30.0, 'nm'), (30.0, 'µm')], set()))
+        for name, line, excel_want, group_want, out_want in cases:
+            with self.subTest(name):
+                result, excel, group = self.scan_columns([(40, 420, line)], name)
+                report = [(d.point_name, d.label, d.value_text, d.unit, d.included, d.note) for d in result.detections]
+                self.assertEqual(excel, excel_want, report)
+                self.assertEqual(group, group_want, report)
+                left_out = {(d.point_name, d.value_text, d.unit) for d in result.detections if not d.included}
+                if name.startswith(('HFW', 'CD')):
+                    self.assertEqual(left_out, out_want, report)
+                    self.assertTrue(all('장비' in d.note for d in result.detections if not d.included), report)
+                else:
+                    self.assertEqual(left_out, out_want, report)
+
+    def test_p0_2b_one_point_read_in_two_tiles_counts_once(self):
+        """인접 타일이 겹치는 자리(x 512~640)의 한 측정점: 여러 번 읽혀도 값은 하나."""
+        result, excel, group = self.scan_columns([(560, 300, 'CD = 456.7 nm')], 'tile_edge')
+        report = [(d.point_name, d.value_text, d.unit, d.included, len(d.alternatives)) for d in result.detections]
+        self.assertEqual(excel, [('CD (nm)', 456.7)], report)
+        self.assertEqual(group, [(456.7, 'nm')], report)
+        self.assertEqual(len(result.detections), 1, report)
+        self.assertGreaterEqual(len(result.detections[0].alternatives), 2, report)   # read more than once
+
+    def test_p0_2b_unknown_identity_is_kept_for_review(self):
+        """같은 자리·같은 값인데 같은 항목인지 알 수 없으면 합쳐 버리지 않고 검토로 남김(값에는 넣지 않음).
+        라벨·이름·같은 토큰이 같은 항목임을 말할 때만 하나로 합침."""
+        from measurement_ocr_v2 import (Box, ImageScanResult, OCRAttempt, _merge_full_image_attempts,
+                                        exclude_instrument_labels)
+        box = Box(100, 400, 300, 30)
+
+        def merged(*attempts):
+            result = ImageScanResult(Path('x.png'), '1', 1, 1000, 600)
+            _merge_full_image_attempts(result, [(box, a) for a in attempts])
+            exclude_instrument_labels(result)
+            return [(d.point_name, d.value_text, d.unit, d.included, d.review_required, d.note) for d in result.detections]
+
+        # the label of one reading is not known (not parsed from text): unsure → second kept, for review
+        rows = merged(OCRAttempt('2.07 µm', 0.9, 'full', '2.07', 'µm', '', 0, None),
+                      OCRAttempt('CD = 2.07 µm', 0.9, 'tile', '2.07', 'µm', 'CD', 0, 'CD'))
+        self.assertEqual(len(rows), 2, rows)
+        self.assertEqual(rows[1][3:5], (False, True), rows)
+        self.assertIn('같은 항목의 중복인지 확인 필요', rows[1][5])
+        # the same token read again (same text, same number in it): one item
+        rows = merged(OCRAttempt('CD = 2.07 µm', 0.9, 'full', '2.07', 'µm', 'CD', 0, 'CD'),
+                      OCRAttempt('CD = 2.07 µm', 0.8, 'tile', '2.07', 'µm', 'CD', 0, 'CD'))
+        self.assertEqual(len(rows), 1, rows)
+        # a tile edge cut the label (‘Aperture Size’ → ‘ze’) of the same text: one item, still the instrument
+        line = 'Aperture Size = 30.00 um  CD = 456.7 nm'
+        rows = merged(OCRAttempt(line, 0.9, 'full', '30.00', 'µm', 'Aperture Size', 0, 'Aperture Size'),
+                      OCRAttempt('ze = 30.00 um  CD = 456.7 nm', 0.8, 'tile', '30.00', 'µm', 'ze', 0, 'ze'))
+        self.assertEqual([(r[1], r[3]) for r in rows], [('30.00', False)], rows)
+        # two labelled items with the same value: both stay
+        rows = merged(OCRAttempt('H1 = 30.00 nm  H2 = 30.00 nm', 0.9, 'full', '30.00', 'nm', 'H1', 0, 'H1'),
+                      OCRAttempt('H1 = 30.00 nm  H2 = 30.00 nm', 0.9, 'full', '30.00', 'nm', 'H2', 1, 'H2'))
+        self.assertEqual([(r[0], r[3]) for r in rows], [('H1', True), ('H2', True)], rows)
+
     def test_p0_2_unsure_is_kept_for_review(self):
         """다른 판독 일부에만 장비명이 섞이면(귀속이 애매함) 값을 빼지 않고 검토로 남김."""
         from measurement_ocr_v2 import (Box, MeasurementDetection, OCRAttempt, ImageScanResult,
