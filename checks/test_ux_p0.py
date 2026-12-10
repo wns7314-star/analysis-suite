@@ -303,16 +303,16 @@ class InstrumentLabels(unittest.TestCase):
                 self.assertTrue(aperture and all(not d.included and '장비 정보 — 측정값 아님' in d.note
                                                  for d in aperture), report)
 
-    def scan_columns(self, lines, name):
+    def scan_columns(self, lines, name, size=24, background=(70, 70, 70)):
         """Real RapidOCR → saved Excel re-opened (column name, value) → ‘여러 장 비교’ included (value, unit)."""
         from PIL import ImageDraw
         from benchmark_regressions import test_font
         from measurement_ocr_v2 import RapidOCREngine, scan_image, ImageIdentity, export_excel
         from openpyxl import load_workbook
-        image = Image.new('RGB', (1000, 600), (70, 70, 70))
+        image = Image.new('RGB', (1000, 600), background)
         draw = ImageDraw.Draw(image)
         for x, y, text in lines:
-            draw.text((x, y), text, font=test_font(24), fill=(240, 240, 240))
+            draw.text((x, y), text, font=test_font(size), fill=(240, 240, 240))
         engine = RapidOCREngine()
         with tempfile.TemporaryDirectory() as t:
             path = Path(t) / f'{name}.png'
@@ -353,6 +353,27 @@ class InstrumentLabels(unittest.TestCase):
                 else:
                     self.assertEqual(left_out, out_want, report)
 
+    def test_p0_2c_neighbour_value_never_moves_over(self):
+        """앞자리만 다른 이웃 항목(123.4 / 23.4, 456.7 / 6.7)이 한 줄에: 각자 값 그대로, 순서를 바꿔도 같음.
+        1000×600 회색, DejaVu Sans 18, (310,320) 줄 + (310,200) W1 = 210.5 nm. 실제 RapidOCR → 저장 Excel 재열기
+        (열 이름·숫자 셀) → 여러 장 비교 입력(값·단위)·검토 상태."""
+        cases = (('123_23', 'H1 = 123.4 nm  H2 = 23.4 nm', [('H1 (nm)', 123.4), ('H2 (nm)', 23.4)]),
+                 ('23_123', 'H1 = 23.4 nm  H2 = 123.4 nm', [('H1 (nm)', 23.4), ('H2 (nm)', 123.4)]),
+                 ('456_6', 'H1 = 456.7 nm  H2 = 6.7 nm', [('H1 (nm)', 456.7), ('H2 (nm)', 6.7)]),
+                 ('6_456', 'H1 = 6.7 nm  H2 = 456.7 nm', [('H1 (nm)', 6.7), ('H2 (nm)', 456.7)]))
+        for name, line, want in cases:
+            with self.subTest(name):
+                result, excel, group = self.scan_columns([(310, 320, line), (310, 200, 'W1 = 210.5 nm')], name,
+                                                         size=18, background=(128, 128, 128))
+                report = [(d.point_name, d.value_text, d.unit, d.included, d.review_required, d.note)
+                          for d in result.detections]
+                self.assertEqual(excel, sorted(want + [('W1 (nm)', 210.5)]), report)
+                self.assertEqual(group, sorted([(v, 'nm') for _, v in want] + [(210.5, 'nm')]), report)
+                shown = {d.point_name: (float(d.value_text), d.unit, d.review_required)
+                         for d in result.detections if d.included}
+                self.assertEqual(shown, {**{k.split()[0]: (v, 'nm', False) for k, v in want},
+                                         'W1': (210.5, 'nm', False)}, report)
+
     def test_p0_2b_one_point_read_in_two_tiles_counts_once(self):
         """인접 타일이 겹치는 자리(x 512~640)의 한 측정점: 여러 번 읽혀도 값은 하나."""
         result, excel, group = self.scan_columns([(560, 300, 'CD = 456.7 nm')], 'tile_edge')
@@ -371,16 +392,17 @@ class InstrumentLabels(unittest.TestCase):
 
         def merged(*attempts):
             result = ImageScanResult(Path('x.png'), '1', 1, 1000, 600)
-            _merge_full_image_attempts(result, [(box, a) for a in attempts])
+            _merge_full_image_attempts(result, [a if isinstance(a, tuple) else (box, a) for a in attempts])
             exclude_instrument_labels(result)
             return [(d.point_name, d.value_text, d.unit, d.included, d.review_required, d.note) for d in result.detections]
 
         # the label of one reading is not known (not parsed from text): unsure → second kept, for review
-        rows = merged(OCRAttempt('2.07 µm', 0.9, 'full', '2.07', 'µm', '', 0, None),
+        # (a reading with no text to place it, e.g. from a colour anchor)
+        rows = merged(OCRAttempt('', 0.9, 'anchor', '2.07', 'µm', '', 0, None),
                       OCRAttempt('CD = 2.07 µm', 0.9, 'tile', '2.07', 'µm', 'CD', 0, 'CD'))
         self.assertEqual(len(rows), 2, rows)
         self.assertEqual(rows[1][3:5], (False, True), rows)
-        self.assertIn('같은 항목의 중복인지 확인 필요', rows[1][5])
+        self.assertIn('같은 항목인지 확인 필요', rows[1][5])
         # the same token read again (same text, same number in it): one item
         rows = merged(OCRAttempt('CD = 2.07 µm', 0.9, 'full', '2.07', 'µm', 'CD', 0, 'CD'),
                       OCRAttempt('CD = 2.07 µm', 0.8, 'tile', '2.07', 'µm', 'CD', 0, 'CD'))
@@ -392,10 +414,22 @@ class InstrumentLabels(unittest.TestCase):
         self.assertEqual([(r[1], r[3]) for r in rows], [('30.00', False)], rows)
         # a tile edge cut the front of the number and its label (Windows RapidOCR read ‘i 6.7 nm’ from
         # ‘Spot-1 = 456.7 nm’): the same item, kept as 456.7 nm for review, never a second value
-        rows = merged(OCRAttempt('Spot-1 = 456.7 nm', 0.9, 'full', '456.7', 'nm', 'Spot-1', 0, 'Spot-1'),
-                      OCRAttempt('i 6.7 nm', 0.8, 'tile', '6.7', 'nm', '', 0, 'i'))
+        rows = merged((box, OCRAttempt('Spot-1 = 456.7 nm', 0.9, 'full', '456.7', 'nm', 'Spot-1', 0, 'Spot-1')),
+                      (Box(220, 400, 180, 30), OCRAttempt('i 6.7 nm', 0.8, 'tile', '6.7', 'nm', '', 0, 'i')))
         self.assertEqual([(r[0], r[1], r[3], r[4]) for r in rows], [('Spot-1', '456.7', True, True)], rows)
         self.assertIn('앞자리 불일치', rows[0][5])
+        # the same digits at the end, but the number of the next item in the line (where H2's number sits):
+        # never attached to H1, never H1's value changed
+        line = 'H1 = 123.4 nm  H2 = 23.4 nm'
+        rows = merged((box, OCRAttempt(line, 0.9, 'full', '123.4', 'nm', 'H1', 0, 'H1')),
+                      (Box(310, 400, 90, 30), OCRAttempt('23.4 nm', 0.8, 'tile', '23.4', 'nm', '', 0, '')))
+        self.assertEqual(rows[0][:4], ('H1', '123.4', 'nm', True), rows)
+        self.assertNotIn('앞자리 불일치', rows[0][5])
+        self.assertTrue(all(r[1] == '23.4' for r in rows[1:]), rows)
+        # nothing places the reading (its text holds no position to compare): a separate candidate, for review
+        rows = merged((box, OCRAttempt(line, 0.9, 'full', '123.4', 'nm', 'H1', 0, 'H1')),
+                      (box, OCRAttempt('23.4', 0.5, 'tile', '23.4', 'nm', '', 0, None)))
+        self.assertEqual(rows[0][:4], ('H1', '123.4', 'nm', True), rows)
         # two labelled items with the same value: both stay
         rows = merged(OCRAttempt('H1 = 30.00 nm  H2 = 30.00 nm', 0.9, 'full', '30.00', 'nm', 'H1', 0, 'H1'),
                       OCRAttempt('H1 = 30.00 nm  H2 = 30.00 nm', 0.9, 'full', '30.00', 'nm', 'H2', 1, 'H2'))

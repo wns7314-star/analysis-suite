@@ -1439,6 +1439,19 @@ def _token_at(whole: str, item_index: int, whole_box: Box, part_box: Box, value:
     return near[0][1] == item_index
 
 
+def _token_span(text: str, item_index: int, box: Box) -> tuple[float, float, float] | None:
+    """x from-to of one parsed number (with its unit) in the picture, from its token position in the text read in
+    ``box`` (characters spread over the box), and the width of one character."""
+    if not text or box.w <= 0:
+        return None
+    item = next((p for p in parse_measurement_items(text) if p.item_index == item_index), None)
+    length = len(unicodedata.normalize("NFKC", text))
+    if item is None or item.start < 0 or not length:
+        return None
+    char = box.w / length
+    return box.x + char * item.start, box.x + char * item.end, char
+
+
 def same_item(detection: "MeasurementDetection", attempt: OCRAttempt, box: Box | None = None) -> bool | None:
     """Is this new reading the same measured item as an existing detection at the same place?
 
@@ -1461,11 +1474,20 @@ def same_item(detection: "MeasurementDetection", attempt: OCRAttempt, box: Box |
         their_text = _compact(attempt.text)
         return bool(their_text) and any(their_text in t or t in their_text for t in mine_text if t)
 
-    if box is not None and leading_digits_differ(detection.value_text, detection.unit,
-                                                 attempt.value_text, attempt.unit):
-        # ‘456.7’ and ‘6.7’ at one place: a tile edge cut the front of this number (its label read as debris);
-        # one item — the merge keeps the longer reading and marks it for review, never two values
-        return True
+    if box is not None:
+        # where the number itself sits in the picture, from its token position in the read text: the end of a
+        # number (its unit) stays put when a tile edge cuts its front (‘Spot-1 = 456.7 nm’ → ‘i 6.7 nm’), and
+        # another item of the same line lies elsewhere (‘H1 = 123.4 nm  H2 = 23.4 nm’) — never just the digits
+        whole_index = next((a.item_index for a in detection.alternatives if a.text == detection.raw_text), 0)
+        mine_span = _token_span(detection.raw_text, whole_index, detection.box)
+        their_span = _token_span(attempt.text, attempt.item_index, box)
+        if mine_span and their_span:
+            tolerance = 1.5 * max(mine_span[2], their_span[2])
+            if abs(mine_span[1] - their_span[1]) <= tolerance and min(mine_span[1], their_span[1]) > max(
+                    mine_span[0], their_span[0]):
+                return True                          # the same number at the same place
+            if their_span[1] <= mine_span[0] + tolerance or their_span[0] >= mine_span[1] - tolerance:
+                return False                         # a number beside it: another item
     a, b = point_name_key(detection.point_name or ""), point_name_key(attempt.point_name or "")
     if a and b and (a == b or cropped(a.casefold(), b.casefold())):
         return True
@@ -1521,9 +1543,7 @@ def _merge_full_image_attempts(
                              detection.alternatives[0].item_index == attempt.item_index)
                         # a differing reading of this place stays a mismatch to check (below); the same value
                         # and unit with nothing saying it is the same item is left to the unsure path
-                        and (same_item(detection, attempt, box) is True or (
-                            same_item(detection, attempt, box) is None and (detection.value_text, detection.unit)
-                            != (attempt.value_text, attempt.unit)))
+                        and same_item(detection, attempt, box) is True
                     )
                     # the same item read again (another tile, the whole frame): its own name, label or token
                     # says so — the same number and unit alone never do (two items can share a value)
@@ -1570,7 +1590,7 @@ def _merge_full_image_attempts(
         # the same number and unit at this place, but nothing says whether it is the same item: kept, not
         # folded away — left out of the values until someone checks it (never counted twice, never lost)
         unsure = attempt.value_text and any(
-            _same_text_box(d.box, box) and (d.value_text, d.unit) == (attempt.value_text, attempt.unit)
+            _same_text_box(d.box, box) and d.numeric_value is not None
             and same_item(d, attempt, box) is None for d in result.detections)
         item = MeasurementDetection(
             detection_id=f"F{len(result.detections) + 1}",
@@ -1594,7 +1614,7 @@ def _merge_full_image_attempts(
         if unsure:
             item.included = False
             item.review_required = True
-            _append_note(item, "같은 자리에 같은 값 — 같은 항목의 중복인지 확인 필요")
+            _append_note(item, "같은 자리의 다시 읽은 값 — 같은 항목인지 확인 필요")
         result.detections.append(item)
 
 
