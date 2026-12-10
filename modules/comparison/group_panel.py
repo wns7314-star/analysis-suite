@@ -50,6 +50,8 @@ class GroupPanel:
         self.read_button.pack(side='left', padx=4)
         self.save_button = ttk.Button(bar, text='비교 결과 저장 (Excel)', style='Primary.TButton', command=self.save)
         self.save_button.pack(side='right')
+        self.save_why = tk.StringVar(parent)        # why saving is off (no confirmed verdict yet)
+        ttk.Label(bar, textvariable=self.save_why, foreground=theme.MUTED).pack(side='right', padx=6)
         ttk.Label(outer, textvariable=self.status, foreground=theme.MUTED, wraplength=1000).pack(fill='x')
 
         panes = ttk.PanedWindow(outer, orient='horizontal')
@@ -81,11 +83,12 @@ class GroupPanel:
         self.reference_box.bind('<<ComboboxSelected>>', lambda _e: self.choose_reference())
         unit = ttk.Frame(left)
         unit.pack(fill='x', pady=(4, 0))
-        ttk.Label(unit, text='독립 단위').pack(side='left')
+        ttk.Label(unit, text='독립 단위 (사진들이 서로 다른 패널인지)').pack(anchor='w')
         self.design_choice = tk.StringVar(parent, gc.DESIGNS.get(self.state.get('design') or 'unconfirmed'))
-        self.design_box = ttk.Combobox(unit, textvariable=self.design_choice, state='readonly', width=16,
+        self.design_box = ttk.Combobox(unit, textvariable=self.design_choice, state='readonly',
+                                       width=max(len(v) for v in gc.DESIGNS.values()) + 2,
                                        values=list(gc.DESIGNS.values()))
-        self.design_box.pack(side='left', fill='x', expand=True, padx=4)
+        self.design_box.pack(fill='x', pady=(2, 0))
         self.design_box.bind('<<ComboboxSelected>>', lambda _e: self.choose_design())
         self.preview = tk.Canvas(left, background=theme.INK, highlightthickness=0, height=220)
         self.preview.pack(fill='both', expand=True, pady=(4, 0))
@@ -101,6 +104,26 @@ class GroupPanel:
         result = ttk.LabelFrame(panes, text='결론', padding=6)
         panes.add(result, minsize=140, stretch='always')
         family = theme.font_family(parent)
+        # what stops a verdict, each with the one action that removes it (shown only while it applies)
+        self.design_bar = ttk.Frame(result)
+        ttk.Label(self.design_bar, text='독립 단위를 정하면 p·신뢰구간·판정을 냅니다 →',
+                  foreground=theme.RED).pack(side='left')
+        ttk.Button(self.design_bar, text='사진 1장 = 서로 다른 패널',
+                   command=lambda: self.set_design('image')).pack(side='left', padx=4)
+        ttk.Button(self.design_bar, text='같은 폴더 = 같은 패널',
+                   command=lambda: self.set_design('folder')).pack(side='left')
+        self.delta_bar = ttk.Frame(result)
+        self.delta_text = tk.StringVar(parent)
+        ttk.Label(self.delta_bar, textvariable=self.delta_text, foreground=theme.RED).pack(side='left')
+        self.delta_button = ttk.Button(self.delta_bar, text='Δ 일괄 확인', command=self.open_delta_popup)
+        self.delta_button.pack(side='left', padx=4)
+        self.review_bar = ttk.Frame(result)
+        self.review_text = tk.StringVar(parent)
+        ttk.Label(self.review_bar, textvariable=self.review_text, foreground=theme.RED).pack(side='left')
+        self.review_button = ttk.Button(self.review_bar, text='확인할 값으로 이동', command=self.go_to_review)
+        self.review_button.pack(side='left', padx=4)
+        self.bars = [self.design_bar, self.delta_bar, self.review_bar]
+        self.delta_popup = None
         self.plain = tk.StringVar(parent)       # the plain conclusion and its reason, read first
         ttk.Label(result, textvariable=self.plain, wraplength=760, font=(family, 12, 'bold'),
                   foreground=theme.INK).pack(fill='x')
@@ -314,8 +337,134 @@ class GroupPanel:
             else:
                 self.status.set(f"정상부 {n['normal']}장 · 불량부 {n['defect']}장 · 측정 항목 {len(self.items)}개. "
                                 '순번이 다른 위치로 묶였다면 ‘순서 기준 이미지’를 바꾸거나 값을 고치세요.')
-        self.save_button.configure(state='normal' if any(r['level'] != 'na' for r in self.results)
-                                   and not self.busy() else 'disabled')
+        why = self.save_block()
+        self.save_why.set(why)
+        self.save_button.configure(state='normal' if not why and self.results and not self.busy() else 'disabled')
+        self.show_bars()
+
+    FINAL_LEVELS = ('diff', 'equiv', 'unclear')
+    REVIEW_REASONS = ('판독 확인 전', '재확인 필요', '치수선 위치가 함께 이동')
+
+    def save_block(self):
+        """Why the comparison cannot be saved yet ('' when it can): only with at least one confirmed verdict —
+        independent unit set and Δ confirmed for that item."""
+        if not self.results:
+            return ''
+        if any(r['level'] in self.FINAL_LEVELS and r.get('delta_confirmed') for r in self.results):
+            return ''
+        if (self.state.get('design') or 'unconfirmed') == 'unconfirmed':
+            return '독립 단위와 Δ를 확인하면 저장할 수 있습니다'
+        if any(r['level'] in ('pending', 'nodelta') for r in self.results):
+            return 'Δ를 확인하면 저장할 수 있습니다'
+        return '확정 판정이 없어 저장하지 않습니다 (결론의 이유 참고)'
+
+    def unsure_values(self):
+        """[(row, item key)] of readings left out because they are not confirmed yet (shown with ‘?’)."""
+        out = []
+        for r in self.results:
+            item = next((it for it in self.items if it['key'] == r.get('key')), None)
+            if item is None:
+                continue
+            for i, e in enumerate(self.entries()):
+                v, why = gc.usable_value(self.values, self.state['edits'], i, item, e)
+                if v is not None and why.startswith(self.REVIEW_REASONS):
+                    out.append((i, item['key']))
+        return out
+
+    def show_bars(self):
+        ready = bool(self.items) and all(any(e['side'] == s for e in self.entries()) for s in gc.SIDES)
+        unconfirmed = ready and (self.state.get('design') or 'unconfirmed') == 'unconfirmed'
+        pending = [r for r in self.results if r['level'] in ('pending', 'nodelta')] if ready else []
+        unsure = self.unsure_values() if ready else []
+        self.delta_text.set(f'Δ 확인 필요 {len(pending)}개 — 제안값을 확인하거나 고쳐야 판정합니다' if pending else '')
+        self.review_text.set(f'확인 전 값 {len(unsure)}개가 비교에서 빠져 있습니다' if unsure else '')
+        for bar, on in ((self.design_bar, unconfirmed), (self.delta_bar, bool(pending)), (self.review_bar, bool(unsure))):
+            bar.pack_forget()
+        first = self.detail.master.winfo_children()
+        anchor = next((w for w in first if isinstance(w, ttk.Label)), None)
+        for bar, on in ((self.design_bar, unconfirmed), (self.delta_bar, bool(pending)), (self.review_bar, bool(unsure))):
+            if on:
+                bar.pack(fill='x', pady=(0, 3), before=anchor) if anchor else bar.pack(fill='x', pady=(0, 3))
+
+    def set_design(self, design):
+        """One click from the conclusion: what the images are, then compute again at once."""
+        self.design_choice.set(gc.DESIGNS[design])
+        self.choose_design()
+
+    def confirm_deltas(self, values):
+        """Confirm Δ for many items at once ({item id: Δ}); each value must be a number above 0."""
+        deltas = self.state.setdefault('deltas', {})
+        for item in self.items:
+            if item['id'] not in values:
+                continue
+            for m in [item['id'], *item.get('members', ())]:
+                deltas.pop(m, None)
+            deltas[item['id']] = float(values[item['id']])
+        self.persist()
+        self.refresh()
+
+    def open_delta_popup(self):
+        """Every item still waiting for its Δ, with the suggestion filled in (change it if the product needs
+        another), confirmed together with one button."""
+        waiting = [(it, r) for it in self.items for r in self.results
+                   if r.get('key') == it['key'] and r['level'] in ('pending', 'nodelta')]
+        if not waiting:
+            return
+        if self.delta_popup is not None:
+            try:
+                self.delta_popup.destroy()
+            except tk.TclError:
+                pass
+        top = tk.Toplevel(self.frame)
+        top.title('Δ 일괄 확인')
+        top.transient(self.frame.winfo_toplevel())
+        ttk.Label(top, text='실무 임계값 Δ: 이만큼 이내의 차이는 실무상 같은 것으로 봅니다 (예: 공정 규격 폭, 측정 반복성).\n'
+                            '제안값(정상부 평균의 5% 등)을 확인하거나 고친 뒤 ‘모두 확인’을 누르세요.',
+                  justify='left', padding=8).grid(row=0, column=0, columnspan=4, sticky='w')
+        top.values = {}
+        for row, (it, r) in enumerate(waiting, 1):
+            ttk.Label(top, text=f"{it['order']}. {self.name(it)}").grid(row=row, column=0, sticky='w', padx=8)
+            var = tk.StringVar(top, '' if r.get('delta') is None else gc.num(r['delta'], 6))
+            ttk.Entry(top, textvariable=var, width=10).grid(row=row, column=1, padx=4, pady=2)
+            ttk.Label(top, text=it['unit']).grid(row=row, column=2, sticky='w')
+            ttk.Label(top, text=r.get('delta_note') or '', foreground=theme.MUTED).grid(row=row, column=3, sticky='w', padx=6)
+            top.values[it['id']] = var
+        top.message = tk.StringVar(top)
+        ttk.Label(top, textvariable=top.message, foreground=theme.RED).grid(row=len(waiting) + 1, column=0, columnspan=4, sticky='w', padx=8)
+        buttons = ttk.Frame(top, padding=8)
+        buttons.grid(row=len(waiting) + 2, column=0, columnspan=4, sticky='e')
+
+        def ok():
+            chosen = {}
+            for key, var in top.values.items():
+                text = var.get().strip().lstrip('±').replace(',', '.')
+                try:
+                    value = float(text)
+                    if not math.isfinite(value) or value <= 0:
+                        raise ValueError
+                except ValueError:
+                    top.message.set(f'0보다 큰 숫자를 입력하세요: {text or "(빈칸)"}')
+                    return
+                chosen[key] = value
+            top.destroy()
+            self.delta_popup = None
+            self.confirm_deltas(chosen)
+
+        top.ok = ttk.Button(buttons, text='모두 확인', style='Primary.TButton', command=ok)
+        top.ok.pack(side='right')
+        ttk.Button(buttons, text='취소', command=lambda: (top.destroy(), setattr(self, 'delta_popup', None))).pack(side='right', padx=4)
+        self.delta_popup = top
+
+    def go_to_review(self):
+        """Show the first value that is left out until it is confirmed (‘?’), ready to check."""
+        unsure = self.unsure_values()
+        if not unsure:
+            return
+        row, _key = unsure[0]
+        self.value_tree.selection_set(str(row))
+        self.value_tree.see(str(row))
+        self.value_tree.focus(str(row))
+        self.status.set('‘?’ 값을 두 번 눌러 확인하거나 고치세요. 확인하면 비교에 다시 들어갑니다.')
 
     def fill_lists(self):
         counts = [sum(1 for v in row.values()) for row in self.values]

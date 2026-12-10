@@ -10,6 +10,7 @@ from __future__ import annotations
 import importlib.util
 import io
 import json
+import os
 import re
 import sys
 from collections import OrderedDict
@@ -63,11 +64,22 @@ def verdict_module():
 
 
 def _files(project, tool, pattern):
+    """A tool's saved results: those in the case's results/<tool> folder and those the tool saved elsewhere
+    (a shared folder, …) and registered with the case — the same results ``project.results()`` lists, so the
+    progress, the analysis inputs and the case report all see one set."""
     folder = project.folder / "results" / tool
-    if not folder.is_dir():
-        return []
-    found = [p for p in folder.glob(pattern)
-             if p.is_file() and not any(part.startswith((".", "~$")) for part in p.relative_to(folder).parts)]
+    found = []
+    if folder.is_dir():
+        found = [p for p in folder.glob(pattern)
+                 if p.is_file() and not any(part.startswith((".", "~$")) for part in p.relative_to(folder).parts)]
+    seen = {os.path.normcase(str(p.resolve())) for p in found}
+    for path, owner, _ in project.results():
+        if owner != tool or not path.is_file() or path.name.startswith((".", "~$")) or not path.match(pattern):
+            continue
+        key = os.path.normcase(str(path.resolve()))
+        if key not in seen and not path.resolve().is_relative_to(folder.resolve()):
+            seen.add(key)
+            found.append(path)
     return sorted(found, key=lambda p: (p.stat().st_mtime, p.name))
 
 

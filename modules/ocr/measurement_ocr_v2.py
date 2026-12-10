@@ -1489,6 +1489,30 @@ def leading_digits_differ(first: str, first_unit: str, second: str, second_unit:
     return long.endswith(short) and long[: len(long) - len(short)].isdigit()
 
 
+INSTRUMENT_LABEL = re.compile(
+    r"(?<![A-Za-z])(?:aperture(?:\s*size)?|mag(?:nification)?|WD|EHT|detector|HFW|HV|tilt|spot(?:\s*size)?|"
+    r"signal(?:\s*[AB])?|dwell(?:\s*time)?|pixel\s*size|probe(?:\s*current)?|beam\s*current|scan\s*speed|"
+    r"vac(?:uum)?|stage\s*at|FIB\s*(?:mag|current)|I\s*probe)(?![A-Za-z])", re.IGNORECASE)
+
+
+def is_instrument_label(raw_text: str, point_name: str = "") -> bool:
+    """True for an instrument setting written on the picture (Aperture Size, Mag, WD, EHT, Detector, HFW …).
+
+    Such a line carries a name and a number with a unit, so it looks like a labelled measurement; it never is
+    one, wherever it stands in the picture."""
+    return bool(INSTRUMENT_LABEL.search(raw_text or "") or INSTRUMENT_LABEL.fullmatch((point_name or "").strip()))
+
+
+def exclude_instrument_labels(result: ImageScanResult) -> None:
+    """Instrument settings are left out of the measured values (kept for review, with the reason)."""
+    for item in result.detections:
+        if is_instrument_label(item.raw_text, item.point_name) or any(
+                is_instrument_label(a.text, a.point_name) for a in item.alternatives):
+            item.included = False
+            item.review_required = True
+            _append_note(item, "장비 정보 — 측정값 아님 (기본 제외)")
+
+
 def exclude_bottom_info_bar(result: ImageScanResult, rgb: np.ndarray) -> None:
     """Readings inside a dark information bar at the bottom are left out (kept for review).
 
@@ -1609,6 +1633,7 @@ def scan_image(
                 _append_note(item, "하단 장비정보 확인 — 기본 제외" if metadata else "하단 스케일바 선 확인 — 기본 제외")
         exclude_bottom_info_bar(result, rgb)
         exclude_line_readings(result, rgb, line_mask, bent_mask)
+        exclude_instrument_labels(result)
 
         mark_duplicate_point_names(result)
         order_result_by_groups(result, derive_group_order(result.detections))

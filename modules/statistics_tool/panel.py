@@ -322,9 +322,7 @@ class App:
         self.source_change()
         self.question.set(AUTO)
         self.question_changed()
-        self.run()  # reads the table; the user then presses '분석 요청'
-        if self.busy:
-            self.status.set("예제(정상·불량 CD 비교)를 읽는 중… 다 읽으면 ‘분석 요청’을 누르세요.")
+        self.run()  # reads the table and analyses it
 
     # ----- simple settings -------------------------------------------------
     def _build_simple(self):
@@ -358,11 +356,20 @@ class App:
         ttk.Label(spec, text="상한").pack(side="left")
         ttk.Entry(spec, textvariable=self.var["USL"], width=9).pack(side="left", padx=(4, 14))
         ttk.Label(spec, text="실무 임계값 Δ ±").pack(side="left")
-        ttk.Entry(spec, textvariable=self.var["delta"], width=7).pack(side="left", padx=(4, 14))
+        ttk.Entry(spec, textvariable=self.var["delta"], width=7).pack(side="left", padx=(4, 4))
+        self.suggest_button = ttk.Button(spec, text="제안값으로 다시 분석", command=self.run_with_suggestion)
+        self.suggest_button.pack(side="left", padx=(0, 14))
         ttk.Checkbutton(spec, text="각 행이 서로 다른 시료 (같은 시료를 반복 측정한 값이 아님)",
                         variable=self.var["independent"], command=self.invalidate_result).pack(side="left")
+        self.delta_help = ttk.Label(
+            f, foreground=theme.MUTED, justify="left",
+            text="Δ(실무 임계값): 이만큼 이내의 차이는 실무상 같은 것으로 봅니다 (예: 공정 규격 폭, 측정 반복성). "
+                 "비우면 기준 평균의 5%를 제안하지만 제안값만으로는 판정하지 않습니다 — "
+                 "값을 넣거나 ‘제안값으로 다시 분석’을 누르면 그 Δ로 판정합니다.")
+        self.delta_help.grid(row=3, column=0, columnspan=4, sticky="w", pady=(4, 0))
+        f.bind("<Configure>", lambda e: self.delta_help.configure(wraplength=max(300, e.width - 20)), add="+")
         ttk.Checkbutton(f, text="고급 설정 보기 (시트·헤더·열 역할·필터·통계 옵션)", variable=self.show_advanced,
-                        command=self.toggle_advanced).grid(row=3, column=0, columnspan=4, sticky="w", pady=(8, 0))
+                        command=self.toggle_advanced).grid(row=4, column=0, columnspan=4, sticky="w", pady=(8, 0))
 
     def toggle_advanced(self):
         if self.show_advanced.get():
@@ -570,7 +577,7 @@ class App:
         self.runbutton.configure(state="normal")
         self.status.set("현재 요청을 취소했습니다.")
 
-    def load(self):
+    def load(self, then=None):
         paths = self.files.get(self.source.get(), [])
         if not paths:
             self.status.set("측정 파일을 먼저 등록하세요.")
@@ -594,8 +601,8 @@ class App:
                 if paths[0].suffix.lower() == ".json"
                 else read_table(paths[0], names, *params, decimal=decimal)
             ),
-            self.loaded,
-            "데이터 구조를 읽고 있습니다…",
+            (lambda t: (self.loaded(t), then and then())) if then else self.loaded,
+            "데이터 구조를 읽고 있습니다…" + (" 다 읽으면 바로 분석합니다." if then else ""),
         )
 
     def loaded(self, t):
@@ -709,7 +716,8 @@ class App:
         if self.busy:
             return
         if self.table is None:
-            self.load()
+            # one press: read the table, then analyse it (the settings read from it are used as they come)
+            self.load(then=self.run)
             return
         try:
             c = self.config()
@@ -727,6 +735,25 @@ class App:
             return r, kind, render(r, kind)
 
         self.job(work, self.show, "측정 단위에 따라 통계·차트·검증 결과를 계산합니다…")
+
+    def run_with_suggestion(self):
+        """Put the suggested Δ (5 % of the reference mean, shown with the last result) into the Δ box and analyse
+        again: the user's press confirms it, so the comparison is judged with it."""
+        test = (self.result or {}).get("test") or {}
+        if test.get("delta") is None or test.get("delta_confirmed"):
+            if self.result is None:
+                self.status.set("먼저 ‘분석 요청’을 누르세요. 결과와 함께 제안값이 나옵니다.")
+            else:
+                self.status.set("제안할 Δ가 없습니다 (정상·불량처럼 두 조건을 비교하는 분석에서만 제안합니다)."
+                                if test.get("delta") is None else "Δ가 이미 확인된 값입니다.")
+            return
+        try:
+            from data_stats import unit as unit_of
+            factor = unit_of(self.var["unit"].get())[1] if self.var["unit"].get() else 1.0
+        except Exception:
+            factor = 1.0
+        self.var["delta"].set(f"{test['delta'] / (factor or 1.0):.6g}")
+        self.run()
 
     @staticmethod
     def set_text(w, s):

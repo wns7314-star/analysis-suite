@@ -1,6 +1,7 @@
 """Screen: two images of the same place — line up, overlay, difference, measure the same features."""
 from __future__ import annotations
 
+import os
 import threading
 import tkinter as tk
 from pathlib import Path
@@ -18,6 +19,9 @@ from suite import theme
 MODES = ('나란히', '겹쳐 보기', '밀어 보기', '차이 강조')
 COLOR = {'a': '#19b39a', 'b': '#ff8a3d'}
 SLIDER = {'겹쳐 보기': ('불량 B 비율', 50), '밀어 보기': ('경계 위치', 50), '차이 강조': ('차이 기준(밝기)', 30)}
+
+
+SIDE_TAG = {'normal': '[정상] ', 'defect': '[불량] '}
 
 
 class View:
@@ -146,18 +150,43 @@ class PairPanel:
     def panel_shown(self):
         self.records, _ = read_records(self.project)
         self.files = [p for p in self.project.inputs() if p.suffix.lower() in FORMATS and p.is_file()]
-        names = [f'{i + 1}. {p.name}' for i, p in enumerate(self.files)]
+        sides = self.file_sides()
+        names = [f"{SIDE_TAG.get(sides[i], '')}{i + 1}. {p.name}" for i, p in enumerate(self.files)]
         for side, box in self.pickers.items():
             box.configure(values=names)
             current = getattr(self, side)
             if current and current.path in self.files:
                 box.current(self.files.index(current.path))
         if self.a is None and self.b is None and len(self.files) >= 2:
-            self.pickers['a'].current(0)
-            self.pickers['b'].current(1)
-            self.load('a', self.files[0], align=False)
-            self.load('b', self.files[1])
+            # A = the first normal image, B = the first defect image (as set in ‘여러 장 비교’); without that,
+            # the first two images in the case
+            a = next((i for i, s in enumerate(sides) if s == 'normal'), None)
+            b = next((i for i, s in enumerate(sides) if s == 'defect'), None)
+            if a is None:
+                a = next((i for i, s in enumerate(sides) if i != b and s != 'defect'), 0 if b != 0 else 1)
+            if b is None:
+                b = next((i for i, s in enumerate(sides) if i != a and s != 'normal'),
+                         next(i for i in range(len(self.files)) if i != a))
+            self.pickers['a'].current(a)
+            self.pickers['b'].current(b)
+            self.load('a', self.files[a], align=False)
+            self.load('b', self.files[b])
         self.refresh()
+
+    def file_sides(self):
+        """'normal' / 'defect' / None for each image, from the normal/defect lists of ‘여러 장 비교’."""
+        try:
+            import group_compare as gc
+            entries = gc.load_state(self.project).get('entries', [])
+        except Exception:
+            entries = []
+        known = {}
+        for e in entries:
+            try:
+                known.setdefault(os.path.normcase(str(Path(e['path']).resolve())), e['side'])
+            except (KeyError, OSError, TypeError):
+                continue
+        return [known.get(os.path.normcase(str(p.resolve()))) for p in self.files]
 
     def add(self):
         files = filedialog.askopenfilenames(filetypes=[('현미경 이미지', ' '.join('*' + s for s in sorted(FORMATS))), ('모든 파일', '*')])
