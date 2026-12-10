@@ -342,6 +342,56 @@ class FieldFixes(unittest.TestCase):
             self.assertTrue(d.review_required)
             self.assertIn("하단 정보 바 — 기본 제외", d.note)
 
+    def saved(self, image, name):
+        """Read through the product path and save to Excel: (result, numbers in the measurement sheet, hashes)."""
+        import hashlib
+        from openpyxl import load_workbook
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / f"{name}.png"
+            image.save(path)
+            before = hashlib.sha256(path.read_bytes()).hexdigest()
+            result = scan_image(ImageIdentity(path, "1", 1), self.engine)
+            self.assertFalse(result.error, result.error)
+            out = Path(tmp) / f"{name}.xlsx"
+            export_excel([result], out, image_cell=(17.0, 80.0))
+            verify_xlsx(out)
+            sheet = load_workbook(out).worksheets[0]
+            numbers = sorted(c.value for row in sheet.iter_rows(min_row=2, max_row=2) for c in row
+                             if isinstance(c.value, (int, float)))
+            after = hashlib.sha256(path.read_bytes()).hexdigest()
+        return result, numbers, (before, after, result.source_sha256)
+
+    def test_t2_dark_sample_is_not_an_info_bar(self):
+        """T2 대조: 정보 바·경계 없는 어두운 시료 사진의 밝은 라벨(위 80.0 nm, 아래 123.4 nm)은 둘 다 Excel 숫자로 남음."""
+        rng = np.random.default_rng(7)
+        pixels = np.clip(28 + rng.normal(0, 6, (600, 1000, 1)), 0, 255).astype(np.uint8).repeat(3, axis=2)
+        image = Image.fromarray(pixels)
+        draw = ImageDraw.Draw(image)
+        draw.text((420, 80), "80.0 nm", font=test_font(22), fill=(235, 235, 235))
+        draw.text((420, 560), "123.4 nm", font=test_font(22), fill=(235, 235, 235))
+        result, numbers, (before, after, read) = self.saved(image, "dark_sample")
+        self.assertEqual(numbers, [80.0, 123.4], self.report(result))
+        self.assertTrue(all(d.included for d in result.detections if d.value_text), self.report(result))
+        self.assertFalse(any("정보 바" in d.note for d in result.detections), self.report(result))
+        self.assertEqual((before, after), (read, read))                    # the original is untouched
+
+    def test_t2_real_info_bar_in_the_saved_excel(self):
+        """T2 (Excel): 실제 검정 정보 바의 흰 글씨는 Excel 숫자에서 빠지고, 바 위 측정값은 남고, 바에 걸친 라벨은 검토로 남음."""
+        image = Image.new("RGB", (1000, 600), (85, 85, 85))
+        draw = ImageDraw.Draw(image)
+        draw.text((410, 207), "123.4 nm", font=test_font(22), fill=(235, 235, 235))
+        draw.rectangle((0, 552, 999, 599), fill=(0, 0, 0))
+        draw.text((40, 562), "500 nm", font=test_font(22), fill=(255, 255, 255))
+        draw.text((620, 562), "2026/12/10 15:44", font=test_font(22), fill=(255, 255, 255))
+        draw.text((760, 540), "67.8 nm", font=test_font(22), fill=(255, 255, 255))      # half on the bar
+        result, numbers, (before, after, read) = self.saved(image, "info_bar_excel")
+        self.assertIn(123.4, numbers, self.report(result))
+        self.assertNotIn(500, numbers, self.report(result))
+        straddle = [d for d in result.detections if (d.value_text, d.unit) == ("67.8", "nm")]
+        self.assertTrue(straddle, self.report(result))
+        self.assertTrue(all(d.review_required and "하단 정보 바와 겹침" in d.note for d in straddle), self.report(result))
+        self.assertEqual((before, after), (read, read))
+
     def test_t3_lines_are_never_read_as_values(self):
         """T3: 초록 세로 측정바(200×3)와 3점 꺾인 각도선은 값이 아님, 따로 쓴 45.6 nm만 포함."""
         image = Image.new("RGB", (1000, 600), (85, 85, 85))

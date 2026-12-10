@@ -758,15 +758,19 @@ def erase_lines(rgb: np.ndarray, mask: np.ndarray | None = None) -> np.ndarray:
 def info_bar_top(rgb: np.ndarray) -> int | None:
     """Top row of a dark information bar along the bottom (instrument data, date, scale), or None.
 
-    Only a real bar counts: rows within the bottom 10 % that are dark across the width (median luminance below
-    60, at least 80 % of the row dark), reaching the bottom edge, with bright lettering inside."""
+    Dark rows with bright lettering are not enough: a dark sample picture with bright measurement labels looks
+    the same.  A bar counts only with evidence of its own — a band of rows, dark across at least 80 % of the
+    width and reaching the bottom, that starts inside the bottom 10 % with a sharp edge: the rows just above
+    are clearly brighter (by 20 or more) or a bright separator line runs across them — and that is one even
+    color behind its lettering.  The lettering itself is required but is never the evidence.  Without that
+    evidence nothing is treated as a bar."""
     height, width = rgb.shape[:2]
     if height < 50:
         return None
     gray = cv2.cvtColor(rgb, cv2.COLOR_RGB2GRAY)
-    start = int(height * 0.90)
+    limit = int(height * 0.88)                       # look a little higher than 10 % to see where the band starts
     top = None
-    for y in range(height - 1, start - 1, -1):
+    for y in range(height - 1, limit - 1, -1):
         row = gray[y]
         if np.median(row) < 60 and np.count_nonzero(row < 60) >= 0.8 * width:
             top = y
@@ -774,11 +778,20 @@ def info_bar_top(rgb: np.ndarray) -> int | None:
             continue                                     # a border line at the very bottom
         else:
             break
-    if top is None or height - top < max(6, height * 0.02):
-        return None
+    if top is None or top <= limit or top < int(height * 0.90) or height - top < max(6, height * 0.02):
+        return None                                      # no edge in sight, or not in the bottom 10 %
     bar = gray[top:height]
-    if np.count_nonzero(bar > 180) < 20:
+    letters = bar > 180
+    if np.count_nonzero(letters) < 20:
         return None
+    ground = bar[bar <= 120]
+    if ground.size < bar.size * 0.6 or float(np.std(ground)) > 10:
+        return None                                      # not one even color behind the lettering
+    above = gray[max(0, top - 6):top - 1]
+    step = float(np.median(above)) - float(np.median(ground)) if above.size else 0.0
+    separator = any(np.count_nonzero(gray[y] > 150) >= 0.8 * width for y in range(max(0, top - 3), top))
+    if step < 20 and not separator:
+        return None                                      # nothing sets the band apart from the picture above
     return top
 
 

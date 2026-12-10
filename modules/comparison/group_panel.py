@@ -114,9 +114,9 @@ class GroupPanel:
         result.bind('<Configure>', lambda e: self.headline_wrap(e.width))
 
         items = ttk.LabelFrame(panes, text='측정 항목 (순번별 정상부 vs 불량부) · 이름·Δ 칸을 두 번 눌러 바꾸기 (예: CD, ±2 nm)', padding=3)
-        panes.add(items, minsize=110, stretch='always')
+        panes.add(items, minsize=110, stretch='never')     # five rows; the conclusion and the values take the rest
         cols = ('name', 'verdict', 'diff', 'ci', 'delta', 'p', 'normal', 'defect', 'unit', 'left')   # the verdict first
-        self.item_tree = ttk.Treeview(items, columns=cols, height=5, selectmode='browse')
+        self.item_tree = ttk.Treeview(items, columns=cols, height=4, selectmode='browse')
         for c, text, w in (('#0', '순번', 34), ('name', '항목', 64), ('verdict', '판정', 96), ('diff', '차이(불량−정상)', 84),
                            ('ci', '95% CI', 100), ('delta', 'Δ', 66), ('p', 'p (보정 후)', 84),
                            ('normal', '정상 평균±편차 (n)', 112), ('defect', '불량 평균±편차 (n)', 112), ('unit', '단위', 36),
@@ -132,7 +132,7 @@ class GroupPanel:
 
         values = ttk.LabelFrame(panes, text='이미지별 측정값 · 두 번 눌러 확인·고치기 (비우면 제외) · ‘?’ 값: 판독 확인 전이라 비교에서 뺌', padding=3)
         panes.add(values, minsize=150, stretch='always')
-        self.value_tree = ttk.Treeview(values, height=7, selectmode='browse')
+        self.value_tree = ttk.Treeview(values, height=5, selectmode='browse')
         scroll = ttk.Scrollbar(values, orient='horizontal', command=self.value_tree.xview)
         down = ttk.Scrollbar(values, orient='vertical', command=self.value_tree.yview)
         self.value_tree.configure(xscrollcommand=scroll.set, yscrollcommand=down.set)
@@ -403,7 +403,12 @@ class GroupPanel:
         self.detail.configure(state='normal')
         self.detail.delete('1.0', 'end')
         if self.items and has_both:
-            self.detail.insert('end', '\n'.join(['자세히 · ' + self.headline.get()] + c['lines'] + c['notes']))
+            # one short line per item first (its verdict and estimate, as in the item table), so all five are
+            # read at a glance; the full reasons follow
+            brief = [f"{r['order']}. {gc.LEVEL_LABEL.get(r['level'], r['level'])} · "
+                     + (gc.change_text(r) if r.get('difference') is not None else r.get('name', ''))
+                     for r in sorted(self.results, key=lambda r: r.get('order', 0))]
+            self.detail.insert('end', '\n'.join(['자세히 · ' + self.headline.get()] + brief + ['항목별 근거:'] + c['lines'] + c['notes']))
         self.detail.configure(state='disabled')
 
     def headline_wrap(self, width):

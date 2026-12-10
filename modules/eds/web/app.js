@@ -82,7 +82,7 @@ function renderDB(){const q=$('#db-search').value.trim().toLowerCase();const mat
 async function init(){config=await api('init');$('#version').textContent='v'+config.version;$('#elements').innerHTML=config.elements.filter(e=>e.supported).map(e=>`<option value="${esc(e.label)}"></option>`).join('');$('#stage').innerHTML=config.stages.map(x=>`<option>${esc(x)}</option>`).join('');$('#sources').innerHTML=Object.values(config.sources).map(([n,u])=>`<a class="source-link" href="${esc(u)}" target="_blank" rel="noreferrer">${esc(n)} ↗</a>`).join('');$('#data-dir').textContent=config.data_dir;populate([]);dirty=false;renderDB();$$('.nav').forEach(el=>el.addEventListener('click',safe(async()=>{if(el.dataset.page==='trend')await loadHistory();if(el.dataset.page==='library'){config.materials=await api('materials');renderDB()}go(el.dataset.page)})));
  contextKeys.concat('basis').forEach(k=>on('#'+k,'input',invalidate));on('#add-row','click',()=>{addRow();invalidate();$$('#rows .element').at(-1).focus()});on('#mode-simple','click',()=>setMode('simple'));on('#mode-advanced','click',()=>setMode('advanced'));on('#analyze','click',run);
  on('#demo','click',async()=>{if(!(await replacement()))return;const name=$('#demo-type').value;const d=await api('demo',{name});populate(d.rows,'simple',{sample:'DEMO · '+({silica:'SiO₂계 이물',ITO:'ITO 투명전극',steel:'Fe–Cr–Ni 부품'}[name]),stage:config.stages[1],process:name==='ITO'?'DEMO-ITO':'DEMO-LINE',kv:'10',substrate:'유리',coating:'없음',note:'가상 검증용 데이터 · 실제 공정 시료가 아닙니다.',demo:true});toast('가상 예제입니다. 원소와 Mass만 채워졌습니다.')});on('#clear','click',async()=>{if(!(await replacement()))return;populate([]);demo=false;dirty=false});
- on('#paste-btn','click',()=>$('#paste-dialog').showModal());on('#paste-cancel','click',()=>$('#paste-dialog').close());on('#paste-apply','click',async()=>{const d=await api('parse',{text:$('#paste-text').value});if(!(await replacement()))return;const c=context();c.demo=false;populate(d.rows,d.mode,c);$('#paste-dialog').close();toast('표를 적용했습니다.')});
+ on('#paste-btn','click',()=>openPasteBox('#paste-dialog'));on('#paste-cancel','click',()=>$('#paste-dialog').close());on('#paste-apply','click',async()=>{const d=await api('parse',{text:$('#paste-text').value});if(!(await replacement()))return;const c=context();c.demo=false;populate(d.rows,d.mode,c);$('#paste-dialog').close();toast('표를 적용했습니다.')});
  on('#project-save','click',()=>{download(JSON.stringify({schema:'eds-input-v1',rows:readRows(),mode,basis:$('#basis').value,context:context()},null,2),'EDS_input.json');toast('입력 파일을 저장했습니다.')});let fileAction='';on('#project-open','click',()=>{fileAction='project';$('#file').accept='.json';$('#file').value='';$('#file').click()});on('#csv-open','click',()=>{fileAction='csv';$('#file').accept='.csv,.tsv,.txt';$('#file').value='';$('#file').click()});
  on('#file','change',async()=>{const f=$('#file').files[0];if(!f)return;if(f.size>1e6)throw Error('1 MB 이하 파일을 사용하세요.');const text=await f.text();/* The file is checked first; the current input changes only after the user agrees (취소·Esc: nothing changes). */if(fileAction==='csv'){const d=await api('parse',{text});if(!(await replacement()))return;populate(d.rows,d.mode,{});toast('CSV 표를 불러왔습니다.')}else{let d;try{d=JSON.parse(text)}catch(e){throw Error('입력 파일(JSON)을 읽을 수 없습니다.')}checkInputProject(d);if(!(await replacement()))return;populate(d.rows,d.mode,d.context);$('#basis').value=['auto',...fields].includes(d.basis)?d.basis:'auto';toast('입력 파일을 불러왔습니다.')}});
  on('#ref-cancel','click',()=>$('#ref-dialog').close());on('#ref-apply','click',async()=>{if(!result)throw Error('다시 분석해 주세요.');await api('reference',{id:result.result_id,name:$('#ref-name').value,provenance:$('#ref-provenance').value});$('#ref-dialog').close();$('#ref-name').value='';$('#ref-provenance').value='';config.materials=await api('materials');toast('자재 기준을 등록했습니다.')});on('#history-refresh','click',loadHistory);on('#trend-group','change',drawTrend);on('#db-search','input',renderDB);on('#quit','click',async()=>{if(await ask('프로그램을 종료할까요? 저장하지 않은 입력은 사라집니다.','종료')){await api('quit');window.dispatchEvent(new Event('eds-quit'));document.body.innerHTML='<main style="margin:0;text-align:center;padding:120px 20px"><h1>프로그램을 종료했습니다.</h1><p>브라우저 탭을 닫아 주세요.</p></main>';clearInterval(heartbeat)}});const heartbeat=setInterval(()=>api('heartbeat').catch(()=>{}),30000)
@@ -158,19 +158,25 @@ function setupPasteBox(dialogSel,textSel){
  dialog.putText=t=>{closings(watcher.takeRecords());dialog.newWork(false,'putText');text.value=trimBlankLines(t);note('good','표를 붙여넣었습니다. 확인한 뒤 적용하세요.');text.focus();return true};
  dialog.note=note;
  dialog.addEventListener('paste',safe(async ev=>{dialog.stage('paste:'+(ev.target===text?'text':ev.target?.tagName)+':'+[...(ev.clipboardData?.types||[])].join('/'));
-  if(imageOnly(ev)){ev.preventDefault();note('bad',IMAGE_REFUSED);return}
+  // a refused picture leaves no table behind: whatever the box held before cannot be applied by mistake
+  if(imageOnly(ev)){ev.preventDefault();dialog.newWork(false,'picture-refused');text.value='';note('bad',IMAGE_REFUSED);return}
   const t=clipText(ev);if(t&&ev.target!==text){ev.preventDefault();dialog.putText(t)}}));
  box.querySelector('.paste-clip').addEventListener('click',safe(()=>pasteFromSystem(dialog)));
  /* The 'close' event comes later, as a task of its own: by then the box may already be open again with new
     work in it.  The cleanup runs when the box actually closes instead (seen right after the change), and any
     work started before that is seen first ends the closed session (newWork reads the pending changes first). */
- const closings=records=>{for(const r of records)if(r.oldValue!==null){readCount++;busy=false;dialog.stage('close');info.hidden=true}};
+ /* A box that closes (취소, Esc, after applying) ends its session: its table goes, so nothing from it can be
+    applied later.  A box that opens starts a new session with an empty table (dialog.begin). */
+ const closings=records=>{for(const r of records)if(r.oldValue!==null){readCount++;busy=false;dialog.stage('close');info.hidden=true;text.value=''}};
+ dialog.begin=()=>{closings(watcher.takeRecords());readCount++;busy=false;dialog.stage('open');info.hidden=true;text.value=''};
  const watcher=new MutationObserver(closings);watcher.observe(dialog,{attributes:true,attributeFilter:['open'],attributeOldValue:true});
 }
+/* Every opening of a paste box is a new session that starts with an empty table. */
+function openPasteBox(sel){const d=$(sel);d.begin?.();d.showModal();return d}
 /* The paste box a table goes to from the page itself (no box open yet). */
 function pasteDialogFor(){
  const page=document.body.dataset.page;
- if(page==='input'){$('#paste-text').value='';$('#paste-dialog').showModal();return $('#paste-dialog')}
+ if(page==='input')return openPasteBox('#paste-dialog');
  if(page==='compare'){const host=document.activeElement?.closest?.('[data-sample-id]');const button=host?.querySelector('[data-action="paste"]');
   if(!button){toast('붙여넣을 시료(정상부·불량부)의 입력 칸을 한 번 누른 뒤 다시 붙여넣으세요.');return null}
   button.click();return $('#cmp-paste-dialog')}

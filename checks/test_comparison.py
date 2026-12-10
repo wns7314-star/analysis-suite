@@ -1082,38 +1082,55 @@ class GroupScreenLayout(unittest.TestCase):
     """A long conclusion in a small window never hides the value table: it keeps room for rows that can be
     scrolled to, shown and edited."""
 
+    @staticmethod
+    def real_conclusion():
+        """Five real items through the comparison tool (long names, intervals, corrected p): its own sentences."""
+        names=['상부 CD (Top Critical Dimension)','식각 깊이 (Etch Depth)','하부 폭 (Bottom Width)','측벽 각도 (Sidewall Angle)','잔막 두께 (Residual Film)']
+        rs=[]
+        for i,n in enumerate(names,1):
+            normal=[100+i,101+i,99+i,100.5+i,100.2+i]
+            defect=[110+i,111+i,109+i,110.5+i,110.1+i] if i%2 else [100.1+i,101.2+i,99.3+i,100.4+i,100.0+i]
+            r=gc.compare_item(n,'nm',normal,defect,(),0.5,'사용자 지정',True)
+            r.update(order=i,key=f'T{i}',id=f'i{i}',images={'normal':5,'defect':5},panels={'normal':5,'defect':5})
+            rs.append(r)
+        return names,rs,gc.conclude(rs,design=dict(design='image'))
+
     def test_conclusion_shows_five_items_without_scrolling(self):
-        """T5 (2026-12-10 회사 PC): 기본 창 크기에서 5개 항목 결론(쉬운 요약 + 상세 5줄 이상)이 스크롤 없이 보이고,
-        창을 세로로 키우면 결론 칸도 커짐. 항목 표·값 표는 최소 높이를 지킴."""
+        """T5 (2026-12-10 회사 PC): 프로그램 기본 창 크기에서 실제 결과 5개 항목의 결론(쉬운 요약 + 상세 5줄 이상)이
+        스크롤 없이 보이고, 창을 세로로 키우면 결론 칸과 그 안의 상세 칸이 커짐. 항목 표·값 표는 최소 높이를 지킴.
+        창 크기는 이 PC 화면에 맞춘 프로그램 기본 크기(suite.ui와 같은 계산)라 화면보다 큰 창으로 재지 않음."""
         import group_panel
         with tempfile.TemporaryDirectory() as t:
             project=Project.create(t,'결론 칸')
-            root=tk.Tk();root.geometry('1320x850')
+            root=tk.Tk()
+            width=min(1320,root.winfo_screenwidth()-24);height=min(850,root.winfo_screenheight()-80)
+            root.geometry(f'{width}x{height-160}')
             try:
                 frame=tk.Frame(root);frame.pack(fill='both',expand=True)
                 g=group_panel.GroupPanel(frame,project)
-                names=['CD','Depth','Top-W','Bottom-W','Angle']
-                g.items=[dict(id=n,name=n) for n in names]
+                names,rs,c=self.real_conclusion()
+                g.items=[dict(id=n,name=n) for n in names];g.results=rs
                 g.entries=lambda:[dict(side='normal'),dict(side='defect')]
-                lines=[f'{i}. {n}: 차이 있음 · 정상 평균 100.00 · 불량 평균 110.00 · 95% CI 8.2 ~ 11.8 nm · 보정 p 0.0001'
-                       for i,n in enumerate(names,1)]
-                g.conclusion=dict(plain='5개 항목 중 5개에서 차이가 있습니다',why='왜냐하면 차이 범위가 0을 포함하지 않기 때문입니다',
-                                  glossed='차이 있음 — CD·Depth·Top-W·Bottom-W·Angle',headline='차이 있음',lines=lines,
-                                  notes=['분석 단위: 사진 1장 = 서로 다른 패널','n은 서로 다른 패널 수입니다'])
+                g.conclusion=c
                 g.fill_conclusion();root.update();root.update_idletasks();root.update()
                 d=g.detail
+                small=(d.master.winfo_height(),d.winfo_height())
+                root.geometry(f'{width}x{height}');root.update();root.update_idletasks();root.update()
+                self.assertGreater(d.master.winfo_height(),small[0])     # a taller window gives the conclusion more room
+                self.assertGreater(d.winfo_height(),small[1])            # and the detail box inside it grows too
+                # at the program's own window size: the summary whole, the headline and the five item lines in view
                 d.yview_moveto(0);root.update()
-                self.assertEqual(d.yview()[0],0.0)
-                for line in range(1,7):                                  # 자세히 · headline + the five item lines
-                    self.assertIsNotNone(d.bbox(f'{line}.0'),(line,d.winfo_height(),d.yview()))
+                self.assertEqual(len(c['lines']),5)
+                for line in range(1,7):                              # the headline and one whole line per item
+                    self.assertIsNotNone(d.bbox(f'{line}.end-1c'),(line,d.winfo_height(),d.get(f'{line}.0',f'{line}.end')))
+                    if line>1:
+                        self.assertIn(names[line-2],d.get(f'{line}.0',f'{line}.end'))
+                d.see('end');root.update()                           # the full reasons are there to scroll to
+                self.assertIn(c['lines'][-1],d.get('1.0','end'))
                 label=g.headline_widgets()[0]
-                self.assertLessEqual(label.winfo_reqheight(),label.winfo_height()+1)   # the plain summary is whole
+                self.assertLessEqual(label.winfo_reqheight(),label.winfo_height()+1)
                 self.assertGreaterEqual(g.item_tree.master.winfo_height(),110)
                 self.assertGreaterEqual(g.value_tree.master.winfo_height(),150)
-                before=(d.master.winfo_height(),d.winfo_height())
-                root.geometry('1320x1000');root.update();root.update_idletasks();root.update()
-                self.assertGreater(d.master.winfo_height(),before[0])    # a taller window gives the conclusion more room
-                self.assertGreater(d.winfo_height(),before[1])           # and the detail box inside it grows too
             finally:
                 root.destroy()
 

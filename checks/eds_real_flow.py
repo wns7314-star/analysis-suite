@@ -193,6 +193,7 @@ def detail_keeps_own_sample(tc, drv, report):
     report['detail_view'] = {'kept_on_cancel': True, 'replaced_on_yes': v['rows'][0][:2]}
 
 
+SI41 = [['Si · 규소(실리콘) / Silicon', '41'], ['O · 산소 / Oxygen', '59']]
 PLACES = {'input': ('#paste-btn', '#paste-dialog', '#paste-text', '#paste-apply', 'paste'),
           'normal': ('#cmp-normal [data-action="paste"]', '#cmp-paste-dialog', '#cmp-paste-text', '#cmp-paste-apply', 'cmpPaste'),
           'defect': ('#cmp-defect [data-action="paste"]', '#cmp-paste-dialog', '#cmp-paste-text', '#cmp-paste-apply', 'cmpPaste')}
@@ -212,22 +213,65 @@ def apply_and_read(tc, drv, where):
 
 
 def picture_is_refused(tc, drv, report, png):
-    """이미지(캡처) 붙여넣기는 지원하지 않음: 붙여넣으면 안내만 나오고 표·시료는 그대로 (개별·정상부·불량부)."""
+    """이미지(캡처) 붙여넣기는 지원하지 않음 · 취소·Esc로 끝난 표는 다시 적용되지 않음 (개별·정상부·불량부).
+
+    표를 입력 → 취소/Esc → 같은 버튼으로 다시 열기(빈 표) → 이미지 붙여넣기(거절 안내) → 적용 시도: 시료는 그대로.
+    같은 창에서 표가 있는 채로 이미지를 붙여넣어도 그 표는 사라지고 적용되지 않음. 대조: 직접 입력한 표는 그 시료에만 들어감."""
     out = report.setdefault('picture_refused', {})
     for where in ('input', 'normal', 'defect'):
+        for how in ('cancel', 'Escape'):
+            prepare(drv, where)
+            drv.page('clip_script', answers=[])
+            before = drv.page('inspect')
+            open_box(drv, where)
+            type_new_table(drv, where)
+            if how == 'cancel':
+                drv.click(CANCEL[where])
+            else:
+                drv.key('Escape')
+            drv.settle(.3)
+            open_box(drv, where)
+            v = drv.page('inspect')[PLACES[where][4]]
+            tc.assertEqual((v['open'], v['text']), (True, ''), (where, how, 'reopened', v))      # a new, empty table
+            drv.set_clipboard_image(png)
+            drv.click(PLACES[where][1] + ' .paste-drop b'); drv.ctrl('v'); drv.settle(1.5)
+            v = drv.page('inspect')[PLACES[where][4]]
+            tc.assertEqual(v['text'], '', (where, how, v))
+            tc.assertIn('이미지(캡처)는 붙여넣을 수 없습니다', v['info'] or '', (where, how, v))
+            drv.click(PLACES[where][3]); drv.settle(.8)                       # try to apply: nothing to apply
+            if drv.page('inspect')['ask']:
+                drv.click('#ask-dialog .ask-yes'); drv.settle(.5)
+            after = drv.page('inspect')
+            tc.assertEqual((after['rows'], after['cmp']), (before['rows'], before['cmp']), (where, how))
+            if after[PLACES[where][4]]['open']:
+                drv.click(CANCEL[where]); drv.settle(.3)
+            out[f'{where}_{how}'] = 'not applied'
+        # a table in the box, then a picture pasted in the same box: the table goes, applying does nothing
         prepare(drv, where)
-        drv.page('clip_script', answers=[])
         before = drv.page('inspect')
         open_box(drv, where)
+        type_new_table(drv, where)
         drv.set_clipboard_image(png)
         drv.click(PLACES[where][1] + ' .paste-drop b'); drv.ctrl('v'); drv.settle(1.5)
-        v = drv.page('inspect')[PLACES[where][4]]
-        tc.assertEqual(v['text'], '', (where, v))
-        tc.assertIn('이미지(캡처)는 붙여넣을 수 없습니다', v['info'] or '', (where, v))
-        drv.click(CANCEL[where]); drv.settle(.3)
+        tc.assertEqual(drv.page('inspect')[PLACES[where][4]]['text'], '', where)
+        drv.click(PLACES[where][3]); drv.settle(.8)
         after = drv.page('inspect')
-        tc.assertEqual((after['rows'], after['cmp']), (before['rows'], before['cmp']), where)
-        out[where] = 'refused'
+        tc.assertEqual((after['rows'], after['cmp']), (before['rows'], before['cmp']), (where, 'same box'))
+        if after[PLACES[where][4]]['open']:
+            drv.click(CANCEL[where]); drv.settle(.3)
+        # control: a typed table goes into this sample only
+        prepare(drv, where)
+        before = drv.page('inspect')
+        open_box(drv, where)
+        type_new_table(drv, where)
+        rows = apply_and_read(tc, drv, where)
+        tc.assertEqual([r[:2] for r in rows], SI41, (where, rows))
+        after = drv.page('inspect')
+        if where != 'input':
+            other = 'defect' if where == 'normal' else 'normal'
+            tc.assertEqual([c['rows'] for c in after['cmp'] if c['role'] == other],
+                           [c['rows'] for c in before['cmp'] if c['role'] == other], where)
+        out[f'{where}_typed'] = 'Si 41 / O 59'
     drv.page('go', page='input')
 
 

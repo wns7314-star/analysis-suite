@@ -115,7 +115,7 @@
   if(action==='add-row'){if(s.rows.length>=150)throw Error('시료당 최대 150행입니다.');s.rows.push(blankRow());mark();renderEditor(s===C.project.normal?'normal':'defect');host.querySelector('tbody tr:last-child input').focus();}
   if(action==='remove-row'){s.rows.splice(Number(b.dataset.rowIndex),1);if(!s.rows.length)s.rows.push(blankRow());mark();renderEditor(s===C.project.normal?'normal':'defect');}
   if(action==='copy-conditions'){for(const k of ['stage','kv','substrate','coating','process'])s.context[k]=C.project.normal.context[k];mark();renderEditor('defect');toast('정상부의 입력 조건을 복사했습니다. 실제 측정 조건도 같은지 확인하세요.');}
-  if(action==='paste'){pasteTarget=s.id;$('#cmp-paste-title').textContent=roleLabel(s)+' · '+label(s);$('#cmp-paste-text').value='';$('#cmp-paste-dialog').showModal();}
+  if(action==='paste'){pasteTarget=s.id;$('#cmp-paste-title').textContent=roleLabel(s)+' · '+label(s);openPasteBox('#cmp-paste-dialog');}
   if(action==='csv'){fileAction='csv';fileTarget=s.id;$('#cmp-file').accept='.csv,.tsv,.txt';$('#cmp-file').value='';$('#cmp-file').click();}
   if(action==='save-project'){download(JSON.stringify(snapshot(),null,2),'EDS_comparison_input.json');C.dirty=false;$('#cmp-save-status').textContent='비교 입력 파일 저장 요청 완료';}
   if(action==='open-project'){fileAction='project';$('#cmp-file').accept='.json';$('#cmp-file').value='';$('#cmp-file').click();}
