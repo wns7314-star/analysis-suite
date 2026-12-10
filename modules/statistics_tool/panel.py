@@ -361,6 +361,9 @@ class App:
         self.suggest_button.pack(side="left", padx=(0, 14))
         ttk.Checkbutton(spec, text="각 행이 서로 다른 시료 (같은 시료를 반복 측정한 값이 아님)",
                         variable=self.var["independent"], command=self.invalidate_result).pack(side="left")
+        self.var["paired"] = tk.BooleanVar(f)
+        ttk.Checkbutton(spec, text="같은 패널을 정상·불량으로 짝지어 측정함 (대응 분석)",
+                        variable=self.var["paired"], command=self.pairing_changed).pack(side="left", padx=(10, 0))
         self.delta_help = ttk.Label(
             f, foreground=theme.MUTED, justify="left",
             text="Δ(실무 임계값): 이만큼 이내의 차이는 실무상 같은 것으로 봅니다 (예: 공정 규격 폭, 측정 반복성). "
@@ -405,6 +408,7 @@ class App:
         else:
             self.var["mode"].set(mode)
             self.var["reference"].set("정상" if mode == PAIR else "")
+            self.apply_pairing()
         self.sync_simple()
         self.invalidate_result()
 
@@ -607,6 +611,9 @@ class App:
 
     def loaded(self, t):
         self.guard = True
+        self.pair_key, self.verified_pair_key = NONE, ""
+        if "paired" in self.var:
+            self.var["paired"].set(False)
         self.table = t
         self.filters = {}
         self.roles = {}
@@ -634,17 +641,17 @@ class App:
         self.var["mode"].set(DIST)
         self.var["correlation"].set("Pearson")
         self.var["unitcol"].set(first("단위"))
-        self.var["id"].set(
-            next(
-                (k for k in t.columns if any(s in k.casefold() for s in ("panel", "패널", "시료번호"))),
-                NONE,
-            )
-        )
+        # A panel/sample number column is only a candidate pairing key: normal and defect may reuse the same
+        # numbers for different panels.  It pairs only when the user confirms the paired design, or when the
+        # pairs come from this program's own records (‘쌍 ID’ in a saved measurement/comparison record).
+        self.pair_key = next(
+            (k for k in t.columns if any(s in k.casefold() for s in ("panel", "패널", "시료번호"))), NONE)
+        if ("쌍 ID" in t.columns and any(r.get("쌍 ID") for r in t.rows)
+                and isinstance(t.source, dict) and "기록" in t.source):      # made by json_records from saved records
+            self.verified_pair_key = "쌍 ID"
+        self.var["id"].set(NONE)
         self.var["lot"].set(next((k for k in t.columns if "lot" in k.lower()), NONE))
         self.recommend()
-        if "쌍 ID" in t.columns and any(r.get("쌍 ID") for r in t.rows):
-            self.var["id"].set("쌍 ID")
-            self.var["reference"].set("정상")
         self.question.set(AUTO)
         self.question_hint.configure(text=QUESTIONS[0][2])
         self.sync_simple()
@@ -665,9 +672,42 @@ class App:
         for y in ys:
             self.ybox.selection_set(self.table.columns.index(y))
         self.var["unit"].set(heading_unit(ys[0]) if len(ys) == 1 else "")
+        self.apply_pairing()
         self.invalidate_result()
         if not self.guard:
             self.status.set("추천을 적용했습니다. Y·X와 시료 단위를 확인한 뒤 분석을 요청하세요.")
+
+    def apply_pairing(self):
+        """A paired analysis only with a confirmed design (the box ‘같은 패널을 … 짝지어 측정함’) or pairs from this
+        program's own records.  Otherwise normal/defect are compared as groups, and only as far as the design
+        allows (descriptive statistics until the units are confirmed independent)."""
+        if getattr(self, "table", None) is None:
+            return
+        mode = self.var["mode"].get()
+        confirmed = bool(self.var.get("paired") and self.var["paired"].get())
+        key = getattr(self, "verified_pair_key", "") or (getattr(self, "pair_key", NONE) if confirmed else "")
+        if mode != PAIR and not confirmed:
+            return
+        if key and key != NONE and (confirmed or getattr(self, "verified_pair_key", "")):
+            self.var["mode"].set(PAIR)
+            self.var["id"].set(key)
+            self.var["reference"].set("정상")
+            return
+        if mode == PAIR or confirmed:
+            self.var["mode"].set(GROUP)
+            self.var["id"].set(NONE)
+            self.var["reference"].set("정상")
+            if confirmed:
+                self.var["paired"].set(False)
+                self.status.set("대응 키(패널 번호) 열이 없어 대응 분석을 할 수 없습니다. 열 역할에서 패널 번호 열을 지정하세요.")
+
+    def pairing_changed(self):
+        if not self.var["paired"].get() and self.var["mode"].get() == PAIR and not getattr(self, "verified_pair_key", ""):
+            self.var["mode"].set(GROUP)
+            self.var["id"].set(NONE)
+        self.apply_pairing()
+        self.sync_simple()
+        self.invalidate_result()
 
     def column_selected(self, *_):
         if not self.cols.selection() or self.table is None:

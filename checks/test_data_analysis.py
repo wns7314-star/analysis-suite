@@ -508,6 +508,11 @@ class MeasurementPanel(unittest.TestCase):
                 app.runbutton.invoke()
                 wait(lambda: app.table is not None or not app.busy)
                 self.assertIsNotNone(app.table, app.status.get())
+                wait(lambda: not app.busy)
+                # the same Panel ID on both sides is not taken for the same panel: the user confirms the paired design
+                self.assertNotEqual(app.var["mode"].get(), PAIR)
+                app.var["paired"].set(True)
+                app.pairing_changed()
                 self.assertEqual(app.var["mode"].get(), PAIR)
                 app.runbutton.invoke()
                 app.cancel()

@@ -1490,27 +1490,74 @@ def leading_digits_differ(first: str, first_unit: str, second: str, second_unit:
 
 
 INSTRUMENT_LABEL = re.compile(
-    r"(?<![A-Za-z])(?:aperture(?:\s*size)?|mag(?:nification)?|WD|EHT|detector|HFW|HV|tilt|spot(?:\s*size)?|"
+    r"(?:aperture(?:\s*size)?|mag(?:nification)?|WD|EHT|detector|HFW|HV|tilt|spot\s*size|spot|"
     r"signal(?:\s*[AB])?|dwell(?:\s*time)?|pixel\s*size|probe(?:\s*current)?|beam\s*current|scan\s*speed|"
-    r"vac(?:uum)?|stage\s*at|FIB\s*(?:mag|current)|I\s*probe)(?![A-Za-z])", re.IGNORECASE)
+    r"vac(?:uum)?(?:\s*mode)?|stage\s*at\s*[TR]?|FIB\s*(?:mag|current)|I\s*probe)", re.IGNORECASE)
+_VALUE_BEFORE = re.compile(r"[-+]?\d[\d.,]*\s*(?:nm|µm|um|mm|kV|°|deg|K\s*X|x)?|[;|…]", re.IGNORECASE)
 
 
-def is_instrument_label(raw_text: str, point_name: str = "") -> bool:
-    """True for an instrument setting written on the picture (Aperture Size, Mag, WD, EHT, Detector, HFW …).
+def label_before(text: str, value_text: str) -> str | None:
+    """The words written just before this number in one OCR line (its own label), or None when the number is not
+    in that line.  ‘Aperture Size = 30.00 um CD = 456.7 nm’ gives ‘Aperture Size’ for 30.00 and ‘CD’ for 456.7."""
+    text = text or ""
+    at = text.find(value_text) if value_text else -1
+    if at < 0:
+        return None
+    before = _VALUE_BEFORE.split(text[:at])[-1]
+    return before.strip(" =:\t").strip()
 
-    Such a line carries a name and a number with a unit, so it looks like a labelled measurement; it never is
-    one, wherever it stands in the picture."""
-    return bool(INSTRUMENT_LABEL.search(raw_text or "") or INSTRUMENT_LABEL.fullmatch((point_name or "").strip()))
+
+def instrument_name(label: str) -> bool:
+    """True when a label is, as a whole, the name of an instrument setting (not ‘Spot-1’, not ‘Size’)."""
+    return bool(label) and bool(INSTRUMENT_LABEL.fullmatch(label.strip(" =:\t")))
+
+
+def is_instrument_label(raw_text: str, point_name: str = "", value_text: str | None = None) -> bool:
+    """True for an instrument setting written on the picture (Aperture Size, Mag, WD, EHT, Detector, HFW …):
+    judged by the label of this one number — the name given to it, or the words right before it in its line."""
+    if instrument_name(point_name):
+        return True
+    if value_text is None:
+        found = re.search(r"\d", raw_text or "")
+        if not found:                                    # a setting without a number (Detector = InLens)
+            return instrument_name(re.split(r"[=:]", raw_text or "")[0])
+        value_text = raw_text[found.start():].split()[0]
+    label = label_before(raw_text, value_text)
+    return instrument_name(label or "")
+
+
+def instrument_vote(item) -> str:
+    """'yes' / 'maybe' / 'no' for one detected number: is it an instrument setting?
+
+    Only the label connected to this number counts — never the whole OCR line it was found in (a line can hold an
+    instrument setting and a real measurement side by side) and never other numbers' labels.  The number's own
+    name or its main reading decides when they have a label; otherwise its other readings of the same number vote:
+    most of them naming an instrument setting → 'yes', some → 'maybe' (kept, for review)."""
+    if instrument_name(item.point_name):
+        return "yes"
+    own = label_before(item.raw_text, item.value_text)
+    if own:
+        return "yes" if instrument_name(own) else "no"
+    labels = [label_before(a.text, item.value_text) for a in item.alternatives]
+    labels = [x for x in labels if x]
+    hits = sum(instrument_name(x) for x in labels)
+    if not hits:
+        return "no"
+    return "yes" if hits * 2 > len(labels) else "maybe"
 
 
 def exclude_instrument_labels(result: ImageScanResult) -> None:
-    """Instrument settings are left out of the measured values (kept for review, with the reason)."""
+    """Instrument settings are left out of the measured values (kept for review, with the reason); a number that
+    may be one is only marked for review."""
     for item in result.detections:
-        if is_instrument_label(item.raw_text, item.point_name) or any(
-                is_instrument_label(a.text, a.point_name) for a in item.alternatives):
+        vote = instrument_vote(item)
+        if vote == "yes":
             item.included = False
             item.review_required = True
             _append_note(item, "장비 정보 — 측정값 아님 (기본 제외)")
+        elif vote == "maybe":
+            item.review_required = True
+            _append_note(item, "장비 정보일 수 있음 — 확인 필요")
 
 
 def exclude_bottom_info_bar(result: ImageScanResult, rgb: np.ndarray) -> None:

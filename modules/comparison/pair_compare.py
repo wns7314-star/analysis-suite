@@ -443,7 +443,13 @@ def highlight(a_image, changed):
     return Image.fromarray(base.astype(np.uint8))
 
 
-def save_pair(project, a: Picture, b: Picture, ratio, offset, rows, threshold, note):
+def save_pair(project, a: Picture, b: Picture, ratio, offset, rows, threshold, note, roles=None):
+    """roles: {'a': 'normal'|'defect'|None, 'b': …} — where each image's role comes from (‘여러 장 비교’'s lists);
+    None = not confirmed, written as such (the A/B slots alone never make an image normal or defective)."""
+    roles = roles or {}
+    def role_text(slot, default):
+        r = roles.get(slot, default) if roles else default
+        return {'normal': '정상부', 'defect': '불량부'}.get(r, '역할 미확인')
     rows = repair(rows, a, b, ratio, offset)      # never save a place-pairing made for an older alignment
     for picture in (a, b):
         with picture.path.open('rb') as f:
@@ -466,19 +472,21 @@ def save_pair(project, a: Picture, b: Picture, ratio, offset, rows, threshold, n
         b_lines = [(t['number'], t['axis_b'], t['b_points'], fmt(t['b_value'], b.unit)) for t in table]
         left = draw_lines(a.image, a_lines, '#25e4cf')
         right = draw_lines(b.image, b_lines, '#ff9f5a')
-        side_by_side(left, right, (f'정상부 A · {a.path.name}', f'불량부 B · {b.path.name}')).save(temp / '나란히.png')
+        side_by_side(left, right, (f"{role_text('a', 'normal')} A · {a.path.name}",
+                                   f"{role_text('b', 'defect')} B · {b.path.name}")).save(temp / '나란히.png')
         Image.blend(a.image.convert('RGB'), Image.composite(aligned, a.image.convert('RGB'), mask), 0.5).save(temp / '겹쳐보기.png')
         highlight(a.image, changed).save(temp / '차이_강조.png')
         with (temp / '측정값_비교.csv').open('w', newline='', encoding='utf-8-sig') as f:
             w = csv.writer(f)
             w.writerow(['번호', 'A 방향', 'A 종류', '정상 A', 'A 단위', 'B 방향', 'B 종류', '불량 B', 'B 단위',
-                        '차이(B−A)', '변화율(%)', '비교 불가 사유', '출처', '짝'])
+                        '차이(B−A)', '변화율(%)', '비교 불가 사유', '출처', '짝', 'A 이미지 (역할)', 'B 이미지 (역할)'])
+            images = (f"{a.path.name} ({role_text('a', 'normal')})", f"{b.path.name} ({role_text('b', 'defect')})")
             for t in table:
                 w.writerow([t['number'], t['axis_a'], short_kind(t['kind_a']), '' if t['a_value'] is None else t['a_value'],
                             t['unit_a'], t['axis_b'], short_kind(t['kind_b']), '' if t['b_value'] is None else t['b_value'],
                             t['unit_b'], '' if t['difference'] is None else t['difference'],
                             '' if t['percent'] is None else t['percent'], t['reason'], t['source'],
-                            MATCH_LABEL.get(t['match'], '')])
+                            MATCH_LABEL.get(t['match'], ''), *images])
         record = dict(schema=1, kind='overlay', case_id=project.id, created=datetime.now().isoformat(timespec='seconds'),
                       a=dict(file=a.path.name, path=str(a.path), sha256=a.digest, size_px=list(a.image.size),
                              scale_nm_px=a.scale.x_nm if a.scale else None, scale_source=a.scale_source),
@@ -487,7 +495,10 @@ def save_pair(project, a: Picture, b: Picture, ratio, offset, rows, threshold, n
                       alignment=dict(ratio=ratio, offset_px=list(offset), definition='A = ratio·B + offset'),
                       difference=dict(threshold=threshold, changed_percent=percent,
                                       definition='밝기 차이가 기준보다 큰 면적(하단 정보 영역 제외)'),
-                      measurements=table, note=note, difference_definition='불량 B − 정상 A')
+                      measurements=table, note=note, difference_definition='불량 B − 정상 A',
+                      roles=dict(a=role_text('a', 'normal'), b=role_text('b', 'defect'),
+                                 confirmed=(not roles) or (roles.get('a') == 'normal' and roles.get('b') == 'defect'),
+                                 source='여러 장 비교의 정상부·불량부 목록' if roles else '사용자가 A·B를 지정'))
         (temp / RECORD).write_text(json.dumps(record, ensure_ascii=False, indent=2, allow_nan=False), 'utf-8')
         temp.rename(target)
     finally:

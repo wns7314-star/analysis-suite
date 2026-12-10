@@ -259,9 +259,9 @@ MUTATIONS = [
      "        self.detail.pack(fill='x', pady=(4, 0))",
      ["test_comparison.GroupScreenLayout.test_conclusion_shows_five_items_without_scrolling"]),
     ("겹쳐 비교 기본 선택이 처음 두 장", "modules/comparison/pair_panel.py",
-     "            b = next((i for i, s in enumerate(sides) if s == 'defect'), None)",
-     "            b = 1",
-     ["test_ux_p0.PairDefaults.test_p0_1_normal_first_vs_defect_first"]),
+     "        defect = next((i for i, s in enumerate(sides) if s == 'defect'), None)",
+     "        defect = 1",
+     ["test_ux_p0.PairDefaults.test_p0_1_roles_set_after_the_tool_opened"]),
     ("장비 정보를 측정값으로 둠", "modules/ocr/measurement_ocr_v2.py",
      "        exclude_instrument_labels(result)\n",
      "",
@@ -286,6 +286,24 @@ MUTATIONS = [
      "                if v is not None and why.startswith(self.REVIEW_REASONS):",
      "                if False:",
      ["test_ux_p0.GroupScreen.test_p0_6_delta_batch_and_unconfirmed_value_banner"]),
+    ("겹쳐 비교가 처음 고른 두 장을 고정", "modules/comparison/pair_panel.py",
+     "        if len(self.files) >= 2:\n            self.auto_choose(sides)",
+     "        if len(self.files) >= 2 and self.a is None and self.b is None:\n            self.auto_choose(sides)",
+     ["test_ux_p0.PairDefaults.test_p0_1_roles_set_after_the_tool_opened"]),
+    ("장비 정보를 OCR 상자 전체로 판정", "modules/ocr/measurement_ocr_v2.py",
+     "        vote = instrument_vote(item)",
+     "        vote = 'yes' if INSTRUMENT_LABEL.search(' '.join([item.raw_text] + [a.text for a in item.alternatives])) else 'no'",
+     ["test_ux_p0.InstrumentLabels.test_p0_2_each_number_by_its_own_label"]),
+    ("번호만 같으면 자동 대응", "modules/statistics_tool/panel.py",
+     '''        key = getattr(self, "verified_pair_key", "") or (getattr(self, "pair_key", NONE) if confirmed else "")
+        if mode != PAIR and not confirmed:
+            return
+        if key and key != NONE and (confirmed or getattr(self, "verified_pair_key", "")):''',
+     '''        key = getattr(self, "verified_pair_key", "") or getattr(self, "pair_key", NONE)
+        if mode != PAIR and not confirmed:
+            return
+        if key and key != NONE:''',
+     ["test_ux_p0.PairedOnlyWhenConfirmed.test_p0_7_reused_numbers_are_not_pairs"]),
     ("분석 요청 첫 클릭은 읽기만", "modules/statistics_tool/panel.py",
      "            self.load(then=self.run)",
      "            self.load()",

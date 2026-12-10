@@ -78,8 +78,13 @@ class PairPanel:
         top = ttk.Frame(page)
         top.pack(fill='x', pady=(0, 4))
         self.pickers = {}
+        self.titles = {}
+        self.chosen = {'a': False, 'b': False}     # True once the user picks that slot (kept over automatic choices)
+        self.roles = {'a': None, 'b': None}        # the role of the image in each slot, from ‘여러 장 비교’
+        self.note_roles = ''
         for side, title in (('a', '정상부 A'), ('b', '불량부 B')):
-            ttk.Label(top, text=title, foreground=COLOR[side]).pack(side='left', padx=(0 if side == 'a' else 10, 4))
+            self.titles[side] = ttk.Label(top, text=title, foreground=COLOR[side])
+            self.titles[side].pack(side='left', padx=(0 if side == 'a' else 10, 4))
             box = ttk.Combobox(top, state='readonly', width=26)
             box.pack(side='left')
             box.bind('<<ComboboxSelected>>', lambda _e, s=side: self.choose(s))
@@ -157,21 +162,51 @@ class PairPanel:
             current = getattr(self, side)
             if current and current.path in self.files:
                 box.current(self.files.index(current.path))
-        if self.a is None and self.b is None and len(self.files) >= 2:
-            # A = the first normal image, B = the first defect image (as set in ‘여러 장 비교’); without that,
-            # the first two images in the case
-            a = next((i for i, s in enumerate(sides) if s == 'normal'), None)
-            b = next((i for i, s in enumerate(sides) if s == 'defect'), None)
-            if a is None:
-                a = next((i for i, s in enumerate(sides) if i != b and s != 'defect'), 0 if b != 0 else 1)
-            if b is None:
-                b = next((i for i, s in enumerate(sides) if i != a and s != 'normal'),
-                         next(i for i in range(len(self.files)) if i != a))
-            self.pickers['a'].current(a)
-            self.pickers['b'].current(b)
-            self.load('a', self.files[a], align=False)
-            self.load('b', self.files[b])
+        if len(self.files) >= 2:
+            self.auto_choose(sides)
+        self.show_roles(sides)
         self.refresh()
+
+    def auto_choose(self, sides):
+        """The images the program picks for A and B, worked out again each time the tab is shown (the roles may
+        have been set in ‘여러 장 비교’ meanwhile).  A slot the user picked stays as picked.  With both roles known:
+        A = the first normal image, B = the first defect image.  Otherwise two different images, and their
+        roles stay ‘미확인’."""
+        index = {side: (self.files.index(getattr(self, side).path)
+                        if getattr(self, side) and getattr(self, side).path in self.files else None) for side in 'ab'}
+        want = dict(index)
+        normal = next((i for i, s in enumerate(sides) if s == 'normal'), None)
+        defect = next((i for i, s in enumerate(sides) if s == 'defect'), None)
+        if not self.chosen['a']:
+            want['a'] = normal if normal is not None else next(
+                (i for i, s in enumerate(sides) if s != 'defect' and (self.chosen['b'] is False or i != index['b'])), 0)
+        if not self.chosen['b']:
+            want['b'] = defect if defect is not None and defect != want['a'] else next(
+                (i for i, s in enumerate(sides) if i != want['a'] and s != 'normal'),
+                next(i for i in range(len(self.files)) if i != want['a']))
+        if want['a'] == want['b']:                 # never the same image on both sides
+            free = 'b' if not self.chosen['b'] else 'a'
+            want[free] = next(i for i in range(len(self.files)) if i != want['b' if free == 'a' else 'a'])
+        for side in ('a', 'b'):
+            if want[side] != index[side]:
+                self.pickers[side].current(want[side])
+                self.load(side, self.files[want[side]], align=side == 'b' and self.a is not None)
+
+    def show_roles(self, sides):
+        """Name each slot by the role its image really has: ‘정상부 A’ / ‘불량부 B’ only when ‘여러 장 비교’ says
+        so, otherwise ‘A (역할 미확인)’."""
+        for side, word in (('a', 'normal'), ('b', 'defect')):
+            picture = getattr(self, side)
+            role = (sides[self.files.index(picture.path)]
+                    if picture is not None and picture.path in self.files else None)
+            self.roles[side] = role
+            label = {'normal': '정상부', 'defect': '불량부'}.get(role)
+            self.titles[side].configure(text=f'{label} {side.upper()}' if label else f'{side.upper()} (역할 미확인)')
+        if self.a and self.b and not (self.roles['a'] == 'normal' and self.roles['b'] == 'defect'):
+            self.note_roles = ('A·B의 정상/불량 역할이 확인되지 않았습니다 — ‘여러 장 측정값 비교’ 탭에서 정상부·불량부를 '
+                               '지정하거나 확인한 뒤 저장하세요.')
+        else:
+            self.note_roles = ''
 
     def file_sides(self):
         """'normal' / 'defect' / None for each image, from the normal/defect lists of ‘여러 장 비교’."""
@@ -197,7 +232,9 @@ class PairPanel:
     def choose(self, side):
         n = self.pickers[side].current()
         if 0 <= n < len(self.files):
+            self.chosen[side] = True               # the user's pick: kept, never replaced automatically
             self.load(side, self.files[n])
+            self.show_roles(self.file_sides())
 
     def load(self, side, path, align=True):
         try:
@@ -233,6 +270,7 @@ class PairPanel:
                 box.append(None)
         worker = threading.Thread(target=work, daemon=True)
         worker.start()
+        self.workers = [w for w in getattr(self, 'workers', []) if w.is_alive()] + [worker]
 
         def wait():  # Tk only on its own thread: look for the answer from here
             if worker.is_alive():
@@ -634,13 +672,19 @@ class PairPanel:
         self.rows = pc.repair(self.rows, self.a, self.b, self.ratio, self.offset)
         self.refresh()
         try:
+            self.show_roles(self.file_sides())
             folder, pct, table = pc.save_pair(self.project, self.a, self.b, self.ratio, self.offset, self.rows,
-                                             threshold, self.note.get().strip())
+                                             threshold, self.note.get().strip(), roles=dict(self.roles))
         except (OSError, ValueError, OverflowError) as exc:
             self.status.set(f'비교 저장 실패 · {exc}')
             return None
-        self.status.set(f'저장 완료 · {folder.name} (나란히·겹쳐보기·차이 강조 PNG, 측정값 CSV, 기록 JSON)')
+        self.status.set(f'저장 완료 · {folder.name} (나란히·겹쳐보기·차이 강조 PNG, 측정값 CSV, 기록 JSON)'
+                        + (f' · {self.note_roles}' if self.note_roles else ''))
         return folder
 
     def close(self):
+        # a scale-bar reading still running (OCR in native code) is let finish: ending the program under it
+        # aborts the process
+        for worker in getattr(self, 'workers', []):
+            worker.join(timeout=60)
         self.cache.clear()
