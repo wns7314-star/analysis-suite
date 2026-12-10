@@ -26,15 +26,6 @@ START = time.monotonic()
 
 
 
-def stop_helpers():
-    """Stop the OCR helper process before this process ends (it would keep the log file open)."""
-    service = sys.modules.get('ocr_service')
-    if service is not None:
-        try:
-            service.SERVICE.close()
-        except Exception:
-            pass
-
 def log(message):
     sys.stderr.write(f"[EDS 화면(Edge) {time.strftime('%H:%M:%S')} +{time.monotonic() - START:.1f}초] {message}\n")
     sys.stderr.flush()
@@ -300,7 +291,6 @@ def run(parent_id, context, serve):
     def fail(reason, detail, code=3):
         log(f'열지 못했습니다 · {reason} · {detail}')
         write_json(fail_file, {'reason': reason, 'detail': detail, 'engine': 'edge'})
-        stop_helpers()
         sys.stderr.flush()
         os._exit(code)
 
@@ -404,7 +394,6 @@ def run(parent_id, context, serve):
                 end = time.monotonic() + 1.5
                 while win.alive(hwnd) and time.monotonic() < end:
                     time.sleep(0.05)
-                stop_helpers()
                 sys.stderr.flush()
                 os._exit(0)
             if 'size' in data:

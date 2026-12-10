@@ -251,9 +251,13 @@ MUTATIONS = [
      "        why = (f\"차이의 예상 범위(95% CI)가 0을 벗어나고 {crit}보다 크며, 우연일 가능성(보정 p)이 낮기 때문입니다\"",
      ["test_judgement.Round4.test_plain_words_say_the_same_rule"]),
     ("값 표가 결론에 밀려 사라짐", "modules/comparison/group_panel.py",
-     "        panes.add(result, minsize=70, stretch='never')",
+     "        panes.add(result, minsize=140, stretch='always')",
      "        panes.add(result, minsize=600, stretch='always')",
      ["test_comparison.GroupScreenLayout.test_value_table_keeps_room"]),
+    ("결론 칸이 4줄로 다시 좁아짐", "modules/comparison/group_panel.py",
+     "        self.detail.pack(fill='both', expand=True, pady=(4, 0))",
+     "        self.detail.pack(fill='x', pady=(4, 0))",
+     ["test_comparison.GroupScreenLayout.test_conclusion_shows_five_items_without_scrolling"]),
 ]
 
 

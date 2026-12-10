@@ -99,17 +99,17 @@ class GroupPanel:
         panes.pack(fill='both', expand=True)
         self.panes = panes
         result = ttk.LabelFrame(panes, text='결론', padding=6)
-        panes.add(result, minsize=70, stretch='never')
+        panes.add(result, minsize=140, stretch='always')
         family = theme.font_family(parent)
         self.plain = tk.StringVar(parent)       # the plain conclusion and its reason, read first
         ttk.Label(result, textvariable=self.plain, wraplength=760, font=(family, 12, 'bold'),
                   foreground=theme.INK).pack(fill='x')
-        self.detail = tk.Text(result, height=4, wrap='word', relief='flat', background=theme.PAPER,
+        self.detail = tk.Text(result, height=8, wrap='word', relief='flat', background=theme.PAPER,
                               font=(family, 9), foreground=theme.INK)
         more = ttk.Scrollbar(result, orient='vertical', command=self.detail.yview)
         self.detail.configure(yscrollcommand=more.set)
         more.pack(side='right', fill='y')
-        self.detail.pack(fill='x', pady=(4, 0))
+        self.detail.pack(fill='both', expand=True, pady=(4, 0))
         self.detail.configure(state='disabled')
         result.bind('<Configure>', lambda e: self.headline_wrap(e.width))
 
@@ -404,7 +404,7 @@ class GroupPanel:
         self.detail.delete('1.0', 'end')
         if self.items and has_both:
             self.detail.insert('end', '\n'.join(['자세히 · ' + self.headline.get()] + c['lines'] + c['notes']))
-        self.detail.configure(state='disabled', height=max(2, min(4, len(c['lines']) + len(c['notes']))))
+        self.detail.configure(state='disabled')
 
     def headline_wrap(self, width):
         for w in self.headline_widgets():

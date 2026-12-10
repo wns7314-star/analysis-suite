@@ -1082,6 +1082,41 @@ class GroupScreenLayout(unittest.TestCase):
     """A long conclusion in a small window never hides the value table: it keeps room for rows that can be
     scrolled to, shown and edited."""
 
+    def test_conclusion_shows_five_items_without_scrolling(self):
+        """T5 (2026-12-10 회사 PC): 기본 창 크기에서 5개 항목 결론(쉬운 요약 + 상세 5줄 이상)이 스크롤 없이 보이고,
+        창을 세로로 키우면 결론 칸도 커짐. 항목 표·값 표는 최소 높이를 지킴."""
+        import group_panel
+        with tempfile.TemporaryDirectory() as t:
+            project=Project.create(t,'결론 칸')
+            root=tk.Tk();root.geometry('1320x850')
+            try:
+                frame=tk.Frame(root);frame.pack(fill='both',expand=True)
+                g=group_panel.GroupPanel(frame,project)
+                names=['CD','Depth','Top-W','Bottom-W','Angle']
+                g.items=[dict(id=n,name=n) for n in names]
+                g.entries=lambda:[dict(side='normal'),dict(side='defect')]
+                lines=[f'{i}. {n}: 차이 있음 · 정상 평균 100.00 · 불량 평균 110.00 · 95% CI 8.2 ~ 11.8 nm · 보정 p 0.0001'
+                       for i,n in enumerate(names,1)]
+                g.conclusion=dict(plain='5개 항목 중 5개에서 차이가 있습니다',why='왜냐하면 차이 범위가 0을 포함하지 않기 때문입니다',
+                                  glossed='차이 있음 — CD·Depth·Top-W·Bottom-W·Angle',headline='차이 있음',lines=lines,
+                                  notes=['분석 단위: 사진 1장 = 서로 다른 패널','n은 서로 다른 패널 수입니다'])
+                g.fill_conclusion();root.update();root.update_idletasks();root.update()
+                d=g.detail
+                d.yview_moveto(0);root.update()
+                self.assertEqual(d.yview()[0],0.0)
+                for line in range(1,7):                                  # 자세히 · headline + the five item lines
+                    self.assertIsNotNone(d.bbox(f'{line}.0'),(line,d.winfo_height(),d.yview()))
+                label=g.headline_widgets()[0]
+                self.assertLessEqual(label.winfo_reqheight(),label.winfo_height()+1)   # the plain summary is whole
+                self.assertGreaterEqual(g.item_tree.master.winfo_height(),110)
+                self.assertGreaterEqual(g.value_tree.master.winfo_height(),150)
+                before=(d.master.winfo_height(),d.winfo_height())
+                root.geometry('1320x1000');root.update();root.update_idletasks();root.update()
+                self.assertGreater(d.master.winfo_height(),before[0])    # a taller window gives the conclusion more room
+                self.assertGreater(d.winfo_height(),before[1])           # and the detail box inside it grows too
+            finally:
+                root.destroy()
+
     def test_value_table_keeps_room(self):
         import group_panel
         with tempfile.TemporaryDirectory() as t:

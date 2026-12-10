@@ -722,6 +722,66 @@ def _color_layers(
     return base, lines, text, threshold
 
 
+def line_layers(rgb: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
+    """(all long thin colored line pixels, the bent/diagonal ones among them).
+
+    A measurement line is a colored component much longer than a glyph and thin for its length, in any
+    direction (horizontal, vertical, or the two arms of an angle).  Glyphs are short, so real text — also text
+    written sideways — never counts as a line."""
+    base, lines, _, _ = _color_layers(rgb)
+    height, width = base.shape
+    run = max(25, round(min(height, width) * 0.055))
+    count, labels, stats, _ = cv2.connectedComponentsWithStats(base, 8)
+    long_thin = np.zeros(count, bool)
+    bent = np.zeros(count, bool)
+    for label in range(1, count):
+        x, y, w, h, area = map(int, stats[label])
+        length = max(w, h)
+        if length >= run and area <= length * 8:
+            long_thin[label] = True
+            bent[label] = min(w, h) >= run // 2          # neither flat nor upright: an angle's arms
+    mask = np.where(long_thin[labels], 255, 0).astype(np.uint8) | lines
+    return mask, np.where(bent[labels], 255, 0).astype(np.uint8)
+
+
+def erase_lines(rgb: np.ndarray, mask: np.ndarray | None = None) -> np.ndarray:
+    """The picture with its measurement lines painted over by the surrounding background (glyphs untouched)."""
+    if mask is None:
+        mask, _ = line_layers(rgb)
+    if not np.count_nonzero(mask):
+        return rgb
+    wide = cv2.dilate(mask, np.ones((5, 5), np.uint8))
+    return cv2.cvtColor(cv2.inpaint(cv2.cvtColor(rgb, cv2.COLOR_RGB2BGR), wide, 3, cv2.INPAINT_TELEA),
+                        cv2.COLOR_BGR2RGB)
+
+
+def info_bar_top(rgb: np.ndarray) -> int | None:
+    """Top row of a dark information bar along the bottom (instrument data, date, scale), or None.
+
+    Only a real bar counts: rows within the bottom 10 % that are dark across the width (median luminance below
+    60, at least 80 % of the row dark), reaching the bottom edge, with bright lettering inside."""
+    height, width = rgb.shape[:2]
+    if height < 50:
+        return None
+    gray = cv2.cvtColor(rgb, cv2.COLOR_RGB2GRAY)
+    start = int(height * 0.90)
+    top = None
+    for y in range(height - 1, start - 1, -1):
+        row = gray[y]
+        if np.median(row) < 60 and np.count_nonzero(row < 60) >= 0.8 * width:
+            top = y
+        elif top is None and y >= height - 3:
+            continue                                     # a border line at the very bottom
+        else:
+            break
+    if top is None or height - top < max(6, height * 0.02):
+        return None
+    bar = gray[top:height]
+    if np.count_nonzero(bar > 180) < 20:
+        return None
+    return top
+
+
 def _interval_gap(a0: float, a1: float, b0: float, b1: float) -> float:
     if a1 < b0:
         return b0 - a1
@@ -863,6 +923,38 @@ def search_tiles(width: int, height: int, side: int = 640, overlap: int = 128) -
         return positions
     return [Box(x, y, min(side, width - x), min(side, height - y))
             for y in starts(height) for x in starts(width)]
+
+
+def detection_tiles(width: int, height: int, side: int = 640, overlap: int = 128) -> list[Box]:
+    """The search tiles plus a second grid moved by about half a tile: every inner edge of the first grid lies
+    well inside (at least side/4 from the border of) a second-grid tile, so a value cut by one tile is whole in
+    another."""
+    first = search_tiles(width, height, side, overlap)
+    def shifted(length: int, starts: list[int]) -> list[int]:
+        if length <= side:
+            return []
+        edges = sorted({s for s in starts if s > 0} | {s + side for s in starts if s + side < length})
+        out: list[int] = []
+        group: list[int] = []
+        for edge in edges + [None]:
+            if edge is not None and (not group or edge - group[0] <= side // 2):
+                group.append(edge)
+                continue
+            if group:
+                middle = (group[0] + group[-1]) // 2
+                out.append(min(max(0, middle - side // 2), length - side))
+            group = [edge] if edge is not None else []
+        return sorted(set(out))
+    xs = sorted({t.x for t in first})
+    ys = sorted({t.y for t in first})
+    extra = [(x, y) for x in shifted(width, xs) for y in ys] + [(x, y) for x in xs for y in shifted(height, ys)]
+    seen = {(t.x, t.y) for t in first}
+    tiles = list(first)
+    for x, y in extra:
+        if (x, y) not in seen:
+            seen.add((x, y))
+            tiles.append(Box(x, y, min(side, width - x), min(side, height - y)))
+    return tiles
 
 
 def _same_text_box(first: Box, second: Box) -> bool:
@@ -1101,23 +1193,36 @@ class RapidOCREngine:
 
     def detect_full_image(
         self, rgb: np.ndarray, *, deep_verify: bool = False,
-        cancelled: Callable[[], bool] | None = None,
+        cancelled: Callable[[], bool] | None = None, line_mask: np.ndarray | None = None,
     ) -> list[tuple[Box, OCRAttempt]]:
-        """Whole-frame search plus magnified overlapping tiles, always enabled."""
+        """Whole-frame search plus magnified overlapping tiles, always enabled.
+
+        Also: a second tile grid across the first grid's edges (contrast view), and — when the picture has
+        measurement lines — the whole frame once more with the lines painted over (mode ``nolines``), so a line
+        is never read as a ‘1’ and a value crossed by a line is still read."""
         height, width = rgb.shape[:2]
         detections: list[tuple[Box, OCRAttempt]] = []
         views = [(Box(0, 0, width, height), "raw", 1.0)]
-        for box in search_tiles(width, height, side=480 if deep_verify else 640):
+        side = 480 if deep_verify else 640
+        first = {(t.x, t.y) for t in search_tiles(width, height, side=side)}
+        for box in detection_tiles(width, height, side=side):
             views.append((box, "contrast", 2.0))
+            if (box.x, box.y) not in first:
+                continue
             crop = rgb[box.y:box.y2, box.x:box.x2]
             chroma = crop.max(axis=2).astype(np.int16) - crop.min(axis=2).astype(np.int16)
             if np.count_nonzero(chroma > 8) >= 16:
                 views.append((box, "chroma", 2.0))
+        if line_mask is None:
+            line_mask, _ = line_layers(rgb)
+        clean = erase_lines(rgb, line_mask) if np.count_nonzero(line_mask) else None
+        if clean is not None:
+            views.append((Box(0, 0, width, height), "nolines", 1.0))
         for region, mode, scale in views:
             if cancelled and cancelled():
                 raise BatchCancelled("사용자가 검사를 취소했습니다.")
-            crop = rgb[region.y:region.y2, region.x:region.x2]
-            if mode == "raw":
+            crop = (clean if mode == "nolines" else rgb)[region.y:region.y2, region.x:region.x2]
+            if mode in ("raw", "nolines"):
                 view = cv2.cvtColor(crop, cv2.COLOR_RGB2BGR)
             elif mode == "chroma":
                 view = _chroma_projection(crop, low=2)
@@ -1325,6 +1430,13 @@ def _merge_full_image_attempts(
                 )
             if not existing.point_name and attempt.point_name:
                 existing.point_name = attempt.point_name
+            if leading_digits_differ(existing.value_text, existing.unit, attempt.value_text, attempt.unit):
+                # ‘23.4’ and ‘123.4’ at one place: never settled quietly on the shorter reading
+                if len(attempt.value_text) > len(existing.value_text):
+                    existing.value_text, existing.raw_text = attempt.value_text, attempt.text
+                existing.review_required = True
+                _append_note(existing, "앞자리 불일치 — 확인 필요")
+                continue
             if (existing.value_text, existing.unit) != (
                 attempt.value_text,
                 attempt.unit,
@@ -1348,11 +1460,65 @@ def _merge_full_image_attempts(
             source_mode=f"full_image:{attempt.mode}",
             orientation="horizontal",
             included=True,
-            review_required=attempt.confidence < 0.75,
-            note="전체 이미지/확대 영역 OCR로 검출",
+            review_required=attempt.confidence < 0.75 or attempt.mode.startswith("nolines"),
+            note="전체 이미지/확대 영역 OCR로 검출" + (
+                "; 선을 지운 보조 화면에서만 검출 — 확인 필요" if attempt.mode.startswith("nolines") else ""),
             alternatives=[attempt],
         )
         result.detections.append(item)
+
+
+def leading_digits_differ(first: str, first_unit: str, second: str, second_unit: str) -> bool:
+    """True for two readings of one place that differ only by digits at the front (‘23.4’ / ‘123.4’)."""
+    if not first or not second or first == second or normalize_unit(first_unit) != normalize_unit(second_unit):
+        return False
+    short, long = sorted((first, second), key=len)
+    return long.endswith(short) and long[: len(long) - len(short)].isdigit()
+
+
+def exclude_bottom_info_bar(result: ImageScanResult, rgb: np.ndarray) -> None:
+    """Readings inside a dark information bar at the bottom are left out (kept for review).
+
+    Only when such a bar is really there (``info_bar_top``).  A named point (a template's or a labelled value)
+    or a box only partly inside the bar is not left out: it is only marked for review."""
+    top = info_bar_top(rgb)
+    if top is None:
+        return
+    for item in result.detections:
+        if item.box.y2 <= top:
+            continue
+        item.review_required = True
+        if item.box.y >= top - 2 and not item.point_name:
+            item.included = False
+            _append_note(item, "하단 정보 바 — 기본 제외")
+        else:
+            _append_note(item, "하단 정보 바와 겹침 — 확인 필요")
+
+
+def exclude_line_readings(result: ImageScanResult, rgb: np.ndarray, line_mask: np.ndarray,
+                          bent_mask: np.ndarray) -> None:
+    """A reading that is a measurement line, not a label, is left out (kept for review).
+
+    Judged by the glyph pixels in its box: when 80 % or more of the colored ink there belongs to long thin line
+    components, or the box is a bare upright stroke (taller than 8× its width and under 6 px wide).  A reading
+    whose ink is half an angle's arms or more is kept but marked for review.  Text written sideways is made of
+    short glyphs, so it is never taken for a line."""
+    base, _, _, _ = _color_layers(rgb)
+    for item in result.detections:
+        box = item.box
+        if box.w <= 0 or box.h <= 0:
+            continue
+        ink = int(np.count_nonzero(base[box.y:box.y2, box.x:box.x2]))
+        on_line = int(np.count_nonzero(cv2.bitwise_and(base, line_mask)[box.y:box.y2, box.x:box.x2]))
+        on_angle = int(np.count_nonzero(cv2.bitwise_and(base, bent_mask)[box.y:box.y2, box.x:box.x2]))
+        stroke = box.h > box.w * 8 and box.w < 6
+        if stroke or (ink >= 20 and on_line >= 0.8 * ink):
+            item.included = False
+            item.review_required = True
+            _append_note(item, "측정선 — 값 아님 (기본 제외)")
+        elif ink >= 20 and on_angle >= 0.5 * ink:
+            item.review_required = True
+            _append_note(item, "각도선과 겹침 — 확인 필요")
 
 
 def scan_image(
@@ -1381,10 +1547,21 @@ def scan_image(
         )
         regions, threshold = detect_colored_measurement_regions(rgb)
         result.color_threshold = threshold
+        line_mask, bent_mask = line_layers(rgb)
+        clean = None
         for index, (region, orientation) in enumerate(regions, 1):
             if cancelled and cancelled():
                 raise BatchCancelled("사용자가 검사를 취소했습니다.")
-            attempts = engine.recognize_region(rgb, region, orientation)
+            if orientation.startswith("internal_"):
+                # a line with no label beside it: the line itself is never the place to read. Read the same
+                # place once with the lines painted over; nothing read there means nothing to show.
+                if clean is None:
+                    clean = erase_lines(rgb, line_mask)
+                attempts = engine.recognize_region(clean, region, orientation)
+                if not any(a.valid for a in attempts):
+                    continue
+            else:
+                attempts = engine.recognize_region(rgb, region, orientation)
             items = _build_region_detections(
                 f"C{index}",
                 region,
@@ -1404,7 +1581,7 @@ def scan_image(
             attempts = engine.recognize_region(rgb, region, orientation)
             _merge_full_image_attempts(result, [(region, a) for a in attempts if a.valid])
 
-        full_items = engine.detect_full_image(rgb, deep_verify=deep_verify, cancelled=cancelled)
+        full_items = engine.detect_full_image(rgb, deep_verify=deep_verify, cancelled=cancelled, line_mask=line_mask)
         result.used_full_fallback = True
         _merge_full_image_attempts(result, full_items)
         for item in result.detections:
@@ -1417,6 +1594,8 @@ def scan_image(
                 item.included = False
                 item.review_required = True
                 _append_note(item, "하단 장비정보 확인 — 기본 제외" if metadata else "하단 스케일바 선 확인 — 기본 제외")
+        exclude_bottom_info_bar(result, rgb)
+        exclude_line_readings(result, rgb, line_mask, bent_mask)
 
         mark_duplicate_point_names(result)
         order_result_by_groups(result, derive_group_order(result.detections))
@@ -2105,9 +2284,8 @@ def _write_workbook_cells(
                         raise MeasurementError("원본이 판독 뒤 바뀜")
                     with _Image.open(io.BytesIO(data)) as source:
                         picture = _ImageOps.exif_transpose(source).convert("RGB")
-                    width, height = picture.size
-                    # Keep twice the cell's pixels: sharp when zoomed, small file.
-                    picture.thumbnail((max(1, cell_w * 2), max(1, cell_h * 2)))
+                    # The original pixels, lossless (as the image organizer does): only the scale fits the cell,
+                    # so the picture stays sharp when zoomed or copied out of Excel.
                     thumb = Path(thumbs.name) / f"{row:06d}.png"
                     picture.save(thumb, "PNG")
                     sheet.insert_image(row, 0, str(thumb), {

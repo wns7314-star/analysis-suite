@@ -122,7 +122,7 @@ def header_roles(cells):
  """Roles of a header row's columns ('element', a field, or 'skip'), or None when the row is not a header.
  A named column is never guessed: a header the program does not know, or two columns with the same meaning,
  stops the paste with the reason, so the user picks the columns instead."""
- from eds_ocr import role_of
+ from table_headers import role_of
  names=[c.strip() for c in cells]
  roles=[role_of(n) if n else 'skip' for n in names]
  if 'element' not in roles or roles.index('element')!=next(i for i,n in enumerate(names) if n): return None
