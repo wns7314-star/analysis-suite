@@ -140,7 +140,7 @@ class OverlayComparison(unittest.TestCase):
             b.scale=None
             self.assertIsNone(pc.row_values(row,a,b)[2])               # nm vs px: no difference computed
             b.scale=a.scale
-            folder,percent,table=pc.save_pair(project,a,b,1.0,(dx,dy),[row,pc.PairRow('세로',[[180,70],[180,150]],None)],76.5,'측벽 두꺼움')
+            folder,percent,table=pc.save_pair(project,a,b,1.0,(dx,dy),[row,pc.PairRow('세로',[[180,70],[180,150]],None)],76.5,'측벽 두꺼움',roles={'a':'normal','b':'defect'})
             self.assertEqual({f.name for f in folder.iterdir()},{'나란히.png','겹쳐보기.png','차이_강조.png','측정값_비교.csv','겹쳐비교기록.json'})
             record=json.loads((folder/'겹쳐비교기록.json').read_text('utf-8'))
             self.assertEqual(record['alignment']['offset_px'],[dx,dy])
@@ -244,7 +244,8 @@ class OverlayPairRules(unittest.TestCase):
         from pptx import Presentation
         import uuid
         project=Project.create(self.dir/uuid.uuid4().hex[:8],'규칙')
-        folder,_,table=self.pc.save_pair(project,a,b,1.0,(0,0),rows,76.5,'')
+        # A normal, B defect, as ‘여러 장 비교’ assigns them (without roles the pair is saved as roles unknown, B − A)
+        folder,_,table=self.pc.save_pair(project,a,b,1.0,(0,0),rows,76.5,'',roles={'a':'normal','b':'defect'})
         record=json.loads((folder/'겹쳐비교기록.json').read_text('utf-8'))
         with (folder/'측정값_비교.csv').open(encoding='utf-8-sig') as f:
             lines=list(csv.reader(f))[1:]

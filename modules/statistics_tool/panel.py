@@ -641,14 +641,12 @@ class App:
         self.var["mode"].set(DIST)
         self.var["correlation"].set("Pearson")
         self.var["unitcol"].set(first("단위"))
-        # A panel/sample number column is only a candidate pairing key: normal and defect may reuse the same
-        # numbers for different panels.  It pairs only when the user confirms the paired design, or when the
-        # pairs come from this program's own records (‘쌍 ID’ in a saved measurement/comparison record).
-        self.pair_key = next(
-            (k for k in t.columns if any(s in k.casefold() for s in ("panel", "패널", "시료번호"))), NONE)
-        if ("쌍 ID" in t.columns and any(r.get("쌍 ID") for r in t.rows)
-                and isinstance(t.source, dict) and "기록" in t.source):      # made by json_records from saved records
-            self.verified_pair_key = "쌍 ID"
+        # A panel/sample number or a record's pair ID is only a candidate pairing key: normal and defect may
+        # reuse the same numbers for different panels, and a record that set two items side by side does not say
+        # one panel was measured twice.  It pairs only when the user confirms the paired design (the check in
+        # data_stats.paired_design, which every analysis goes through).
+        self.pair_key = ("쌍 ID" if "쌍 ID" in t.columns and any(r.get("쌍 ID") for r in t.rows) else next(
+            (k for k in t.columns if any(s in k.casefold() for s in ("panel", "패널", "시료번호"))), NONE))
         self.var["id"].set(NONE)
         self.var["lot"].set(next((k for k in t.columns if "lot" in k.lower()), NONE))
         self.recommend()
@@ -685,10 +683,10 @@ class App:
             return
         mode = self.var["mode"].get()
         confirmed = bool(self.var.get("paired") and self.var["paired"].get())
-        key = getattr(self, "verified_pair_key", "") or (getattr(self, "pair_key", NONE) if confirmed else "")
+        key = getattr(self, "pair_key", NONE) if confirmed else ""
         if mode != PAIR and not confirmed:
             return
-        if key and key != NONE and (confirmed or getattr(self, "verified_pair_key", "")):
+        if key and key != NONE and confirmed:
             self.var["mode"].set(PAIR)
             self.var["id"].set(key)
             self.var["reference"].set("정상")
@@ -702,7 +700,7 @@ class App:
                 self.status.set("대응 키(패널 번호) 열이 없어 대응 분석을 할 수 없습니다. 열 역할에서 패널 번호 열을 지정하세요.")
 
     def pairing_changed(self):
-        if not self.var["paired"].get() and self.var["mode"].get() == PAIR and not getattr(self, "verified_pair_key", ""):
+        if not self.var["paired"].get() and self.var["mode"].get() == PAIR:
             self.var["mode"].set(GROUP)
             self.var["id"].set(NONE)
         self.apply_pairing()

@@ -109,6 +109,7 @@ class ParsedMeasurement:
     value_text: str
     unit: str
     item_index: int = 0
+    label: str = ""          # the words written right before this number in its line (its own label)
 
 
 @dataclass
@@ -120,6 +121,7 @@ class OCRAttempt:
     unit: str = ""
     point_name: str = ""
     item_index: int = 0
+    label: str | None = None  # this number's own label from parsing (None: not parsed from text)
 
     @property
     def valid(self) -> bool:
@@ -145,6 +147,7 @@ class MeasurementDetection:
     note: str = ""
     column_key: str = ""
     alternatives: list[OCRAttempt] = field(default_factory=list)
+    label: str | None = None  # the label of the reading shown (its parsed own label), None when not known
 
     @property
     def numeric_value(self) -> float | None:
@@ -537,7 +540,8 @@ def parse_measurement_items(text: str) -> list[ParsedMeasurement]:
         unit = normalize_unit(match.group("unit"))
         if unit:
             parsed.append(
-                ParsedMeasurement(point_name, value, unit, item_index=len(parsed))
+                ParsedMeasurement(point_name, value, unit, item_index=len(parsed),
+                                  label=prefix.strip(" =:\t"))
             )
         previous_end = match.end()
     return parsed
@@ -1200,6 +1204,7 @@ class RapidOCREngine:
                         unit=parsed.unit,
                         point_name=parsed.point_name,
                         item_index=parsed.item_index,
+                        label=parsed.label,
                     )
                 )
         return attempts
@@ -1290,6 +1295,7 @@ class RapidOCREngine:
                             unit=parsed.unit,
                             point_name=parsed.point_name,
                             item_index=parsed.item_index,
+                            label=parsed.label,
                         ),
                     )
                 )
@@ -1338,6 +1344,7 @@ def _build_detection(
             unit=chosen.unit,
             point_name=chosen.point_name,
             raw_text=chosen.text,
+            label=chosen.label,
             confidence=chosen.confidence,
             source_mode=f"color_anchor:{chosen.mode}",
             orientation=orientation,
@@ -1424,6 +1431,10 @@ def _merge_full_image_attempts(
                         and (not detection.alternatives or
                              detection.alternatives[0].item_index == attempt.item_index)
                     )
+                    # the same number and unit at this place: one item, whatever its position in the OCR line
+                    # (item_index counts the numbers of one line, so it means nothing between two lines)
+                    or (attempt.value_text and (detection.value_text, detection.unit)
+                        == (attempt.value_text, attempt.unit))
                 )
             ),
             None,
@@ -1435,6 +1446,7 @@ def _merge_full_image_attempts(
                 existing.unit = attempt.unit
                 existing.point_name = attempt.point_name
                 existing.raw_text = attempt.text
+                existing.label = attempt.label
                 existing.confidence = attempt.confidence
                 existing.source_mode = "full_image"
                 existing.review_required = attempt.confidence < 0.75
@@ -1447,6 +1459,7 @@ def _merge_full_image_attempts(
                 # ‘23.4’ and ‘123.4’ at one place: never settled quietly on the shorter reading
                 if len(attempt.value_text) > len(existing.value_text):
                     existing.value_text, existing.raw_text = attempt.value_text, attempt.text
+                    existing.label = attempt.label
                 existing.review_required = True
                 _append_note(existing, "앞자리 불일치 — 확인 필요")
                 continue
@@ -1469,6 +1482,7 @@ def _merge_full_image_attempts(
             unit=attempt.unit,
             point_name=attempt.point_name,
             raw_text=attempt.text,
+            label=attempt.label,
             confidence=attempt.confidence,
             source_mode=f"full_image:{attempt.mode}",
             orientation="horizontal",
@@ -1493,53 +1507,39 @@ INSTRUMENT_LABEL = re.compile(
     r"(?:aperture(?:\s*size)?|mag(?:nification)?|WD|EHT|detector|HFW|HV|tilt|spot\s*size|spot|"
     r"signal(?:\s*[AB])?|dwell(?:\s*time)?|pixel\s*size|probe(?:\s*current)?|beam\s*current|scan\s*speed|"
     r"vac(?:uum)?(?:\s*mode)?|stage\s*at\s*[TR]?|FIB\s*(?:mag|current)|I\s*probe)", re.IGNORECASE)
-_VALUE_BEFORE = re.compile(r"[-+]?\d[\d.,]*\s*(?:nm|µm|um|mm|kV|°|deg|K\s*X|x)?|[;|…]", re.IGNORECASE)
-
-
-def label_before(text: str, value_text: str) -> str | None:
-    """The words written just before this number in one OCR line (its own label), or None when the number is not
-    in that line.  ‘Aperture Size = 30.00 um CD = 456.7 nm’ gives ‘Aperture Size’ for 30.00 and ‘CD’ for 456.7."""
-    text = text or ""
-    at = text.find(value_text) if value_text else -1
-    if at < 0:
-        return None
-    before = _VALUE_BEFORE.split(text[:at])[-1]
-    return before.strip(" =:\t").strip()
-
-
 def instrument_name(label: str) -> bool:
     """True when a label is, as a whole, the name of an instrument setting (not ‘Spot-1’, not ‘Size’)."""
     return bool(label) and bool(INSTRUMENT_LABEL.fullmatch(label.strip(" =:\t")))
 
 
-def is_instrument_label(raw_text: str, point_name: str = "", value_text: str | None = None) -> bool:
+def is_instrument_label(raw_text: str, point_name: str = "") -> bool:
     """True for an instrument setting written on the picture (Aperture Size, Mag, WD, EHT, Detector, HFW …):
-    judged by the label of this one number — the name given to it, or the words right before it in its line."""
+    judged by the label the parser connected to the first number of the text, or the name given to it."""
     if instrument_name(point_name):
         return True
-    if value_text is None:
-        found = re.search(r"\d", raw_text or "")
-        if not found:                                    # a setting without a number (Detector = InLens)
-            return instrument_name(re.split(r"[=:]", raw_text or "")[0])
-        value_text = raw_text[found.start():].split()[0]
-    label = label_before(raw_text, value_text)
-    return instrument_name(label or "")
+    items = parse_measurement_items(raw_text or "")
+    if items:
+        return instrument_name(items[0].label)
+    if not re.search(r"\d", raw_text or ""):        # a setting without a number (Detector = InLens)
+        return instrument_name(re.split(r"[=:]", raw_text or "")[0])
+    found = re.match(r"\s*([^\d=:]+?)\s*[=:]?\s*\d", raw_text or "")
+    return instrument_name(found.group(1)) if found else False
 
 
 def instrument_vote(item) -> str:
     """'yes' / 'maybe' / 'no' for one detected number: is it an instrument setting?
 
-    Only the label connected to this number counts — never the whole OCR line it was found in (a line can hold an
-    instrument setting and a real measurement side by side) and never other numbers' labels.  The number's own
-    name or its main reading decides when they have a label; otherwise its other readings of the same number vote:
-    most of them naming an instrument setting → 'yes', some → 'maybe' (kept, for review)."""
+    Only the label the parser connected to this very number counts (carried with the reading as ``label``) —
+    never the OCR line it came in (a line can hold an instrument setting and a real measurement side by side)
+    and never the number searched for again in the text.  The number's own name or its shown reading's label
+    decides when there is one; otherwise its other readings of the same item vote: most of them naming an
+    instrument setting → 'yes', some → 'maybe' (kept, for review)."""
     if instrument_name(item.point_name):
         return "yes"
-    own = label_before(item.raw_text, item.value_text)
-    if own:
-        return "yes" if instrument_name(own) else "no"
-    labels = [label_before(a.text, item.value_text) for a in item.alternatives]
-    labels = [x for x in labels if x]
+    if item.label:
+        return "yes" if instrument_name(item.label) else "no"
+    labels = [a.label for a in item.alternatives
+              if a.label and a.value_text == item.value_text and a.unit == item.unit]
     hits = sum(instrument_name(x) for x in labels)
     if not hits:
         return "no"

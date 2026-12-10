@@ -543,7 +543,19 @@ def overlay_summary(record):
     return "두 장 겹쳐 비교 · " + (" · ".join(parts) if parts else "관찰 기록")
 
 
-OVERLAY_HEAD = ["번호", "방향", "정상 A", "불량 B", "차이", "변화율", "비교 불가 사유"]
+def overlay_roles(record):
+    """What A and B are, as saved with the comparison (pair_compare.role_model); a record without it names
+    neither image normal or defective."""
+    roles = record.get("roles") or {}
+    if roles.get("a_label") and roles.get("b_label"):
+        return roles
+    return dict(confirmed=False, a_label="A (역할 미확인)", b_label="B (역할 미확인)", difference="B − A",
+                a_role="역할 미확인", b_role="역할 미확인", title="같은 위치 두 장 비교 (정상·불량 역할 미확인)")
+
+
+def overlay_head(record):
+    r = overlay_roles(record)
+    return ["번호", "방향", r["a_label"], r["b_label"], f"차이 ({r['difference']})", "변화율", "비교 불가 사유"]
 
 
 def overlay_rows(record):
@@ -1076,11 +1088,13 @@ def build_report(project, titles=None, purpose=None):
                 g.set_column(0, 1, 8)
                 g.set_column(2, 3, 18)
                 g.set_column(4, 5, 12)
-                g.write(0, 0, "같은 위치 두 장 비교 (차이 = 불량 B − 정상 A)", h2)
+                roles = overlay_roles(rec)
+                g.write(0, 0, f"{roles['title']} (차이 = {roles['difference']})", h2)
                 g.write(1, 0, "결론 · " + overlay_summary(rec), book.add_format({"bold": True, "font_color": "#A50034"}))
-                g.write(2, 0, f"정상 A {rec['a']['file']} · 불량 B {rec['b']['file']} · {rec.get('note') or ''}", note)
+                g.write(2, 0, f"{roles['a_label']} {rec['a']['file']} · {roles['b_label']} {rec['b']['file']} · "
+                              f"{rec.get('note') or ''}", note)
                 g.set_column(6, 6, 40)
-                for col, name in enumerate(OVERLAY_HEAD):
+                for col, name in enumerate(overlay_head(rec)):
                     g.write(4, col, name, head)
                 rows = overlay_rows(rec)
                 for r_i, values in enumerate(rows, 5):

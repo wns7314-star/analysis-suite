@@ -51,6 +51,7 @@ def run(t, mode=DIST, ys=("Y",), **options):
         "roles": {},
         "unit": "",
         "independent": False,
+        "paired": mode == PAIR,          # these checks state the paired design themselves (the screen asks the user)
     }
     config.update(options)
     return analyze(t, config)

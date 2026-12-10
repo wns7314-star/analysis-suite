@@ -74,19 +74,30 @@ class PairDefaults(unittest.TestCase):
         root.update()
         return root, hub, hub.active.app
 
-    def saved(self, p):
-        p.rows = [__import__('pair_compare').PairRow('가로', [[100, 100], [200, 100]], [[100, 100], [220, 100]])]
+    def saved(self, p, a=((100, 100), (200, 100)), b=((100, 100), (220, 100))):
+        """One measured line (A 100 px, B 120 px unless told otherwise), saved through the screen; the saved files
+        opened again: the record, the CSV, the case Excel sheet and the slide text."""
+        import csv
+        from openpyxl import load_workbook
+        from suite import case_results as cr
+        from suite.case_pptx import build_pptx
+        from pptx import Presentation
+        p.rows = [__import__('pair_compare').PairRow('가로', [list(a[0]), list(a[1])], [list(b[0]), list(b[1])])]
         folder = p.save()
         self.assertIsNotNone(folder, p.status.get())
         record = json.loads((folder / '겹쳐비교기록.json').read_text('utf-8'))
         with (folder / '측정값_비교.csv').open(encoding='utf-8-sig') as f:
-            import csv
             rows = list(csv.reader(f))
-        return record, rows
+        sheet = load_workbook(cr.build_report(p.project))['두 장 겹쳐 비교']
+        excel = [[c.value for c in row] for row in sheet.iter_rows(max_row=6)]
+        deck = Presentation(build_pptx(p.project))
+        slides = ' '.join(sh.text_frame.text for sl in deck.slides for sh in sl.shapes if sh.has_text_frame
+                          and '두 장' in ' '.join(x.text_frame.text for x in sl.shapes if x.has_text_frame))
+        return record, rows, excel, slides
 
     def test_p0_1_roles_set_after_the_tool_opened(self):
         """입력 순서 N1·N2·D1, 비교 화면을 먼저 연 뒤 여러 장 탭에서 N1/N2=정상, D1=불량 → 겹쳐 비교를 처음 열면 N1/D1.
-        화면·CSV·JSON 모두 N1(정상부)/D1(불량부)."""
+        화면·CSV·JSON·통합 Excel·PPT 모두 정상 A N1 / 불량 B D1, 차이 = 불량 B − 정상 A."""
         from unittest.mock import patch as _patch
         with tempfile.TemporaryDirectory() as t:
             t, project, (n1, n2, d1) = self.case(t, ['N1', 'N2', 'D1'])
@@ -101,20 +112,17 @@ class PairDefaults(unittest.TestCase):
                 p = app.pair
                 self.assertEqual((p.a.path.name, p.b.path.name), ('N1.png', 'D1.png'))
                 self.assertEqual((p.pickers['a'].get(), p.pickers['b'].get()), ('[정상] 1. N1.png', '[불량] 3. D1.png'))
-                self.assertEqual((p.titles['a'].cget('text'), p.titles['b'].cget('text')), ('정상부 A', '불량부 B'))
-                record, rows = self.saved(p)
+                self.assertEqual((p.titles['a'].cget('text'), p.titles['b'].cget('text')), ('정상 A', '불량 B'))
+                self.assertEqual(p.table.heading('diff', 'text'), '차이 불량B−정상A')
+                record, rows, excel, slides = self.saved(p)
                 self.assertEqual((record['a']['file'], record['b']['file']), ('N1.png', 'D1.png'))
-                self.assertEqual(record['roles'], dict(a='정상부', b='불량부', confirmed=True,
-                                                       source='여러 장 비교의 정상부·불량부 목록'))
+                self.assertEqual((record['roles']['a_label'], record['roles']['b_label'], record['roles']['confirmed'],
+                                  record['difference_definition']), ('정상 A', '불량 B', True, '불량 B − 정상 A'))
+                self.assertEqual((rows[0][3], rows[0][7]), ('정상 A', '불량 B'))
                 self.assertEqual(rows[1][-2:], ['N1.png (정상부)', 'D1.png (불량부)'])
-                # the user's own pick stays over the automatic one
-                p.pickers['b'].current(1); p.choose('b'); root.update()
-                app.tabs.select(0); root.update(); app.tabs.select(1); root.update()
-                self.assertEqual(p.b.path.name, 'N2.png')
-                self.assertEqual(p.titles['b'].cget('text'), '정상부 B')       # its real role, not the slot's
-                record, rows = self.saved(p)
-                self.assertFalse(record['roles']['confirmed'])
-                self.assertEqual(rows[1][-1], 'N2.png (정상부)')
+                self.assertIn('불량 B − 정상 A', excel[0][0])
+                self.assertEqual(excel[4][2:5], ['정상 A', '불량 B', '차이 (불량 B − 정상 A)'])
+                self.assertIn('정상 A N1.png', slides)
             finally:
                 with _patch('tkinter.messagebox.askyesno', return_value=True):
                     hub.request_close()
@@ -122,6 +130,73 @@ class PairDefaults(unittest.TestCase):
                     root.destroy()
                 except tk.TclError:
                     pass
+
+    def test_p0_1_two_normals_are_never_a_defect_comparison(self):
+        """정상 N1/N2를 직접 골라 100/120 px를 저장: +20 px는 ‘B − A’ (정상 A, 정상 B)이고 어디에도 불량 비교로 나가지 않음."""
+        import pair_panel
+        with tempfile.TemporaryDirectory() as t:
+            t, project, (n1, n2, d1) = self.case(t, ['N1', 'N2', 'D1'])
+            state = gc.load_state(project)
+            state['entries'] = [dict(side=s, path=str(p), status='pending') for s, p in
+                                (('normal', n1), ('normal', n2), ('defect', d1))]
+            gc.save_state(project, state)
+            root = tk.Tk()
+            try:
+                frame = tk.Frame(root); frame.pack(fill='both', expand=True)
+                p = pair_panel.PairPanel(frame, project); root.update()
+                p.pickers['b'].current(1); p.choose('b'); root.update()
+                self.assertEqual((p.a.path.name, p.b.path.name), ('N1.png', 'N2.png'))
+                self.assertEqual((p.titles['a'].cget('text'), p.titles['b'].cget('text')), ('정상 A', '정상 B'))
+                p.panel_shown(); root.update()                    # the user's pick stays
+                self.assertEqual(p.b.path.name, 'N2.png')
+                record, rows, excel, slides = self.saved(p)
+                self.assertEqual(record['measurements'][0]['difference'], 20)
+                self.assertEqual((record['roles']['confirmed'], record['difference_definition'],
+                                  record['roles']['b_label']), (False, 'B − A', '정상 B'))
+                self.assertEqual((rows[0][3], rows[0][7]), ('정상 A', '정상 B'))
+                self.assertEqual(rows[1][-1], 'N2.png (정상부)')
+                text = json.dumps(record, ensure_ascii=False) + ' '.join(map(str, rows)) + str(excel) + slides
+                self.assertNotIn('불량 B', text)
+                self.assertNotIn('정상·불량 두 장 비교', slides)
+                self.assertEqual(excel[4][2:5], ['정상 A', '정상 B', '차이 (B − A)'])
+                p.close()
+            finally:
+                root.destroy()
+
+    def test_p0_1_measured_first_then_roles_asks_before_replacing(self):
+        """역할을 정하기 전에 측정을 시작했다면, 역할 지정 뒤 돌아와도 측정점을 지우지 않음: 물어보고 ‘아니요’면 그대로,
+        ‘예’면 그때 N1/D1로 바꿈."""
+        import pair_panel
+        from unittest.mock import patch as _patch
+        with tempfile.TemporaryDirectory() as t:
+            t, project, (n1, n2, d1) = self.case(t, ['N1', 'N2', 'D1'])
+            root = tk.Tk()
+            try:
+                frame = tk.Frame(root); frame.pack(fill='both', expand=True)
+                p = pair_panel.PairPanel(frame, project); root.update()
+                self.assertEqual((p.a.path.name, p.b.path.name), ('N1.png', 'N2.png'))   # no roles yet
+                p.rows = [__import__('pair_compare').PairRow('가로', [[100, 100], [200, 100]], [[100, 100], [220, 100]])]
+                state = gc.load_state(project)
+                state['entries'] = [dict(side=s, path=str(x), status='pending') for s, x in
+                                    (('normal', n1), ('normal', n2), ('defect', d1))]
+                gc.save_state(project, state)
+                with _patch('tkinter.messagebox.askyesno', return_value=False) as asked:
+                    p.panel_shown(); root.update()
+                self.assertEqual(asked.call_count, 1)
+                self.assertEqual((p.a.path.name, p.b.path.name, len(p.rows)), ('N1.png', 'N2.png', 1))
+                self.assertEqual(p.titles['b'].cget('text'), '정상 B')
+                with _patch('tkinter.messagebox.askyesno', return_value=True) as asked:
+                    p.panel_shown(); root.update()
+                self.assertEqual(asked.call_count, 0)          # answered once: the pick is now the user's
+                p2 = pair_panel.PairPanel(tk.Frame(root), project); root.update()
+                p2.rows = list(p.rows)
+                p2.owner = {'a': 'auto', 'b': 'auto'}
+                with _patch('tkinter.messagebox.askyesno', return_value=True):
+                    p2.panel_shown(); root.update()
+                self.assertEqual((p2.a.path.name, p2.b.path.name), ('N1.png', 'D1.png'))
+                p.close(); p2.close()
+            finally:
+                root.destroy()
 
     def test_p0_1_partial_or_no_roles_are_not_shown_as_confirmed(self):
         """역할이 일부만 있거나(N1만 정상) 두 장뿐이면 같은 이미지를 두 번 고르지 않고, 미확인 역할을 확정 표시하지 않음."""
@@ -137,17 +212,15 @@ class PairDefaults(unittest.TestCase):
                     frame = tk.Frame(root); frame.pack(fill='both', expand=True)
                     p = pair_panel.PairPanel(frame, project); root.update()
                     self.assertNotEqual(p.a.path, p.b.path)
-                    titles = (p.titles['a'].cget('text'), p.titles['b'].cget('text'))
-                    self.assertNotEqual(titles, ('정상부 A', '불량부 B'))
+                    self.assertNotEqual((p.titles['a'].cget('text'), p.titles['b'].cget('text')), ('정상 A', '불량 B'))
                     for side in 'ab':
-                        role = known.get(getattr(p, side).path.stem)
-                        if role is None:
+                        if known.get(getattr(p, side).path.stem) is None:
                             self.assertEqual(p.titles[side].cget('text'), f'{side.upper()} (역할 미확인)')
                             self.assertFalse(p.pickers[side].get().startswith('['))
-                    record, rows = self.saved(p)
+                    record, rows, excel, slides = self.saved(p)
                     self.assertFalse(record['roles']['confirmed'])
+                    self.assertEqual(record['difference_definition'], 'B − A')
                     self.assertIn('역할 미확인', rows[1][-1] + rows[1][-2])
-                    self.assertIn('확인되지 않았습니다', p.status.get())
                     p.close()
                 finally:
                     root.destroy()
@@ -199,35 +272,47 @@ class InstrumentLabels(unittest.TestCase):
                 sheet = load_workbook(out).worksheets[0]
                 excel = sorted(c.value for row in sheet.iter_rows(min_row=2, max_row=2) for c in row
                                if isinstance(c.value, (int, float)))
-            group = sorted(d['value'] for d in gc.scan(path, engine)['detections'] if d['included'])
+            group = sorted((d['value'], d['unit']) for d in gc.scan(path, engine)['detections'] if d['included'])
             self.assertEqual(hashlib.sha256(path.read_bytes()).hexdigest(), digest)
         return result, excel, group
 
     def test_p0_2_each_number_by_its_own_label(self):
-        """장비 분류는 숫자에 붙은 라벨로: ‘Spot-1 = 456.7 nm’는 실측, ‘Aperture Size = 30.00 um’만 제외 — 두 줄로
-        써도, 한 줄에 나란히 써도. 실제 OCR → 저장 Excel → 그룹 비교까지."""
+        """장비 분류는 파싱 때 숫자에 연결된 라벨로: ‘Spot-1 = 456.7 nm’는 실측, ‘Aperture Size = 30.00 um’만 제외 — 두 줄,
+        한 줄, 쉼표 소수(30,00), 같은 숫자(30.00 um / 30.00 nm)를 한 줄에. 실제 OCR → 저장 Excel 다시 열기 → 여러 장 비교 입력값."""
         from PIL import ImageDraw
         from benchmark_regressions import test_font
-        for name, lines in (('two_lines', [(60, 80, 'Spot-1 = 456.7 nm'), (60, 420, 'Aperture Size = 30.00 um')]),
-                            ('one_line', [(40, 420, 'Aperture Size = 30.00 um      CD = 456.7 nm')])):
+        cases = (('two_lines', [(60, 80, 'Spot-1 = 456.7 nm'), (60, 420, 'Aperture Size = 30.00 um')], [456.7], 'nm'),
+                 ('one_line', [(40, 420, 'Aperture Size = 30.00 um      CD = 456.7 nm')], [456.7], 'nm'),
+                 ('comma', [(40, 420, 'Aperture Size = 30,00 um      CD = 456.7 nm')], [456.7], 'nm'),
+                 ('same_number', [(40, 420, 'Aperture Size = 30.00 um      CD = 30.00 nm')], [30.0], 'nm'))
+        for name, lines, kept, unit in cases:
             with self.subTest(name):
                 image = Image.new('RGB', (1000, 600), (70, 70, 70))
                 draw = ImageDraw.Draw(image)
                 for x, y, text in lines:
                     draw.text((x, y), text, font=test_font(24), fill=(240, 240, 240))
                 result, excel, group = self.scan_and_save(image, name)
-                report = [(d.value_text, d.point_name, d.included, d.note) for d in result.detections]
-                self.assertEqual(excel, [456.7], report)
-                self.assertEqual(group, [456.7], report)
-                aperture = [d for d in result.detections if d.value_text == '30.00']
-                self.assertTrue(aperture and all(not d.included and '장비 정보 — 측정값 아님' in d.note for d in aperture), report)
+                report = [(d.value_text, d.unit, d.point_name, d.label, d.included, d.note) for d in result.detections]
+                self.assertEqual(excel, kept, report)
+                self.assertEqual([v for v, u in group], kept, report)
+                self.assertEqual({u for v, u in group}, {unit}, report)
+                shown = [d for d in result.included_detections]
+                self.assertEqual([(float(d.value_text), d.unit) for d in shown], [(kept[0], unit)], report)
+                self.assertFalse(any('장비 정보' in d.note for d in shown), report)
+                aperture = [d for d in result.detections if d.unit == 'µm']
+                self.assertTrue(aperture and all(not d.included and '장비 정보 — 측정값 아님' in d.note
+                                                 for d in aperture), report)
 
     def test_p0_2_unsure_is_kept_for_review(self):
-        """다른 판독 일부에만 장비명이 섞이면(확신 못 함) 값을 빼지 않고 검토로 남김."""
-        from measurement_ocr_v2 import Box, MeasurementDetection, OCRAttempt, ImageScanResult, exclude_instrument_labels
+        """다른 판독 일부에만 장비명이 섞이면(귀속이 애매함) 값을 빼지 않고 검토로 남김."""
+        from measurement_ocr_v2 import (Box, MeasurementDetection, OCRAttempt, ImageScanResult,
+                                        exclude_instrument_labels, parse_measurement_items)
+        def attempt(text):
+            item = parse_measurement_items(text)[-1]
+            return OCRAttempt(text, .6, 'contrast', item.value_text, item.unit, item.point_name, label=item.label)
         item = MeasurementDetection('d1', Box(10, 10, 80, 20), 1000, 600, value_text='30.00', unit='µm',
-                                    raw_text='30.00 um', confidence=.9, source_mode='raw',
-                                    alternatives=[OCRAttempt(t, .6, 'contrast', '30.00', 'µm', '') for t in
+                                    raw_text='30.00 um', confidence=.9, source_mode='raw', label='',
+                                    alternatives=[attempt(t) for t in
                                                   ('Aperture Size = 30.00 um', 'CD = 30.00 um', 'W2 = 30.00 um')])
         result = ImageScanResult(Path('x.png'), '1', 1, 1000, 600)
         result.detections.append(item)
@@ -480,6 +565,119 @@ class PairedOnlyWhenConfirmed(unittest.TestCase):
         self.assertTrue(r['test']['paired'])
         self.assertEqual(r['test']['delta_note'], '사용자 지정')
         self.assertEqual(v['label'], '실무적으로 동등', v)
+
+
+class PairEvidence(unittest.TestCase):
+    """P0-7 3차: 대응 분석은 계산 직전의 한 검증(data_stats.paired_design)을 거침 — 기본 화면·고급 설정·정량 비교 기록·Δ 버튼.
+    서로 다른 패널 정상 [100,120,140,160,180], 불량 [102,123,144,165,184] nm, 번호 P1~P5 재사용."""
+
+    NORMAL = (100, 120, 140, 160, 180)
+    DEFECT = (102, 123, 144, 165, 184)
+
+    def setUp(self):
+        from suite.ui import Hub
+        self.dir = tempfile.TemporaryDirectory()
+        path = Path(self.dir.name)
+        self.csv = path / 'different_panels.csv'
+        self.csv.write_text('Panel ID,구분,CD (nm)\n' + ''.join(
+            f'P{i},정상,{a}\nP{i},불량,{b}\n' for i, (a, b) in enumerate(zip(self.NORMAL, self.DEFECT), 1)), 'utf-8-sig')
+        self.case = Project.create(path, '다른 패널')
+        self.case.add_inputs([self.csv])
+        m = dict(mode='CD', axis='가로', unit='nm', points=[[0, 0], [100, 0]])
+        for i, (a, b) in enumerate(zip(self.NORMAL, self.DEFECT), 1):
+            folder = self.case.output_dir('comparison') / f'비교_{i}'
+            folder.mkdir()
+            side = lambda name, value, sha: dict(image=f'{name}.png', sha256=sha * 64, frame=1,
+                                                 measurement=dict(m, value=value))
+            (folder / '비교기록.json').write_text(json.dumps(dict(
+                normal=side(f'N{i}', a, 'ABCDE'[i - 1]), defect=side(f'D{i}', b, 'FGHIJ'[i - 1]), delta=b - a)), 'utf-8')
+        self.root = tk.Tk()
+        self.hub = Hub(self.root, path)
+        self.hub.reload_projects(self.case.id)
+        self.root.update()
+        self.hub.tool_tree.selection_set('statistics_tool')
+        self.root.update()
+        self.app = self.hub.active.app
+
+    def tearDown(self):
+        try:
+            self.root.destroy()
+        except tk.TclError:
+            pass
+        self.dir.cleanup()
+
+    def run_once(self):
+        from data_verdict import verdict
+        app, before = self.app, self.app.result
+        app.runbutton.invoke()
+        self.assertTrue(wait(self.root, lambda: not app.busy and app.result is not None and app.result is not before),
+                        app.status.get())
+        return app.result, verdict(app.result)
+
+    def use(self, source):
+        app = self.app
+        BUNDLE_CMP = sys.modules[type(app).__module__].BUNDLE_CMP     # the statistics panel's own module
+        app.panel_shown()
+        app.source.set(BUNDLE_CMP if source == 'records' else str(self.csv.resolve()))
+        app.source_change()
+        self.assertTrue(app.files.get(app.source.get()), (source, list(app.files)))
+
+    def not_equivalent_without_design(self, source, advanced=False):
+        """Δ=7 nm confirmed, no design confirmed: never ‘실무적으로 동등’, never paired."""
+        from data_stats import PAIR
+        app = self.app
+        self.use(source)
+        r, v = self.run_once()
+        if advanced:                             # 고급 설정: 분석 종류=대응 비교, 대응 키를 직접 고름
+            app.var['mode'].set(PAIR)
+            app.var['id'].set(app.pair_key)
+        app.var['delta'].set('7')
+        if source == 'records':
+            app.var['unit'].set('nm')
+        r, v = self.run_once()
+        self.assertFalse(r['test']['paired'], (source, advanced))
+        self.assertNotEqual(v['label'], '실무적으로 동등', (source, advanced, v))
+        self.assertEqual(r['test']['delta_note'], '사용자 지정')
+        return r
+
+    def test_p0_7_csv_basic_screen(self):
+        self.not_equivalent_without_design('csv')
+
+    def test_p0_7_csv_advanced_settings(self):
+        from data_stats import PAIR_UNCONFIRMED
+        r = self.not_equivalent_without_design('csv', advanced=True)
+        self.assertIn(PAIR_UNCONFIRMED, r['notes'])
+
+    def test_p0_7_comparison_records(self):
+        """정량 비교 기록의 쌍 ID(항목을 나란히 비교한 기록)는 같은 패널 반복 측정의 증거가 아님."""
+        r = self.not_equivalent_without_design('records', advanced=True)
+        self.assertEqual(self.app.pair_key, '쌍 ID')
+
+    def test_p0_7_delta_button_confirms_only_delta(self):
+        app = self.app
+        self.use('csv')
+        r, v = self.run_once()
+        app.suggest_button.invoke()
+        self.assertTrue(wait(self.root, lambda: not app.busy and app.result['test']['delta_note'] == '사용자 지정'))
+        self.assertFalse(app.result['test']['paired'])
+        self.assertFalse(app.result['test']['design']['independent'])
+
+    def test_p0_7_independent_is_inconclusive_and_paired_still_pairs(self):
+        """독립 설계 확인 → Welch, Δ 7 nm → ‘판단 불가’ · 대응 설계 확인(같은 번호 = 같은 패널) → 대응 분석."""
+        app = self.app
+        self.use('csv')
+        self.run_once()
+        app.var['independent'].set(True)
+        app.var['delta'].set('7')
+        r, v = self.run_once()
+        self.assertTrue(r['test']['design']['independent'])
+        self.assertFalse(r['test']['paired'])
+        self.assertEqual(v['label'], '판단 불가', v)
+        app.var['independent'].set(False)
+        app.var['paired'].set(True); app.pairing_changed()
+        r, v = self.run_once()
+        self.assertTrue(r['test']['paired'])
+        self.assertAlmostEqual(r['effect'], 3.6, places=6)
 
 
 if __name__ == '__main__':
