@@ -259,6 +259,47 @@ def picture_is_refused(tc, drv, report, png):
         tc.assertEqual((after['rows'], after['cmp']), (before['rows'], before['cmp']), (where, 'same box'))
         if after[PLACES[where][4]]['open']:
             drv.click(CANCEL[where]); drv.settle(.3)
+        # a table in the box, then a capture on this PC's clipboard read through the program — by the
+        # '클립보드에서 가져오기' button (the real clipboard, the real server) and by the Ctrl+V fallback (Ctrl+V
+        # that the page does not receive; the server's answer for a capture): the table goes, nothing is applied
+        for path in ('button', 'Ctrl+V fallback'):
+            prepare(drv, where)
+            before = drv.page('inspect')
+            open_box(drv, where)
+            type_new_table(drv, where)
+            if path == 'button':
+                drv.page('clip_script', answers=[])
+                drv.set_clipboard_image(png)
+                drv.click(PLACES[where][1] + ' .paste-clip'); drv.settle(1.5)
+            else:
+                drv.page('clip_script', answers=[{'delay': 0, 'kind': 'image', 'formats': ['DIB', 'PNG'],
+                                                  'message': '이미지(캡처)는 붙여넣을 수 없습니다.'}])
+                drv.clear_clipboard()
+                drv.click(PLACES[where][1] + ' .paste-drop b'); drv.ctrl('v'); drv.settle(1.5)
+            v = drv.page('inspect')[PLACES[where][4]]
+            tc.assertEqual(v['text'], '', (where, path, v))
+            tc.assertIn('이미지(캡처)는 붙여넣을 수 없습니다', v['info'] or '', (where, path, v))
+            drv.click(PLACES[where][3]); drv.settle(.8)
+            if drv.page('inspect')['ask']:
+                drv.click('#ask-dialog .ask-yes'); drv.settle(.5)
+            after = drv.page('inspect')
+            tc.assertEqual((after['rows'], after['cmp']), (before['rows'], before['cmp']), (where, path))
+            if after[PLACES[where][4]]['open']:
+                drv.click(CANCEL[where]); drv.settle(.3)
+            out[f'{where}_{path}'] = 'not applied'
+        # a capture answer that comes late — after Esc, reopening and a new table — leaves the new table alone
+        prepare(drv, where)
+        drv.page('clip_script', answers=[{'delay': 3, 'kind': 'image', 'formats': ['DIB'],
+                                          'message': '이미지(캡처)는 붙여넣을 수 없습니다.'}])
+        open_box(drv, where)
+        drv.click(PLACES[where][1] + ' .paste-clip'); drv.settle(.3)
+        drv.key('Escape'); drv.settle(.3)
+        open_box(drv, where)
+        type_new_table(drv, where)
+        drv.settle(3.5)
+        check_untouched_then_apply(tc, drv, where, 'late capture answer')
+        out[f'{where}_late_capture'] = 'Si 41 / O 59'
+        drv.page('clip_script', answers=[])
         # control: a typed table goes into this sample only
         prepare(drv, where)
         before = drv.page('inspect')

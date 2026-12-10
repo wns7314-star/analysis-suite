@@ -45,6 +45,18 @@ class CaptureIsGone(unittest.TestCase):
         self.assertNotIn("캡처 도구", guide)
         self.assertIn("표 붙여넣기", guide)
 
+    def test_one_refusal_path_for_every_picture(self):
+        """브라우저 붙여넣기의 이미지와 PC 클립보드의 이미지는 같은 함수로 거절되고, 안내 문구로 분기하지 않음."""
+        page = (HERE / "web" / "app.js").read_text("utf-8")
+        self.assertEqual(page.count("dialog.refusePicture=why=>"), 1)
+        self.assertIn("if(imageOnly(ev)){ev.preventDefault();dialog.refusePicture('page');return}", page)
+        self.assertIn("if(d.kind==='image'){if(dialog?.refusePicture)dialog.refusePicture('clipboard')", page)
+        refuse = page[page.index("dialog.refusePicture=why=>"):].split("\n", 1)[0]
+        self.assertIn("text.value=''", refuse)                          # the table it held can no longer be applied
+        self.assertIn("dialog.newWork(", refuse)                        # an earlier answer still coming is dropped
+        self.assertNotIn("message.includes", page)
+        self.assertNotIn("d.message===", page)
+
     def test_clipboard_takes_text_and_refuses_a_picture(self):
         import clipboard_read
         self.assertFalse(hasattr(clipboard_read, "_image_url"))
@@ -54,8 +66,15 @@ class CaptureIsGone(unittest.TestCase):
                 self.assertEqual(clipboard_read.read_clipboard()["kind"], "text")
             with mock.patch.object(clipboard_read, "_windows_text", return_value=(True, "", ["DIB", "PNG"])):
                 r = clipboard_read.read_clipboard()
-                self.assertEqual(r["kind"], "empty")
+                self.assertEqual(r["kind"], "image")                 # a capture: its own kind, not ‘empty’
                 self.assertIn("이미지(캡처)는 붙여넣을 수 없습니다", r["message"])
+            with mock.patch.object(clipboard_read, "_windows_text",
+                                   return_value=(True, "Si\t40\r\nO\t60", ["UNICODETEXT", "DIB", "PNG"])):
+                self.assertEqual(clipboard_read.read_clipboard()["kind"], "text")   # Excel: text and picture → text
+            with mock.patch.object(clipboard_read, "_windows_text", return_value=(True, "", [])):
+                self.assertEqual(clipboard_read.read_clipboard()["kind"], "empty")
+            with mock.patch.object(clipboard_read, "_windows_text", return_value=(True, "", ["Rich Text Format"])):
+                self.assertEqual(clipboard_read.read_clipboard()["kind"], "empty")
             with mock.patch.object(clipboard_read, "_windows_text", return_value=(False, "", [])):
                 self.assertEqual(clipboard_read.read_clipboard()["kind"], "blocked")
 

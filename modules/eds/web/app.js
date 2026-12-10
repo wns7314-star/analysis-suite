@@ -157,9 +157,13 @@ function setupPasteBox(dialogSel,textSel){
  function note(kind,message){info.hidden=false;info.className='paste-info '+kind;info.textContent=message}
  dialog.putText=t=>{closings(watcher.takeRecords());dialog.newWork(false,'putText');text.value=trimBlankLines(t);note('good','표를 붙여넣었습니다. 확인한 뒤 적용하세요.');text.focus();return true};
  dialog.note=note;
+ /* One refusal for a picture, however it came (Ctrl+V in the page, '클립보드에서 가져오기', the Ctrl+V fallback
+    through this PC's clipboard): it is this session's newest input, so the table the box held is gone and
+    cannot be applied, and any answer still on its way for an earlier input is dropped. */
+ dialog.refusePicture=why=>{closings(watcher.takeRecords());dialog.newWork(false,'picture-refused:'+why);text.value='';note('bad',IMAGE_REFUSED)};
  dialog.addEventListener('paste',safe(async ev=>{dialog.stage('paste:'+(ev.target===text?'text':ev.target?.tagName)+':'+[...(ev.clipboardData?.types||[])].join('/'));
   // a refused picture leaves no table behind: whatever the box held before cannot be applied by mistake
-  if(imageOnly(ev)){ev.preventDefault();dialog.newWork(false,'picture-refused');text.value='';note('bad',IMAGE_REFUSED);return}
+  if(imageOnly(ev)){ev.preventDefault();dialog.refusePicture('page');return}
   const t=clipText(ev);if(t&&ev.target!==text){ev.preventDefault();dialog.putText(t)}}));
  box.querySelector('.paste-clip').addEventListener('click',safe(()=>pasteFromSystem(dialog)));
  /* The 'close' event comes later, as a task of its own: by then the box may already be open again with new
@@ -208,6 +212,7 @@ async function pasteFromSystem(dialog,target){
    const s=target.selectionStart??target.value.length,e=target.selectionEnd??s;target.setRangeText(d.text.replace(/\r\n/g,'\n'),s,e,'end');target.dispatchEvent(new Event('input',{bubbles:true}));return true}
   dialog=dialog||pasteDialogFor();if(dialog)dialog.putText(d.text);return true}
  dialog?.done?.(ticket);
+ if(d.kind==='image'){if(dialog?.refusePicture)dialog.refusePicture('clipboard');else toast(IMAGE_REFUSED);return false}
  if(dialog?.note)dialog.note('bad',d.message);else toast(d.message);return false}
 /* Element search list inside the page.  The browser's own suggestion list (datalist) shows only the
    element already chosen once a value is in the box, and in the embedded Edge it may not open at all:

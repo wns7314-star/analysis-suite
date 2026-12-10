@@ -68,8 +68,11 @@ def _windows_text():
 
 
 def read_clipboard():
-    """{'kind': 'text'|'empty'|'blocked', ...}.  Only text is taken (Excel puts its cells on the clipboard
-    both as text and as a picture, and the text is what we want); a picture alone is refused with a message."""
+    """{'kind': 'text'|'image'|'empty'|'blocked', ...}.
+
+    Only text is taken (Excel puts its cells on the clipboard both as text and as a picture, and the text is
+    what we want).  'image' means a picture with no text — a capture — which the page refuses (and the table
+    it held is no longer applied); 'empty' and 'blocked' leave the page as it is."""
     if os.name != 'nt':
         return {'kind': 'empty', 'formats': [], 'message': '이 PC에서는 클립보드를 직접 읽을 수 없습니다. Ctrl+V를 사용하세요.'}
     opened, text, formats = _windows_text()
@@ -80,6 +83,6 @@ def read_clipboard():
     if not formats:
         return {'kind': 'empty', 'formats': [], 'message': '클립보드가 비어 있습니다. 원소·함유량 표를 먼저 복사하세요.'}
     if any(f in IMAGE_FORMATS for f in formats):
-        return {'kind': 'empty', 'formats': formats, 'message': IMAGE_REFUSED}
+        return {'kind': 'image', 'formats': formats, 'message': IMAGE_REFUSED}
     return {'kind': 'empty', 'formats': formats,
             'message': '클립보드에 붙여넣을 표가 없습니다 (형식: ' + ', '.join(formats[:6]) + '). ' + BLOCKED}
