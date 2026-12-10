@@ -390,6 +390,12 @@ class InstrumentLabels(unittest.TestCase):
         rows = merged(OCRAttempt(line, 0.9, 'full', '30.00', 'µm', 'Aperture Size', 0, 'Aperture Size'),
                       OCRAttempt('ze = 30.00 um  CD = 456.7 nm', 0.8, 'tile', '30.00', 'µm', 'ze', 0, 'ze'))
         self.assertEqual([(r[1], r[3]) for r in rows], [('30.00', False)], rows)
+        # a tile edge cut the front of the number and its label (Windows RapidOCR read ‘i 6.7 nm’ from
+        # ‘Spot-1 = 456.7 nm’): the same item, kept as 456.7 nm for review, never a second value
+        rows = merged(OCRAttempt('Spot-1 = 456.7 nm', 0.9, 'full', '456.7', 'nm', 'Spot-1', 0, 'Spot-1'),
+                      OCRAttempt('i 6.7 nm', 0.8, 'tile', '6.7', 'nm', '', 0, 'i'))
+        self.assertEqual([(r[0], r[1], r[3], r[4]) for r in rows], [('Spot-1', '456.7', True, True)], rows)
+        self.assertIn('앞자리 불일치', rows[0][5])
         # two labelled items with the same value: both stay
         rows = merged(OCRAttempt('H1 = 30.00 nm  H2 = 30.00 nm', 0.9, 'full', '30.00', 'nm', 'H1', 0, 'H1'),
                       OCRAttempt('H1 = 30.00 nm  H2 = 30.00 nm', 0.9, 'full', '30.00', 'nm', 'H2', 1, 'H2'))

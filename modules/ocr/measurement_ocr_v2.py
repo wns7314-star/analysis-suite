@@ -1461,6 +1461,11 @@ def same_item(detection: "MeasurementDetection", attempt: OCRAttempt, box: Box |
         their_text = _compact(attempt.text)
         return bool(their_text) and any(their_text in t or t in their_text for t in mine_text if t)
 
+    if box is not None and leading_digits_differ(detection.value_text, detection.unit,
+                                                 attempt.value_text, attempt.unit):
+        # ‘456.7’ and ‘6.7’ at one place: a tile edge cut the front of this number (its label read as debris);
+        # one item — the merge keeps the longer reading and marks it for review, never two values
+        return True
     a, b = point_name_key(detection.point_name or ""), point_name_key(attempt.point_name or "")
     if a and b and (a == b or cropped(a.casefold(), b.casefold())):
         return True
