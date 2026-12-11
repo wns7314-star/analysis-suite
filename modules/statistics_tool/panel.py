@@ -359,16 +359,18 @@ class App:
         ttk.Entry(spec, textvariable=self.var["delta"], width=7).pack(side="left", padx=(4, 4))
         self.suggest_button = ttk.Button(spec, text="제안값으로 다시 분석", command=self.run_with_suggestion)
         self.suggest_button.pack(side="left", padx=(0, 14))
-        # the design checkboxes on a row of their own: on one line with the spec they ran past the default window
-        # (1320 px) and the only way to a paired analysis could not be seen or clicked
+        # the design checkboxes each on a line of their own: on one line with the spec they ran past the default
+        # window (1320 px), and even side by side Windows fonts squeezed the second one — the only way to a paired
+        # analysis must always be seen and clicked
         design = ttk.Frame(f)
         design.grid(row=3, column=0, columnspan=4, sticky="w", pady=(4, 0))
         self.design_row = design
         ttk.Checkbutton(design, text="각 행이 서로 다른 시료 (같은 시료를 반복 측정한 값이 아님)",
-                        variable=self.var["independent"], command=self.invalidate_result).pack(side="left")
+                        variable=self.var["independent"], command=self.invalidate_result).pack(side="top", anchor="w")
         self.var["paired"] = tk.BooleanVar(f)
         ttk.Checkbutton(design, text="같은 패널을 정상·불량으로 짝지어 측정함 (대응 분석)",
-                        variable=self.var["paired"], command=self.pairing_changed).pack(side="left", padx=(14, 0))
+                        variable=self.var["paired"], command=self.pairing_changed).pack(side="top", anchor="w",
+                                                                                        pady=(2, 0))
         self.delta_help = ttk.Label(
             f, foreground=theme.MUTED, justify="left",
             text="Δ(실무 임계값): 이만큼 이내의 차이는 실무상 같은 것으로 봅니다 (예: 공정 규격 폭, 측정 반복성). "
