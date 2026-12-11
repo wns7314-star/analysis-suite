@@ -594,6 +594,57 @@ class GroupScreen(unittest.TestCase):
             finally:
                 root.destroy()
 
+    def test_b2_confirmed_verdict_stays_the_headline(self):
+        """B-2: 확정 판정 저장 뒤 관찰값만 저장(더 최신)을 눌러도 진행 현황·통합 보고서(요약 A3·비교 시트)·PPT의 대표
+        결론은 확정 판정 — 관찰 기록은 보조로만. 이때 [관찰값만 저장]은 먼저 묻고, ‘아니요’면 저장하지 않음.
+        관찰 기록만 있을 때는 그것이 대표."""
+        import group_panel
+        from openpyxl import load_workbook
+        from suite import case_results as cr
+        from suite.case_pptx import build_pptx
+        from pptx import Presentation
+        with tempfile.TemporaryDirectory() as t:
+            root, g = self.panel(t)
+            asked = []
+            answer = [False]
+            original = group_panel.messagebox.askyesno
+            group_panel.messagebox.askyesno = lambda *a, **k: asked.append(a) or answer[0]
+            try:
+                g.design_choice.set(gc.DESIGNS['image']); g.choose_design(); root.update()
+                g.confirm_deltas({g.items[0]['id']: 2.0}); root.update()
+                self.assertFalse(g.save_button.instate(['disabled']))
+                # a verdict can be saved now: the observed save asks first; ‘no’ saves nothing
+                self.assertIsNone(g.save_observed())
+                self.assertEqual(len(asked), 1)
+                self.assertIn('확정 판정', ' '.join(map(str, asked[0])))
+                self.assertEqual(cr.group_comparison_records(g.project), [])
+                confirmed = g.save()
+                self.assertIsNotNone(confirmed)
+                verdict = json.loads((confirmed / gc.RECORD).read_text('utf-8'))['conclusion']['headline']
+                self.assertFalse(verdict.startswith('관찰 기록'), verdict)
+                time.sleep(1.1)                                  # the observation record is newer on disk
+                answer[0] = True
+                observed = g.save_observed()
+                self.assertIsNotNone(observed)
+                self.assertEqual(len(asked), 2)
+                self.assertGreater(observed.stat().st_mtime, confirmed.stat().st_mtime)
+                status = cr.case_status(g.project)['comparison']
+                text = json.dumps(status, ensure_ascii=False, default=str)
+                self.assertIn(verdict, text)
+                book = load_workbook(cr.build_report(g.project))
+                summary = ' '.join(str(c.value) for row in book['요약'].iter_rows() for c in row if c.value)
+                self.assertIn(verdict, summary)
+                sheet = book['정상·불량 여러장 비교']
+                self.assertIn(verdict, str(sheet['A2'].value))
+                self.assertNotIn('관찰 기록(판정 없음) —', str(sheet['A2'].value))
+                self.assertIn('관찰 기록(판정 없음)', str(sheet['A1'].value))   # the later observation, as a side note
+                deck = Presentation(build_pptx(g.project))
+                slides = ' '.join(sh.text_frame.text for sl in deck.slides for sh in sl.shapes if sh.has_text_frame)
+                self.assertIn(verdict, slides)
+            finally:
+                group_panel.messagebox.askyesno = original
+                root.destroy()
+
     def test_p0_8_observed_button_needs_a_reading(self):
         """판독된 비교 결과가 없으면 [관찰값만 저장]도 꺼짐."""
         import group_panel
@@ -785,6 +836,64 @@ class PairedOnlyWhenConfirmed(unittest.TestCase):
         self.assertTrue(r['test']['paired'])
         self.assertEqual(r['test']['delta_note'], '사용자 지정')
         self.assertEqual(v['label'], '실무적으로 동등', v)
+
+
+class OcrTableLayouts(unittest.TestCase):
+    """B-1: OCR 기본 저장(Excel에 이미지 넣기 = 측정값 열이 ‘파일명’ 앞)과 이미지 없이(측정값 열이 ‘파일명’ 뒤) 저장한
+    두 배치 모두: 통합 보고서 ‘측정값 (OCR)’의 값 열과 진행 현황의 ‘측정 항목 N개’가 같음 — 실제 RapidOCR 판독을 저장·재개봉."""
+
+    @classmethod
+    def setUpClass(cls):
+        from PIL import ImageDraw
+        from benchmark_regressions import test_font
+        from measurement_ocr_v2 import RapidOCREngine, scan_image, ImageIdentity
+        cls.dir = tempfile.TemporaryDirectory()
+        image = Image.new('RGB', (1000, 600), (70, 70, 70))
+        draw = ImageDraw.Draw(image)
+        draw.text((60, 80), 'W2 = 345.6 nm', font=test_font(24), fill=(240, 240, 240))
+        draw.text((60, 300), 'W1 = 210.5 nm', font=test_font(24), fill=(240, 240, 240))
+        cls.image = Path(cls.dir.name) / 'P1_정상.png'
+        image.save(cls.image)
+        cls.result = scan_image(ImageIdentity(cls.image, 'P1', 1), RapidOCREngine())
+
+    @classmethod
+    def tearDownClass(cls):
+        cls.dir.cleanup()
+
+    def test_b1_value_columns_before_and_after_the_file_name(self):
+        from openpyxl import load_workbook
+        from measurement_ocr_v2 import export_excel
+        from suite import case_results as cr
+        for layout, cell in (('이미지 포함 (기본)', (17.0, 80.0)), ('이미지 없음', None)):
+            with self.subTest(layout), tempfile.TemporaryDirectory() as t:
+                case = Project.create(Path(t), 'OCR 배치')
+                case.add_inputs([self.image])
+                out = case.output_dir('ocr') / 'OCR_측정값.xlsx'
+                export_excel([self.result], out, image_cell=cell)
+                names = [c.value for c in load_workbook(out)['측정 데이터'][1]]
+                values = [n for n in names if n and cr.VALUE_HEADER.match(str(n)) and n not in cr.OCR_TAIL]
+                where = names.index('파일명') if '파일명' in names else None
+                self.assertEqual(sorted(values), ['W1 (nm)', 'W2 (nm)'], names)
+                if cell:                                     # the layout this check is about: values come first
+                    self.assertTrue(where is None or all(names.index(v) < where for v in values), names)
+                # the readings saved as approved values (a reading left for review is not a value)
+                approved = {f'{d.point_name} ({d.unit})': float(d.value_text) for d in self.result.detections
+                            if d.included and not d.review_required}
+                headers, rows = cr.read_ocr_table(out)
+                self.assertEqual(sorted(headers), sorted(values), (layout, names))
+                self.assertEqual(len(rows), 1, layout)
+                self.assertEqual({k: v[0] for k, v in rows[0]['values'].items()}, approved, layout)
+                self.assertEqual(rows[0]['sample'], 'P1', layout)
+                self.assertEqual(rows[0]['file'], self.image.name, layout)
+                status = cr.case_status(case)['ocr']
+                self.assertIn(f'측정 항목 {len(values)}개', json.dumps(status, ensure_ascii=False, default=str), layout)
+                sheet = load_workbook(cr.build_report(case))['측정값 (OCR)']
+                shown = [c.value for c in sheet[2]]
+                self.assertEqual(shown[:2], ['시료', '파일명'], layout)
+                self.assertEqual(sorted(v for v in shown[2:] if v), sorted(values), layout)
+                line = dict(zip(shown, [c.value for c in sheet[3]]))
+                self.assertEqual((line['시료'], line['파일명']), ('P1', self.image.name), layout)
+                self.assertEqual({k: line[k] for k in approved}, approved, layout)
 
 
 class StatisticsCheckboxes(unittest.TestCase):

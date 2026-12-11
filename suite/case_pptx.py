@@ -378,7 +378,8 @@ def build_pptx(project, titles=None, purpose=None):
     # 5b. normal vs defect over many images
     groups = cr.group_comparison_records(project)
     if groups:
-        rec = groups[-1]
+        rec = cr.representative_group(groups)
+        later = cr.observation_note(groups, rec)
         rows = cr.group_rows(rec)
         n = {side: sum(1 for i in rec.get("images") or [] if i.get("side") == side) for side in ("normal", "defect")}
         for page, chunk in _chunks(rows, 6):
@@ -389,7 +390,8 @@ def build_pptx(project, titles=None, purpose=None):
                            + " · " + ((rec.get("design") or {}).get("state") or "분석 상태 기록 없음")
                            + " · 집계 단위 " + ((rec.get("design") or {}).get("unit_of_analysis") or "기록 없음")
                            + " · " + ((rec.get("design") or {}).get("n_meaning") or "")
-                           + " · " + (rec["conclusion"].get("glossed") or rec["conclusion"].get("headline", "")),
+                           + " · " + (rec["conclusion"].get("glossed") or rec["conclusion"].get("headline", ""))
+                           + (f" · {later}" if later else ""),
                            (f"{rec['conclusion']['plain']} — {rec['conclusion'].get('why', '')}"
                             if rec["conclusion"].get("plain") else rec["conclusion"].get("headline", "")))
             table_h = Inches(0.34) * (len(chunk) + 1)

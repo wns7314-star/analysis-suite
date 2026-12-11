@@ -2,11 +2,12 @@
 from __future__ import annotations
 
 import queue
+import json
 import math
 import threading
 import tkinter as tk
 from pathlib import Path
-from tkinter import filedialog, simpledialog, ttk
+from tkinter import filedialog, messagebox, simpledialog, ttk
 
 from PIL import Image, ImageDraw, ImageFont, ImageOps, ImageTk
 
@@ -741,10 +742,33 @@ class GroupPanel:
         self.status.set(f'저장 완료 · {folder.name} (Excel·차트·기록). 통합 보고서에도 이 결론이 들어갑니다.')
         return folder
 
+    def saved_verdicts(self):
+        """How many confirmed verdicts (not observation records) this case already has saved."""
+        count = 0
+        for path in self.project.output_dir('comparison').glob(f'*/{gc.RECORD}'):
+            try:
+                record = json.loads(path.read_text('utf-8'))
+            except (OSError, ValueError):
+                continue
+            if isinstance(record, dict) and record.get('kind') == 'group' and not record.get('observed_only'):
+                count += 1
+        return count
+
     def save_observed(self):
         """‘관찰값만 저장 (판정 없음)’: the values read so far as an observation record — named ‘…_관찰값만’, the
         conclusion sheet opens with the notice, no p · interval · verdict, and the case report marks it so."""
         if not any(r['level'] != 'na' for r in self.results) or self.busy():
+            return None
+        can_verdict = bool(self.results) and not self.save_block()
+        saved_verdict = self.saved_verdicts()
+        if (can_verdict or saved_verdict) and not messagebox.askyesno(
+                '관찰값만 저장 (판정 없음)',
+                ('지금은 확정 판정을 저장할 수 있습니다.' if can_verdict else
+                 f'이 사례에는 확정 판정 저장이 이미 {saved_verdict}건 있습니다.')
+                + '\n\n‘관찰값만 저장’은 p·신뢰구간·판정 없이 관찰값만 남기는 기록입니다. 확정 판정을 남기려면 '
+                  '‘비교 결과 저장 (Excel)’을 쓰세요. 보고서의 대표 결론은 확정 판정이며, 관찰 기록은 그 옆에 '
+                  '보조로만 표시됩니다.\n\n그래도 관찰값만 저장할까요?', parent=self.frame):
+            self.status.set('관찰값만 저장을 취소했습니다 — 확정 판정은 ‘비교 결과 저장 (Excel)’로 남깁니다.')
             return None
         try:
             folder, _, _ = gc.save_report(self.project, self.entries(), self.items, self.values,
