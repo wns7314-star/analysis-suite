@@ -31,7 +31,10 @@ ALPHA = 0.05
 STATE_FILE = '.여러장비교_작업.json'
 RECORD = '그룹비교기록.json'
 LEVEL_LABEL = {'diff': '차이 있음', 'equiv': '실무적으로 동등', 'unclear': '판단 불가', 'pending': 'Δ 확인 필요',
-               'nodelta': 'Δ 미설정', 'hold': '판단 보류', 'design': '설계 미확정', 'na': '비교 불가'}
+               'nodelta': 'Δ 미설정', 'hold': '판단 보류', 'design': '설계 미확정', 'na': '비교 불가',
+               'observed': '관찰 기록(판정 없음)'}
+OBSERVED_NOTE = '판정 전 관찰 기록입니다 · p·신뢰구간·판정이 없습니다'
+OBSERVED_SUFFIX = '_관찰값만'
 CORRECTION = 'Holm'   # the family: every item compared in this comparison
 MIN_N = 3          # values per side needed before a test is run
 NAME = '⟦항목⟧'     # where an item's own name goes in a generated sentence (filled in only after the wording check)
@@ -267,7 +270,7 @@ def conclude(results, notes=(), design=None):
         return change_text(r, slot(r))
     def weight(r):
         return abs(r['difference'] or 0) if r['unit'] == '°' else abs(r['percent'] or 0)
-    order = ['diff', 'unclear', 'equiv', 'pending', 'nodelta', 'hold', 'design']
+    order = ['diff', 'unclear', 'equiv', 'pending', 'nodelta', 'hold', 'design', 'observed']
     ranked = sorted([r for r in results if r['level'] != 'na'], key=lambda r: (order.index(r['level']), -weight(r)))
     by = {k: [r for r in ranked if r['level'] == k] for k in order}
     tested = [r for r in ranked if r.get('family', 1) >= 1 and r['p'] is not None and r.get('ci95')]
@@ -284,10 +287,15 @@ def conclude(results, notes=(), design=None):
         rank = ' 순위 검정' if r.get('test_kind') == '순위' else ''
         return (f"{item_t(r)} · {r['method']}{rank} {inf.ptext(r['p'])}{adj} · Δ ±{inf.fmt(r['delta'])} {r['unit']} 기준 "
                 f"{LEVEL_LABEL[r['level']]}")
-    whole = inf.summarize([r for r in ranked if r['level'] != 'design'], name=slot, what='항목')
+    whole = inf.summarize([r for r in ranked if r['level'] not in ('design', 'observed')], name=slot, what='항목')
     if not ranked:
         headline = '정상부와 불량부에 같은 순번의 측정값이 없어 비교할 수 없습니다.'
         level = 'na'
+    elif design.get('blocked') == 'observed':
+        r = max(ranked, key=weight)
+        headline = (f"관찰 기록(판정 없음) — {OBSERVED_NOTE}: {slot(r)} 정상 평균 {num(r['normal']['mean'], 2)} → "
+                    f"불량 평균 {num(r['defect']['mean'], 2)} {r['unit']} (사진 {r['normal']['n']}·{r['defect']['n']}장)")
+        level = 'observed'
     elif design.get('blocked') or all(r['level'] == 'design' for r in ranked):
         r = max(ranked, key=weight)
         shared = (design.get('counts') or {}).get('shared')
@@ -342,7 +350,7 @@ def conclude(results, notes=(), design=None):
         caveats.append(RULE_TEXT)
         caveats.append(analysis['n_note'])
     # the final wording is checked before it is shown or saved; a problem withdraws every final verdict
-    problems = inf.guard(headline + ' ' + ' '.join(lines), [r for r in ranked if r['level'] != 'design'],
+    problems = inf.guard(headline + ' ' + ' '.join(lines), [r for r in ranked if r['level'] not in ('design', 'observed')],
                          family=len(tested), corrected=True)
     if problems:      # every output reads this final state: items, the overall summary, headline and lines
         for r in ranked:
@@ -350,12 +358,15 @@ def conclude(results, notes=(), design=None):
                 r['level'] = 'hold'
                 r['basis_t'] = f"{NAME}: 판단 보류 (결론 문구 검사: {' · '.join(problems)})"
                 r['basis'] = fill(r['basis_t'], r['name'])
-        whole = inf.summarize([r for r in ranked if r['level'] != 'design'], name=slot, what='항목')
+        whole = inf.summarize([r for r in ranked if r['level'] not in ('design', 'observed')], name=slot, what='항목')
         headline = '판단 보류 — 결론 문구 검사에서 문제가 있어 확정 판정을 내지 않음: ' + ' · '.join(problems)
         level = 'hold'
         lines = [f"{r['order']}. {slot(r)}: {LEVEL_LABEL[r['level']]}" for r in sorted(results, key=lambda r: r['order'])]
     # plain words first (anyone can read them); the technical sentence follows with its terms explained
-    if level == 'design' and design.get('blocked') == 'shared':
+    if level == 'observed':
+        easy, why = OBSERVED_NOTE, ('독립 단위와 Δ를 확인하기 전에 지금까지의 측정값만 남긴 기록이라, 차이가 있는지·같은지는 '
+                                    '판단하지 않았습니다.')
+    elif level == 'design' and design.get('blocked') == 'shared':
         shared = (design.get('counts') or {}).get('shared')
         easy, why = inf.explain('hold', cause='shared', scope=(
             f"같은 패널 {shared}개가 정상·불량 두 조건에 모두 들어 있어, 두 그룹이 서로 독립이 아니기 때문입니다 · "
@@ -447,7 +458,7 @@ def design_counts(entries, design):
                 shared=len(both))
 
 
-def analyze(entries, items, values, names=None, edits=None, deltas=None, design='unconfirmed'):
+def analyze(entries, items, values, names=None, edits=None, deltas=None, design='unconfirmed', observed=False):
     """Item statistics + conclusion from the aligned values (user corrections applied).
     A value the OCR flagged for review is left out until the user confirms or edits it.
 
@@ -460,7 +471,7 @@ def analyze(entries, items, values, names=None, edits=None, deltas=None, design=
     design = design if design in DESIGNS else 'unconfirmed'
     counts = design_counts(entries, design)
     # the same panel on both sides is a paired design, which is not supported: observed values only, with why
-    blocked = ('unconfirmed' if design == 'unconfirmed' else
+    blocked = ('observed' if observed else 'unconfirmed' if design == 'unconfirmed' else
                'shared' if counts['shared'] else '')
     few = (not blocked and min(counts['panels'][s] for s in SIDES) < MIN_N)
     analysis = analysis_state(design, blocked, few)
@@ -486,7 +497,9 @@ def analyze(entries, items, values, names=None, edits=None, deltas=None, design=
             r = observe_item(item_name(item, names), item['unit'], [v for vs in panels['normal'].values() for v in vs],
                              [v for vs in panels['defect'].values() for v in vs], excluded, delta, note, confirmed,
                              why=(f"같은 패널 {counts['shared']}개가 정상·불량 두 조건에 모두 포함됨 (대응 설계는 아직 지원하지 않음)"
-                                  if blocked == 'shared' else ''))
+                                  if blocked == 'shared' else '판정 전 관찰 기록' if blocked == 'observed' else ''))
+            if blocked == 'observed' and r['level'] == 'design':
+                r['level'], r['state'] = 'observed', STATE_OBSERVED
         thin = not blocked and min(len(panels[s]) for s in SIDES) < MIN_N
         state = analysis_state(design, blocked, thin) if thin != few else analysis
         if not blocked:
@@ -523,12 +536,20 @@ def analyze(entries, items, values, names=None, edits=None, deltas=None, design=
 
 STATE_UNCONFIRMED, STATE_SHARED, STATE_INDEPENDENT = '설계 미확정', '독립 비교 불가 (패널 겹침)', '독립 비교 가능'
 STATE_FEW = '서로 다른 패널 확인 · 표본 부족으로 판단 보류'
+STATE_OBSERVED = '관찰 기록(판정 없음)'
 
 
 def analysis_state(design, blocked, few=False):
     """The one record of what may be inferred, made once in analyze() and only read by every output (chart,
     Excel '분석 설계', slides, the case report, 그룹비교기록.json).  Only '독립 비교 가능' allows a p value, an
     inferential interval or a final verdict; the other two show observed values only, whatever Δ says."""
+    if blocked == 'observed':      # saved on purpose before any verdict: observed values only, whatever is set
+        return dict(state=STATE_OBSERVED, independent=False, unit_shown='사진',
+                    unit_text='사진 1장 (판정 전 관찰 기록 — 관찰값만)',
+                    n_meaning='n = 사진 수 · 평균은 사진 평균 · 추론 없음',
+                    n_note=OBSERVED_NOTE + '. n은 실제로 쓴 사진 수입니다. 독립 단위와 Δ를 확인한 뒤 ‘비교 결과 저장’으로 '
+                           '저장해야 판정이 남습니다.',
+                    pairing='판정 전 관찰 기록 · 짝지음·독립성을 판단에 쓰지 않음')
     if blocked == 'unconfirmed':
         return dict(state=STATE_UNCONFIRMED, independent=False, unit_shown='사진',
                     unit_text='사진 1장 (독립 단위 미확정 — 관찰값만)',
@@ -772,7 +793,8 @@ def write_workbook(path, entries, items, values, results, conclusion, names, edi
         review = book.add_format({'border': 1, 'num_format': '0.000', 'bg_color': '#FFF2CC'})
         s = book.add_worksheet('결론')
         s.set_column(0, 0, 120)
-        s.write(0, 0, '정상부 vs 불량부 측정값 비교 · 결론', h1)
+        observed = conclusion.get('level') == 'observed'
+        s.write(0, 0, OBSERVED_NOTE if observed else '정상부 vs 불량부 측정값 비교 · 결론', h1)
         s.write(1, 0, f"{conclusion.get('plain', '')} — {conclusion.get('why', '')}",
                 book.add_format({'bold': True, 'font_size': 14, 'text_wrap': True}))     # plain words first
         s.write(2, 0, conclusion['headline'], book.add_format({'bold': True, 'font_size': 11, 'text_wrap': True}))
@@ -884,8 +906,12 @@ def write_workbook(path, entries, items, values, results, conclusion, names, edi
         book.close()
 
 
-def save_report(project, entries, items, values, names, edits, reference=None, deltas=None, design='unconfirmed'):
-    results, conclusion = analyze(entries, items, values, names, edits, deltas, design)
+def save_report(project, entries, items, values, names, edits, reference=None, deltas=None, design='unconfirmed',
+                observed=False):
+    """Save the comparison.  observed=True: an observation record before any verdict (‘관찰값만 저장’) — the same
+    values, no p, interval or verdict anywhere, names ending in ‘_관찰값만’, marked as such in every output."""
+    results, conclusion = analyze(entries, items, values, names, edits, deltas, design, observed=observed)
+    suffix = OBSERVED_SUFFIX if observed else ''
     if not any(r['level'] != 'na' for r in results):
         raise ValueError(conclusion['headline'])
     for e in entries:
@@ -893,12 +919,13 @@ def save_report(project, entries, items, values, names, edits, reference=None, d
             raise ValueError(f"{Path(e['path']).name} 원본이 바뀌었습니다. 다시 읽은 뒤 저장하세요.")
     root = project.output_dir('comparison')
     ident = uuid.uuid4().hex
-    target = check_output(root / (datetime.now().strftime('%Y%m%d_%H%M%S') + '_여러장_' + ident[:6]), (), project)
+    target = check_output(root / (datetime.now().strftime('%Y%m%d_%H%M%S') + '_여러장_' + ident[:6] + suffix), (),
+                          project)
     temp = root / ('.' + ident)
     temp.mkdir(parents=True)
     try:
         chart = chart_png(results, temp / '항목별_비교.png')
-        write_workbook(temp / '정상불량_측정값_비교.xlsx', entries, items, values, results, conclusion, names, edits, chart)
+        write_workbook(temp / f'정상불량_측정값_비교{suffix}.xlsx', entries, items, values, results, conclusion, names, edits, chart)
         from suite import inference as inf
         images = [dict(side=e['side'], file=Path(e['path']).name, path=e['path'], sha256=e.get('sha256'),
                        values={it['key']: cell_value(values, edits, i, it, e) for it in items},
@@ -909,7 +936,9 @@ def save_report(project, entries, items, values, names, edits, reference=None, d
                       items=[dict(it, name=item_name(it, names)) for it in items],
                       results=results, conclusion=conclusion, images=images,
                       difference_definition='불량 − 정상',
-                      test=('항목마다 규칙으로 선택: 정규 근사 가능 → 웰치 t(평균 차이 CI), 아니면 만-휘트니(중앙값 차이 '
+                      observed_only=bool(observed),
+                      test=('검정 안 함 (판정 전 관찰 기록)' if observed else
+                            '항목마다 규칙으로 선택: 정규 근사 가능 → 웰치 t(평균 차이 CI), 아니면 만-휘트니(중앙값 차이 '
                             f'부트스트랩 CI) · 각 쪽 {MIN_N}개 이상일 때만'),
                       design=dict(conclusion.get('design') or {},
                                   selected_design=DESIGNS.get(design, design),

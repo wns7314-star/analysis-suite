@@ -50,6 +50,10 @@ class GroupPanel:
         self.read_button.pack(side='left', padx=4)
         self.save_button = ttk.Button(bar, text='비교 결과 저장 (Excel)', style='Primary.TButton', command=self.save)
         self.save_button.pack(side='right')
+        # an observation record before any verdict: the values so far, no p, interval or verdict — the verdict
+        # save above stays blocked until a confirmed verdict exists
+        self.observed_button = ttk.Button(bar, text='관찰값만 저장 (판정 없음)', command=self.save_observed)
+        self.observed_button.pack(side='right', padx=(0, 4))
         self.save_why = tk.StringVar(parent)        # why saving is off (no confirmed verdict yet)
         ttk.Label(bar, textvariable=self.save_why, foreground=theme.MUTED).pack(side='right', padx=6)
         ttk.Label(outer, textvariable=self.status, foreground=theme.MUTED, wraplength=1000).pack(fill='x')
@@ -340,6 +344,8 @@ class GroupPanel:
         why = self.save_block()
         self.save_why.set(why)
         self.save_button.configure(state='normal' if not why and self.results and not self.busy() else 'disabled')
+        read = any(r['level'] != 'na' for r in self.results)
+        self.observed_button.configure(state='normal' if read and not self.busy() else 'disabled')
         self.show_bars()
 
     FINAL_LEVELS = ('diff', 'equiv', 'unclear')
@@ -733,6 +739,23 @@ class GroupPanel:
             self.status.set(f'저장 실패 · {exc}')
             return None
         self.status.set(f'저장 완료 · {folder.name} (Excel·차트·기록). 통합 보고서에도 이 결론이 들어갑니다.')
+        return folder
+
+    def save_observed(self):
+        """‘관찰값만 저장 (판정 없음)’: the values read so far as an observation record — named ‘…_관찰값만’, the
+        conclusion sheet opens with the notice, no p · interval · verdict, and the case report marks it so."""
+        if not any(r['level'] != 'na' for r in self.results) or self.busy():
+            return None
+        try:
+            folder, _, _ = gc.save_report(self.project, self.entries(), self.items, self.values,
+                                          self.state['names'], self.state['edits'], self.reference,
+                                          self.state.get('deltas', {}), self.state.get('design') or 'unconfirmed',
+                                          observed=True)
+        except (OSError, ValueError) as exc:
+            self.status.set(f'저장 실패 · {exc}')
+            return None
+        self.status.set(f'관찰 기록 저장 · {folder.name} — {gc.OBSERVED_NOTE}. '
+                        '판정은 독립 단위·Δ를 확인한 뒤 ‘비교 결과 저장 (Excel)’로 남깁니다.')
         return folder
 
     def close(self):

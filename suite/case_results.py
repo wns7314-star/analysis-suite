@@ -576,7 +576,7 @@ def overlay_rows(record):
 
 
 LEVEL_LABEL = {"diff": "차이 있음", "equiv": "실무적으로 동등", "unclear": "판단 불가", "hold": "판단 보류", "na": "비교 불가",
-               "pending": "Δ 확인 필요", "nodelta": "Δ 미설정", "design": "설계 미확정 (관찰값만)",
+               "pending": "Δ 확인 필요", "nodelta": "Δ 미설정", "design": "설계 미확정 (관찰값만)", "observed": "관찰 기록(판정 없음)",
                # records saved before 2026-12-09 (p-value only): shown as they were judged then
                "minor": "유의하나 변화 작음(이전 기준)", "trend": "차이 경향(이전 기준)", "same": "이전 기준 판정"}
 GROUP_HEAD = ["순번", "항목", "단위", "정상 평균±편차 (n)", "불량 평균±편차 (n)", "차이 (95% CI)", "검정", "p (보정 후)",

@@ -530,6 +530,88 @@ class GroupScreen(unittest.TestCase):
             finally:
                 root.destroy()
 
+    def observed_files(self, folder, project):
+        """The observed-only save opened again: its Excel, record, the case report sheet, the progress summary,
+        the slide text."""
+        from openpyxl import load_workbook
+        from suite import case_results as cr
+        from suite.case_pptx import build_pptx
+        from pptx import Presentation
+        book = load_workbook(next(folder.glob('*.xlsx')))
+        record = json.loads((folder / gc.RECORD).read_text('utf-8'))
+        report = load_workbook(cr.build_report(project))['정상·불량 여러장 비교']
+        status = cr.case_status(project)['comparison']
+        deck = Presentation(build_pptx(project))
+        slides = ' '.join(sh.text_frame.text for sl in deck.slides for sh in sl.shapes if sh.has_text_frame)
+        return book, record, report, status, slides
+
+    def test_p0_8_observed_only_save(self):
+        """판정 전(설계 미확정 · Δ 미확인)에도 [관찰값만 저장 (판정 없음)]으로 중간 저장: 확정 판정 저장 버튼은 그대로 꺼짐,
+        이름 끝 ‘_관찰값만’, 결론 시트 첫 줄 고지, p·신뢰구간·판정 없음, 통합 보고서·진행 현황·PPT에 ‘관찰 기록(판정 없음)’."""
+        note = '판정 전 관찰 기록입니다 · p·신뢰구간·판정이 없습니다'
+        with tempfile.TemporaryDirectory() as t:
+            root, g = self.panel(t)
+            try:
+                for design in ('unconfirmed', 'image'):          # design not set · design set but Δ not confirmed
+                    if design == 'image':
+                        g.design_choice.set(gc.DESIGNS['image']); g.choose_design(); root.update()
+                    self.assertTrue(g.save_button.instate(['disabled']), design)
+                    self.assertFalse(g.observed_button.instate(['disabled']), design)
+                    self.assertEqual(g.observed_button.cget('text'), '관찰값만 저장 (판정 없음)')
+                    right = root.winfo_rootx() + root.winfo_width()
+                    for b in (g.observed_button, g.save_button):     # both in the 1320 px window, not cut
+                        self.assertTrue(b.winfo_ismapped())
+                        self.assertLessEqual(b.winfo_rootx() + b.winfo_width(), right)
+                        self.assertGreaterEqual(b.winfo_width(), b.winfo_reqwidth() - 1)
+                    folder = g.save_observed()
+                    root.update()
+                    self.assertIsNotNone(folder, g.status.get())
+                    self.assertTrue(folder.name.endswith('_관찰값만'), folder.name)
+                    self.assertTrue(g.save_button.instate(['disabled']), design)     # never opened by this
+                    xlsx = next(folder.glob('*.xlsx'))
+                    self.assertTrue(xlsx.stem.endswith('_관찰값만'), xlsx.name)
+                    book, record, report, status, slides = self.observed_files(folder, g.project)
+                    first = book['결론']['A1'].value
+                    self.assertEqual(first, note, design)
+                    table = book['항목별 비교']
+                    heads = [c.value for c in table[1]]
+                    for row in table.iter_rows(min_row=2, values_only=True):
+                        if not row[0]:
+                            continue
+                        for name in ('95% CI 하한', '95% CI 상한', '90% CI 하한', '90% CI 상한', 'p값'):
+                            self.assertIn(row[heads.index(name)], (None, ''), (design, name, row))
+                        self.assertEqual(row[heads.index('판정')], '관찰 기록(판정 없음)', row)
+                    self.assertTrue(record['observed_only'])
+                    self.assertEqual(record['design']['state'], '관찰 기록(판정 없음)')
+                    self.assertTrue(record['conclusion']['headline'].startswith('관찰 기록(판정 없음)'),
+                                    record['conclusion']['headline'])
+                    self.assertTrue(all(r.get('p') is None and not r.get('ci95') for r in record['results']))
+                    self.assertIn('관찰 기록(판정 없음)', str(report['A2'].value))
+                    self.assertIn('관찰 기록(판정 없음)', json.dumps(status, ensure_ascii=False, default=str))
+                    self.assertIn('관찰 기록(판정 없음)', slides)
+                    for word in ('차이 있음', '실무적으로 동등', '판단 불가'):
+                        self.assertNotIn(word, str(report['A2'].value))
+            finally:
+                root.destroy()
+
+    def test_p0_8_observed_button_needs_a_reading(self):
+        """판독된 비교 결과가 없으면 [관찰값만 저장]도 꺼짐."""
+        import group_panel
+        with tempfile.TemporaryDirectory() as t:
+            project = Project.create(Path(t) / 'case', '빈 비교')
+            root = tk.Tk()
+            root.geometry('1320x850')
+            try:
+                frame = tk.Frame(root)
+                frame.pack(fill='both', expand=True)
+                g = group_panel.GroupPanel(frame, project)
+                g.refresh()
+                root.update()
+                self.assertTrue(g.observed_button.instate(['disabled']))
+                self.assertTrue(g.save_button.instate(['disabled']))
+            finally:
+                root.destroy()
+
     def test_p0_5_one_click_independent_unit(self):
         """독립 단위 미확정: 결론 칸의 [사진 1장 = 서로 다른 패널]을 누르면 바로 다시 계산되어 판정 칸이 바뀜; 콤보는 안 잘림."""
         with tempfile.TemporaryDirectory() as t:
@@ -703,6 +785,49 @@ class PairedOnlyWhenConfirmed(unittest.TestCase):
         self.assertTrue(r['test']['paired'])
         self.assertEqual(r['test']['delta_note'], '사용자 지정')
         self.assertEqual(v['label'], '실무적으로 동등', v)
+
+
+class StatisticsCheckboxes(unittest.TestCase):
+    """기본 창 1320×850(및 1366·1440 노트북 폭): 설정의 두 체크박스(독립 시료·대응 분석)가 창 안에 잘림 없이 보이고
+    눌러짐 — 대응 분석은 이 체크박스로만 허용되므로 보이지 않으면 대응 분석 자체를 못 함."""
+
+    def test_both_checkboxes_inside_the_default_window(self):
+        from suite.ui import Hub
+        for width, height in ((1320, 850), (1366, 768), (1440, 900)):
+            with self.subTest(f'{width}x{height}'), tempfile.TemporaryDirectory() as t:
+                path = Path(t)
+                case = Project.create(path, '창 폭')
+                root = tk.Tk()
+                try:
+                    root.geometry(f'{width}x{height}+0+0')
+                    hub = Hub(root, path)
+                    root.geometry(f'{width}x{height}+0+0')
+                    hub.reload_projects(case.id)
+                    hub.tool_tree.selection_set('statistics_tool')
+                    root.update()
+                    app = hub.active.app
+                    app.panel_shown()
+                    root.update()
+                    boxes = {}
+                    stack = [app.frame if hasattr(app, 'frame') else root]
+                    while stack:
+                        w = stack.pop()
+                        stack.extend(w.winfo_children())
+                        if w.winfo_class() == 'TCheckbutton':
+                            boxes[str(w.cget('text'))] = w
+                    right = root.winfo_rootx() + root.winfo_width()
+                    for key in ('각 행이 서로 다른 시료', '같은 패널을 정상·불량으로 짝지어 측정함 (대응 분석)'):
+                        w = next(b for text, b in boxes.items() if text.startswith(key))
+                        self.assertTrue(w.winfo_ismapped(), key)
+                        self.assertLessEqual(w.winfo_rootx() + w.winfo_width(), right,
+                                             (key, w.winfo_rootx(), w.winfo_width(), right))
+                        self.assertGreaterEqual(w.winfo_width(), w.winfo_reqwidth() - 1, key)   # not cut
+                    paired = next(b for text, b in boxes.items() if '대응 분석' in text and text.startswith('같은'))
+                    paired.invoke()
+                    root.update()
+                    self.assertTrue(app.var['paired'].get())
+                finally:
+                    root.destroy()
 
 
 class PairEvidence(unittest.TestCase):

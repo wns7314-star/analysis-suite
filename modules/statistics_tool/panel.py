@@ -359,20 +359,25 @@ class App:
         ttk.Entry(spec, textvariable=self.var["delta"], width=7).pack(side="left", padx=(4, 4))
         self.suggest_button = ttk.Button(spec, text="제안값으로 다시 분석", command=self.run_with_suggestion)
         self.suggest_button.pack(side="left", padx=(0, 14))
-        ttk.Checkbutton(spec, text="각 행이 서로 다른 시료 (같은 시료를 반복 측정한 값이 아님)",
+        # the design checkboxes on a row of their own: on one line with the spec they ran past the default window
+        # (1320 px) and the only way to a paired analysis could not be seen or clicked
+        design = ttk.Frame(f)
+        design.grid(row=3, column=0, columnspan=4, sticky="w", pady=(4, 0))
+        self.design_row = design
+        ttk.Checkbutton(design, text="각 행이 서로 다른 시료 (같은 시료를 반복 측정한 값이 아님)",
                         variable=self.var["independent"], command=self.invalidate_result).pack(side="left")
         self.var["paired"] = tk.BooleanVar(f)
-        ttk.Checkbutton(spec, text="같은 패널을 정상·불량으로 짝지어 측정함 (대응 분석)",
-                        variable=self.var["paired"], command=self.pairing_changed).pack(side="left", padx=(10, 0))
+        ttk.Checkbutton(design, text="같은 패널을 정상·불량으로 짝지어 측정함 (대응 분석)",
+                        variable=self.var["paired"], command=self.pairing_changed).pack(side="left", padx=(14, 0))
         self.delta_help = ttk.Label(
             f, foreground=theme.MUTED, justify="left",
             text="Δ(실무 임계값): 이만큼 이내의 차이는 실무상 같은 것으로 봅니다 (예: 공정 규격 폭, 측정 반복성). "
                  "비우면 기준 평균의 5%를 제안하지만 제안값만으로는 판정하지 않습니다 — "
                  "값을 넣거나 ‘제안값으로 다시 분석’을 누르면 그 Δ로 판정합니다.")
-        self.delta_help.grid(row=3, column=0, columnspan=4, sticky="w", pady=(4, 0))
+        self.delta_help.grid(row=4, column=0, columnspan=4, sticky="w", pady=(4, 0))
         f.bind("<Configure>", lambda e: self.delta_help.configure(wraplength=max(300, e.width - 20)), add="+")
         ttk.Checkbutton(f, text="고급 설정 보기 (시트·헤더·열 역할·필터·통계 옵션)", variable=self.show_advanced,
-                        command=self.toggle_advanced).grid(row=4, column=0, columnspan=4, sticky="w", pady=(8, 0))
+                        command=self.toggle_advanced).grid(row=5, column=0, columnspan=4, sticky="w", pady=(8, 0))
 
     def toggle_advanced(self):
         if self.show_advanced.get():
