@@ -2,11 +2,12 @@
 from __future__ import annotations
 
 import queue
+import json
 import math
 import threading
 import tkinter as tk
 from pathlib import Path
-from tkinter import filedialog, simpledialog, ttk
+from tkinter import filedialog, messagebox, simpledialog, ttk
 
 from PIL import Image, ImageDraw, ImageFont, ImageOps, ImageTk
 
@@ -50,6 +51,12 @@ class GroupPanel:
         self.read_button.pack(side='left', padx=4)
         self.save_button = ttk.Button(bar, text='비교 결과 저장 (Excel)', style='Primary.TButton', command=self.save)
         self.save_button.pack(side='right')
+        # an observation record before any verdict: the values so far, no p, interval or verdict — the verdict
+        # save above stays blocked until a confirmed verdict exists
+        self.observed_button = ttk.Button(bar, text='관찰값만 저장 (판정 없음)', command=self.save_observed)
+        self.observed_button.pack(side='right', padx=(0, 4))
+        self.save_why = tk.StringVar(parent)        # why saving is off (no confirmed verdict yet)
+        ttk.Label(bar, textvariable=self.save_why, foreground=theme.MUTED).pack(side='right', padx=6)
         ttk.Label(outer, textvariable=self.status, foreground=theme.MUTED, wraplength=1000).pack(fill='x')
 
         panes = ttk.PanedWindow(outer, orient='horizontal')
@@ -81,11 +88,12 @@ class GroupPanel:
         self.reference_box.bind('<<ComboboxSelected>>', lambda _e: self.choose_reference())
         unit = ttk.Frame(left)
         unit.pack(fill='x', pady=(4, 0))
-        ttk.Label(unit, text='독립 단위').pack(side='left')
+        ttk.Label(unit, text='독립 단위 (사진들이 서로 다른 패널인지)').pack(anchor='w')
         self.design_choice = tk.StringVar(parent, gc.DESIGNS.get(self.state.get('design') or 'unconfirmed'))
-        self.design_box = ttk.Combobox(unit, textvariable=self.design_choice, state='readonly', width=16,
+        self.design_box = ttk.Combobox(unit, textvariable=self.design_choice, state='readonly',
+                                       width=max(len(v) for v in gc.DESIGNS.values()) + 2,
                                        values=list(gc.DESIGNS.values()))
-        self.design_box.pack(side='left', fill='x', expand=True, padx=4)
+        self.design_box.pack(fill='x', pady=(2, 0))
         self.design_box.bind('<<ComboboxSelected>>', lambda _e: self.choose_design())
         self.preview = tk.Canvas(left, background=theme.INK, highlightthickness=0, height=220)
         self.preview.pack(fill='both', expand=True, pady=(4, 0))
@@ -99,24 +107,44 @@ class GroupPanel:
         panes.pack(fill='both', expand=True)
         self.panes = panes
         result = ttk.LabelFrame(panes, text='결론', padding=6)
-        panes.add(result, minsize=70, stretch='never')
+        panes.add(result, minsize=140, stretch='always')
         family = theme.font_family(parent)
+        # what stops a verdict, each with the one action that removes it (shown only while it applies)
+        self.design_bar = ttk.Frame(result)
+        ttk.Label(self.design_bar, text='독립 단위를 정하면 p·신뢰구간·판정을 냅니다 →',
+                  foreground=theme.RED).pack(side='left')
+        ttk.Button(self.design_bar, text='사진 1장 = 서로 다른 패널',
+                   command=lambda: self.set_design('image')).pack(side='left', padx=4)
+        ttk.Button(self.design_bar, text='같은 폴더 = 같은 패널',
+                   command=lambda: self.set_design('folder')).pack(side='left')
+        self.delta_bar = ttk.Frame(result)
+        self.delta_text = tk.StringVar(parent)
+        ttk.Label(self.delta_bar, textvariable=self.delta_text, foreground=theme.RED).pack(side='left')
+        self.delta_button = ttk.Button(self.delta_bar, text='Δ 일괄 확인', command=self.open_delta_popup)
+        self.delta_button.pack(side='left', padx=4)
+        self.review_bar = ttk.Frame(result)
+        self.review_text = tk.StringVar(parent)
+        ttk.Label(self.review_bar, textvariable=self.review_text, foreground=theme.RED).pack(side='left')
+        self.review_button = ttk.Button(self.review_bar, text='확인할 값으로 이동', command=self.go_to_review)
+        self.review_button.pack(side='left', padx=4)
+        self.bars = [self.design_bar, self.delta_bar, self.review_bar]
+        self.delta_popup = None
         self.plain = tk.StringVar(parent)       # the plain conclusion and its reason, read first
         ttk.Label(result, textvariable=self.plain, wraplength=760, font=(family, 12, 'bold'),
                   foreground=theme.INK).pack(fill='x')
-        self.detail = tk.Text(result, height=4, wrap='word', relief='flat', background=theme.PAPER,
+        self.detail = tk.Text(result, height=8, wrap='word', relief='flat', background=theme.PAPER,
                               font=(family, 9), foreground=theme.INK)
         more = ttk.Scrollbar(result, orient='vertical', command=self.detail.yview)
         self.detail.configure(yscrollcommand=more.set)
         more.pack(side='right', fill='y')
-        self.detail.pack(fill='x', pady=(4, 0))
+        self.detail.pack(fill='both', expand=True, pady=(4, 0))
         self.detail.configure(state='disabled')
         result.bind('<Configure>', lambda e: self.headline_wrap(e.width))
 
         items = ttk.LabelFrame(panes, text='측정 항목 (순번별 정상부 vs 불량부) · 이름·Δ 칸을 두 번 눌러 바꾸기 (예: CD, ±2 nm)', padding=3)
-        panes.add(items, minsize=110, stretch='always')
+        panes.add(items, minsize=110, stretch='never')     # five rows; the conclusion and the values take the rest
         cols = ('name', 'verdict', 'diff', 'ci', 'delta', 'p', 'normal', 'defect', 'unit', 'left')   # the verdict first
-        self.item_tree = ttk.Treeview(items, columns=cols, height=5, selectmode='browse')
+        self.item_tree = ttk.Treeview(items, columns=cols, height=4, selectmode='browse')
         for c, text, w in (('#0', '순번', 34), ('name', '항목', 64), ('verdict', '판정', 96), ('diff', '차이(불량−정상)', 84),
                            ('ci', '95% CI', 100), ('delta', 'Δ', 66), ('p', 'p (보정 후)', 84),
                            ('normal', '정상 평균±편차 (n)', 112), ('defect', '불량 평균±편차 (n)', 112), ('unit', '단위', 36),
@@ -132,7 +160,7 @@ class GroupPanel:
 
         values = ttk.LabelFrame(panes, text='이미지별 측정값 · 두 번 눌러 확인·고치기 (비우면 제외) · ‘?’ 값: 판독 확인 전이라 비교에서 뺌', padding=3)
         panes.add(values, minsize=150, stretch='always')
-        self.value_tree = ttk.Treeview(values, height=7, selectmode='browse')
+        self.value_tree = ttk.Treeview(values, height=5, selectmode='browse')
         scroll = ttk.Scrollbar(values, orient='horizontal', command=self.value_tree.xview)
         down = ttk.Scrollbar(values, orient='vertical', command=self.value_tree.yview)
         self.value_tree.configure(xscrollcommand=scroll.set, yscrollcommand=down.set)
@@ -314,8 +342,136 @@ class GroupPanel:
             else:
                 self.status.set(f"정상부 {n['normal']}장 · 불량부 {n['defect']}장 · 측정 항목 {len(self.items)}개. "
                                 '순번이 다른 위치로 묶였다면 ‘순서 기준 이미지’를 바꾸거나 값을 고치세요.')
-        self.save_button.configure(state='normal' if any(r['level'] != 'na' for r in self.results)
-                                   and not self.busy() else 'disabled')
+        why = self.save_block()
+        self.save_why.set(why)
+        self.save_button.configure(state='normal' if not why and self.results and not self.busy() else 'disabled')
+        read = any(r['level'] != 'na' for r in self.results)
+        self.observed_button.configure(state='normal' if read and not self.busy() else 'disabled')
+        self.show_bars()
+
+    FINAL_LEVELS = ('diff', 'equiv', 'unclear')
+    REVIEW_REASONS = ('판독 확인 전', '재확인 필요', '치수선 위치가 함께 이동')
+
+    def save_block(self):
+        """Why the comparison cannot be saved yet ('' when it can): only with at least one confirmed verdict —
+        independent unit set and Δ confirmed for that item."""
+        if not self.results:
+            return ''
+        if any(r['level'] in self.FINAL_LEVELS and r.get('delta_confirmed') for r in self.results):
+            return ''
+        if (self.state.get('design') or 'unconfirmed') == 'unconfirmed':
+            return '독립 단위와 Δ를 확인하면 저장할 수 있습니다'
+        if any(r['level'] in ('pending', 'nodelta') for r in self.results):
+            return 'Δ를 확인하면 저장할 수 있습니다'
+        return '확정 판정이 없어 저장하지 않습니다 (결론의 이유 참고)'
+
+    def unsure_values(self):
+        """[(row, item key)] of readings left out because they are not confirmed yet (shown with ‘?’)."""
+        out = []
+        for r in self.results:
+            item = next((it for it in self.items if it['key'] == r.get('key')), None)
+            if item is None:
+                continue
+            for i, e in enumerate(self.entries()):
+                v, why = gc.usable_value(self.values, self.state['edits'], i, item, e)
+                if v is not None and why.startswith(self.REVIEW_REASONS):
+                    out.append((i, item['key']))
+        return out
+
+    def show_bars(self):
+        ready = bool(self.items) and all(any(e['side'] == s for e in self.entries()) for s in gc.SIDES)
+        unconfirmed = ready and (self.state.get('design') or 'unconfirmed') == 'unconfirmed'
+        pending = [r for r in self.results if r['level'] in ('pending', 'nodelta')] if ready else []
+        unsure = self.unsure_values() if ready else []
+        self.delta_text.set(f'Δ 확인 필요 {len(pending)}개 — 제안값을 확인하거나 고쳐야 판정합니다' if pending else '')
+        self.review_text.set(f'확인 전 값 {len(unsure)}개가 비교에서 빠져 있습니다' if unsure else '')
+        for bar, on in ((self.design_bar, unconfirmed), (self.delta_bar, bool(pending)), (self.review_bar, bool(unsure))):
+            bar.pack_forget()
+        first = self.detail.master.winfo_children()
+        anchor = next((w for w in first if isinstance(w, ttk.Label)), None)
+        for bar, on in ((self.design_bar, unconfirmed), (self.delta_bar, bool(pending)), (self.review_bar, bool(unsure))):
+            if on:
+                bar.pack(fill='x', pady=(0, 3), before=anchor) if anchor else bar.pack(fill='x', pady=(0, 3))
+
+    def set_design(self, design):
+        """One click from the conclusion: what the images are, then compute again at once."""
+        self.design_choice.set(gc.DESIGNS[design])
+        self.choose_design()
+
+    def confirm_deltas(self, values):
+        """Confirm Δ for many items at once ({item id: Δ}); each value must be a number above 0."""
+        deltas = self.state.setdefault('deltas', {})
+        for item in self.items:
+            if item['id'] not in values:
+                continue
+            for m in [item['id'], *item.get('members', ())]:
+                deltas.pop(m, None)
+            deltas[item['id']] = float(values[item['id']])
+        self.persist()
+        self.refresh()
+
+    def open_delta_popup(self):
+        """Every item still waiting for its Δ, with the suggestion filled in (change it if the product needs
+        another), confirmed together with one button."""
+        waiting = [(it, r) for it in self.items for r in self.results
+                   if r.get('key') == it['key'] and r['level'] in ('pending', 'nodelta')]
+        if not waiting:
+            return
+        if self.delta_popup is not None:
+            try:
+                self.delta_popup.destroy()
+            except tk.TclError:
+                pass
+        top = tk.Toplevel(self.frame)
+        top.title('Δ 일괄 확인')
+        top.transient(self.frame.winfo_toplevel())
+        ttk.Label(top, text='실무 임계값 Δ: 이만큼 이내의 차이는 실무상 같은 것으로 봅니다 (예: 공정 규격 폭, 측정 반복성).\n'
+                            '제안값(정상부 평균의 5% 등)을 확인하거나 고친 뒤 ‘모두 확인’을 누르세요.',
+                  justify='left', padding=8).grid(row=0, column=0, columnspan=4, sticky='w')
+        top.values = {}
+        for row, (it, r) in enumerate(waiting, 1):
+            ttk.Label(top, text=f"{it['order']}. {self.name(it)}").grid(row=row, column=0, sticky='w', padx=8)
+            var = tk.StringVar(top, '' if r.get('delta') is None else gc.num(r['delta'], 6))
+            ttk.Entry(top, textvariable=var, width=10).grid(row=row, column=1, padx=4, pady=2)
+            ttk.Label(top, text=it['unit']).grid(row=row, column=2, sticky='w')
+            ttk.Label(top, text=r.get('delta_note') or '', foreground=theme.MUTED).grid(row=row, column=3, sticky='w', padx=6)
+            top.values[it['id']] = var
+        top.message = tk.StringVar(top)
+        ttk.Label(top, textvariable=top.message, foreground=theme.RED).grid(row=len(waiting) + 1, column=0, columnspan=4, sticky='w', padx=8)
+        buttons = ttk.Frame(top, padding=8)
+        buttons.grid(row=len(waiting) + 2, column=0, columnspan=4, sticky='e')
+
+        def ok():
+            chosen = {}
+            for key, var in top.values.items():
+                text = var.get().strip().lstrip('±').replace(',', '.')
+                try:
+                    value = float(text)
+                    if not math.isfinite(value) or value <= 0:
+                        raise ValueError
+                except ValueError:
+                    top.message.set(f'0보다 큰 숫자를 입력하세요: {text or "(빈칸)"}')
+                    return
+                chosen[key] = value
+            top.destroy()
+            self.delta_popup = None
+            self.confirm_deltas(chosen)
+
+        top.ok = ttk.Button(buttons, text='모두 확인', style='Primary.TButton', command=ok)
+        top.ok.pack(side='right')
+        ttk.Button(buttons, text='취소', command=lambda: (top.destroy(), setattr(self, 'delta_popup', None))).pack(side='right', padx=4)
+        self.delta_popup = top
+
+    def go_to_review(self):
+        """Show the first value that is left out until it is confirmed (‘?’), ready to check."""
+        unsure = self.unsure_values()
+        if not unsure:
+            return
+        row, _key = unsure[0]
+        self.value_tree.selection_set(str(row))
+        self.value_tree.see(str(row))
+        self.value_tree.focus(str(row))
+        self.status.set('‘?’ 값을 두 번 눌러 확인하거나 고치세요. 확인하면 비교에 다시 들어갑니다.')
 
     def fill_lists(self):
         counts = [sum(1 for v in row.values()) for row in self.values]
@@ -403,8 +559,13 @@ class GroupPanel:
         self.detail.configure(state='normal')
         self.detail.delete('1.0', 'end')
         if self.items and has_both:
-            self.detail.insert('end', '\n'.join(['자세히 · ' + self.headline.get()] + c['lines'] + c['notes']))
-        self.detail.configure(state='disabled', height=max(2, min(4, len(c['lines']) + len(c['notes']))))
+            # one short line per item first (its verdict and estimate, as in the item table), so all five are
+            # read at a glance; the full reasons follow
+            brief = [f"{r['order']}. {gc.LEVEL_LABEL.get(r['level'], r['level'])} · "
+                     + (gc.change_text(r) if r.get('difference') is not None else r.get('name', ''))
+                     for r in sorted(self.results, key=lambda r: r.get('order', 0))]
+            self.detail.insert('end', '\n'.join(['자세히 · ' + self.headline.get()] + brief + ['항목별 근거:'] + c['lines'] + c['notes']))
+        self.detail.configure(state='disabled')
 
     def headline_wrap(self, width):
         for w in self.headline_widgets():
@@ -579,6 +740,46 @@ class GroupPanel:
             self.status.set(f'저장 실패 · {exc}')
             return None
         self.status.set(f'저장 완료 · {folder.name} (Excel·차트·기록). 통합 보고서에도 이 결론이 들어갑니다.')
+        return folder
+
+    def saved_verdicts(self):
+        """How many confirmed verdicts (not observation records) this case already has saved."""
+        count = 0
+        for path in self.project.output_dir('comparison').glob(f'*/{gc.RECORD}'):
+            try:
+                record = json.loads(path.read_text('utf-8'))
+            except (OSError, ValueError):
+                continue
+            if isinstance(record, dict) and record.get('kind') == 'group' and not record.get('observed_only'):
+                count += 1
+        return count
+
+    def save_observed(self):
+        """‘관찰값만 저장 (판정 없음)’: the values read so far as an observation record — named ‘…_관찰값만’, the
+        conclusion sheet opens with the notice, no p · interval · verdict, and the case report marks it so."""
+        if not any(r['level'] != 'na' for r in self.results) or self.busy():
+            return None
+        can_verdict = bool(self.results) and not self.save_block()
+        saved_verdict = self.saved_verdicts()
+        if (can_verdict or saved_verdict) and not messagebox.askyesno(
+                '관찰값만 저장 (판정 없음)',
+                ('지금은 확정 판정을 저장할 수 있습니다.' if can_verdict else
+                 f'이 사례에는 확정 판정 저장이 이미 {saved_verdict}건 있습니다.')
+                + '\n\n‘관찰값만 저장’은 p·신뢰구간·판정 없이 관찰값만 남기는 기록입니다. 확정 판정을 남기려면 '
+                  '‘비교 결과 저장 (Excel)’을 쓰세요. 보고서의 대표 결론은 확정 판정이며, 관찰 기록은 그 옆에 '
+                  '보조로만 표시됩니다.\n\n그래도 관찰값만 저장할까요?', parent=self.frame):
+            self.status.set('관찰값만 저장을 취소했습니다 — 확정 판정은 ‘비교 결과 저장 (Excel)’로 남깁니다.')
+            return None
+        try:
+            folder, _, _ = gc.save_report(self.project, self.entries(), self.items, self.values,
+                                          self.state['names'], self.state['edits'], self.reference,
+                                          self.state.get('deltas', {}), self.state.get('design') or 'unconfirmed',
+                                          observed=True)
+        except (OSError, ValueError) as exc:
+            self.status.set(f'저장 실패 · {exc}')
+            return None
+        self.status.set(f'관찰 기록 저장 · {folder.name} — {gc.OBSERVED_NOTE}. '
+                        '판정은 독립 단위·Δ를 확인한 뒤 ‘비교 결과 저장 (Excel)’로 남깁니다.')
         return folder
 
     def close(self):

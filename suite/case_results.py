@@ -10,6 +10,7 @@ from __future__ import annotations
 import importlib.util
 import io
 import json
+import os
 import re
 import sys
 from collections import OrderedDict
@@ -34,6 +35,9 @@ READING_SHEET = "판독 상태"    # written by the OCR tool: one machine-readab
 ROW_ID = "행 ID"              # in each row of 측정 데이터 (moves with the row), 원본 식별 and 판독 상태
 VALUE_HEADER = re.compile(r"^(?P<name>.+?)\s*\((?P<unit>[^()]+)\)$")
 OCR_TAIL = {"판독상태", "검토 필요 수", "소요시간(초)", "원본 경로"}
+# columns of an OCR export that are about the row, never a measured value — wherever they stand
+OCR_META = OCR_TAIL | {"시료번호", "파일명", "이미지 순번", "데이터 이미지", "측정 이미지", ROW_ID,
+                       "단위", "비고", "오류", "패널", "위치"}
 
 
 def _module(name, folder):
@@ -63,11 +67,22 @@ def verdict_module():
 
 
 def _files(project, tool, pattern):
+    """A tool's saved results: those in the case's results/<tool> folder and those the tool saved elsewhere
+    (a shared folder, …) and registered with the case — the same results ``project.results()`` lists, so the
+    progress, the analysis inputs and the case report all see one set."""
     folder = project.folder / "results" / tool
-    if not folder.is_dir():
-        return []
-    found = [p for p in folder.glob(pattern)
-             if p.is_file() and not any(part.startswith((".", "~$")) for part in p.relative_to(folder).parts)]
+    found = []
+    if folder.is_dir():
+        found = [p for p in folder.glob(pattern)
+                 if p.is_file() and not any(part.startswith((".", "~$")) for part in p.relative_to(folder).parts)]
+    seen = {os.path.normcase(str(p.resolve())) for p in found}
+    for path, owner, _ in project.results():
+        if owner != tool or not path.is_file() or path.name.startswith((".", "~$")) or not path.match(pattern):
+            continue
+        key = os.path.normcase(str(path.resolve()))
+        if key not in seen and not path.resolve().is_relative_to(folder.resolve()):
+            seen.add(key)
+            found.append(path)
     return sorted(found, key=lambda p: (p.stat().st_mtime, p.name))
 
 
@@ -93,13 +108,15 @@ def read_ocr_table(path):
         if "파일명" not in names:
             return [], []
         file_col = names.index("파일명")
+        sample_col = names.index("시료번호") if "시료번호" in names else 0
         id_col = names.index(ROW_ID) if ROW_ID in names else None
-        value_cols = [i for i, name in enumerate(names)
-                      if i > file_col and name not in OCR_TAIL and VALUE_HEADER.match(name)]
+        # every measured-value column, before or after ‘파일명’ (saved with pictures, the values come first, right
+        # beside the picture); only the columns about the row itself are left out
+        value_cols = [i for i, name in enumerate(names) if name not in OCR_META and VALUE_HEADER.match(name)]
         headers = [names[i] for i in value_cols]
         rows = []
         for cells in sheet.iter_rows(min_row=2):
-            first = cells[0].value
+            first = cells[sample_col].value if sample_col < len(cells) else None
             if first is None and cells[file_col].value is None:
                 continue
             if str(first).strip() == "평균":
@@ -482,6 +499,26 @@ def group_comparison_records(project):
     return out
 
 
+def representative_group(groups):
+    """The record that speaks for the many-image comparison: the newest confirmed verdict; an observation record
+    (‘관찰값만 저장’, no verdict) only when there is no confirmed one — a later observation never hides a verdict."""
+    confirmed = [g for g in groups if not g.get("observed_only")]
+    return (confirmed or groups)[-1] if groups else None
+
+
+def later_observations(groups, record):
+    """Observation records saved after the representative verdict (shown beside it, never instead of it)."""
+    if not record or record.get("observed_only"):
+        return []
+    return [g for g in groups if g.get("observed_only")
+            and g["_folder"].stat().st_mtime >= record["_folder"].stat().st_mtime]
+
+
+def observation_note(groups, record):
+    later = later_observations(groups, record)
+    return (f"이후 관찰 기록(판정 없음) {len(later)}건 — 판정이 없어 이 결론을 바꾸지 않음" if later else "")
+
+
 def overlay_records(project):
     """Two images of the same place compared by overlay and paired measurements, oldest first."""
     out = []
@@ -531,7 +568,19 @@ def overlay_summary(record):
     return "두 장 겹쳐 비교 · " + (" · ".join(parts) if parts else "관찰 기록")
 
 
-OVERLAY_HEAD = ["번호", "방향", "정상 A", "불량 B", "차이", "변화율", "비교 불가 사유"]
+def overlay_roles(record):
+    """What A and B are, as saved with the comparison (pair_compare.role_model); a record without it names
+    neither image normal or defective."""
+    roles = record.get("roles") or {}
+    if roles.get("a_label") and roles.get("b_label"):
+        return roles
+    return dict(confirmed=False, a_label="A (역할 미확인)", b_label="B (역할 미확인)", difference="B − A",
+                a_role="역할 미확인", b_role="역할 미확인", title="같은 위치 두 장 비교 (정상·불량 역할 미확인)")
+
+
+def overlay_head(record):
+    r = overlay_roles(record)
+    return ["번호", "방향", r["a_label"], r["b_label"], f"차이 ({r['difference']})", "변화율", "비교 불가 사유"]
 
 
 def overlay_rows(record):
@@ -552,7 +601,7 @@ def overlay_rows(record):
 
 
 LEVEL_LABEL = {"diff": "차이 있음", "equiv": "실무적으로 동등", "unclear": "판단 불가", "hold": "판단 보류", "na": "비교 불가",
-               "pending": "Δ 확인 필요", "nodelta": "Δ 미설정", "design": "설계 미확정 (관찰값만)",
+               "pending": "Δ 확인 필요", "nodelta": "Δ 미설정", "design": "설계 미확정 (관찰값만)", "observed": "관찰 기록(판정 없음)",
                # records saved before 2026-12-09 (p-value only): shown as they were judged then
                "minor": "유의하나 변화 작음(이전 기준)", "trend": "차이 경향(이전 기준)", "same": "이전 기준 판정"}
 GROUP_HEAD = ["순번", "항목", "단위", "정상 평균±편차 (n)", "불량 평균±편차 (n)", "차이 (95% CI)", "검정", "p (보정 후)",
@@ -727,7 +776,9 @@ def case_status(project):
                   (("group", groups[-1:]), ("overlay", overlays[-1:]), ("pair", cmp_records[-1:])) for r in records],
                  key=lambda x: x[0], default=None)
     if newest and newest[1] == "group":
-        summary = groups[-1]["conclusion"].get("headline", "")
+        lead = representative_group(groups)
+        summary = " · ".join(x for x in (lead["conclusion"].get("headline", ""),
+                                         observation_note(groups, lead)) if x)
     elif newest and newest[1] == "overlay":
         summary = overlay_summary(overlays[-1])
     elif cmp_records:
@@ -1064,11 +1115,13 @@ def build_report(project, titles=None, purpose=None):
                 g.set_column(0, 1, 8)
                 g.set_column(2, 3, 18)
                 g.set_column(4, 5, 12)
-                g.write(0, 0, "같은 위치 두 장 비교 (차이 = 불량 B − 정상 A)", h2)
+                roles = overlay_roles(rec)
+                g.write(0, 0, f"{roles['title']} (차이 = {roles['difference']})", h2)
                 g.write(1, 0, "결론 · " + overlay_summary(rec), book.add_format({"bold": True, "font_color": "#A50034"}))
-                g.write(2, 0, f"정상 A {rec['a']['file']} · 불량 B {rec['b']['file']} · {rec.get('note') or ''}", note)
+                g.write(2, 0, f"{roles['a_label']} {rec['a']['file']} · {roles['b_label']} {rec['b']['file']} · "
+                              f"{rec.get('note') or ''}", note)
                 g.set_column(6, 6, 40)
-                for col, name in enumerate(OVERLAY_HEAD):
+                for col, name in enumerate(overlay_head(rec)):
                     g.write(4, col, name, head)
                 rows = overlay_rows(rec)
                 for r_i, values in enumerate(rows, 5):
@@ -1089,14 +1142,16 @@ def build_report(project, titles=None, purpose=None):
             # 5b. normal vs defect over many images
             if groups:
                 g = book.add_worksheet("정상·불량 여러장 비교")
-                rec = groups[-1]
+                rec = representative_group(groups)
+                later = observation_note(groups, rec)
                 g.set_column(0, 0, 6)
                 g.set_column(1, 1, 16)
                 g.set_column(2, 2, 6)
                 g.set_column(3, 4, 22)
                 g.set_column(5, 7, 10)
                 g.set_column(8, 8, 14)
-                g.write(0, 0, "정상부 vs 불량부 측정값 비교 (여러 장, 차이 = 불량 − 정상)", h2)
+                g.write(0, 0, "정상부 vs 불량부 측정값 비교 (여러 장, 차이 = 불량 − 정상)"
+                        + (f" · {later}" if later else ""), h2)
                 g.write(1, 0, "결론 · " + rec["conclusion"].get("headline", ""),
                         book.add_format({"bold": True, "font_color": "#A50034"}))
                 n = {side: sum(1 for i in rec.get("images") or [] if i.get("side") == side) for side in ("normal", "defect")}

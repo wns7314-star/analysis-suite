@@ -347,8 +347,10 @@ def build_pptx(project, titles=None, purpose=None):
     if overlays:
         rec = overlays[-1]
         rows = cr.overlay_rows(rec)
-        s = deck.slide("같은 위치 정상·불량 두 장 비교",
-                       f"정상 A {rec['a']['file']}와 불량 B {rec['b']['file']}를 겹쳐 차이를 보고 같은 부분을 측정",
+        roles = cr.overlay_roles(rec)
+        s = deck.slide(roles["title"],
+                       f"{roles['a_label']} {rec['a']['file']}와 {roles['b_label']} {rec['b']['file']}를 겹쳐 차이"
+                       f"({roles['difference']})를 보고 같은 부분을 측정",
                        cr.overlay_summary(rec) + (f" · {rec['note']}" if rec.get("note") else ""))
         table_h = Inches(0.32) * (min(len(rows), 5) + 1) if rows else 0
         note_h = Inches(0.3) if len(rows) > 5 else 0
@@ -359,7 +361,7 @@ def build_pptx(project, titles=None, purpose=None):
             if picture.is_file():
                 _picture(s, str(picture), MARGIN + i * (half + int(Inches(0.2))), BODY_TOP, half, pic_h)
         if rows:
-            _table(s, MARGIN, SLIDE_H - Inches(0.45) - note_h - table_h, BODY_W, cr.OVERLAY_HEAD,
+            _table(s, MARGIN, SLIDE_H - Inches(0.45) - note_h - table_h, BODY_W, cr.overlay_head(rec),
                    rows[:5], widths=[0.6, 1.3, 1.6, 1.6, 1.0, 0.9, 3.0], size=10)
         if len(rows) > 5:
             _text(s, MARGIN, SLIDE_H - Inches(0.45) - note_h + Inches(0.04), BODY_W, Inches(0.26),
@@ -367,15 +369,17 @@ def build_pptx(project, titles=None, purpose=None):
             pages = math.ceil(len(rows) / 12)
             for page, chunk in _chunks(rows, 12):
                 s = deck.slide("같은 위치 두 장 비교 · 측정값 전체" + (f" ({page + 1}/{pages})" if pages > 1 else ""),
-                               f"정상 A {rec['a']['file']} · 불량 B {rec['b']['file']} · 측정 {len(rows)}개 모두",
+                               f"{roles['a_label']} {rec['a']['file']} · {roles['b_label']} {rec['b']['file']} · "
+                               f"측정 {len(rows)}개 모두",
                                cr.overlay_summary(rec))
-                _table(s, MARGIN, BODY_TOP, BODY_W, cr.OVERLAY_HEAD, chunk,
+                _table(s, MARGIN, BODY_TOP, BODY_W, cr.overlay_head(rec), chunk,
                        widths=[0.6, 1.3, 1.6, 1.6, 1.0, 0.9, 3.0], size=10)
 
     # 5b. normal vs defect over many images
     groups = cr.group_comparison_records(project)
     if groups:
-        rec = groups[-1]
+        rec = cr.representative_group(groups)
+        later = cr.observation_note(groups, rec)
         rows = cr.group_rows(rec)
         n = {side: sum(1 for i in rec.get("images") or [] if i.get("side") == side) for side in ("normal", "defect")}
         for page, chunk in _chunks(rows, 6):
@@ -386,7 +390,8 @@ def build_pptx(project, titles=None, purpose=None):
                            + " · " + ((rec.get("design") or {}).get("state") or "분석 상태 기록 없음")
                            + " · 집계 단위 " + ((rec.get("design") or {}).get("unit_of_analysis") or "기록 없음")
                            + " · " + ((rec.get("design") or {}).get("n_meaning") or "")
-                           + " · " + (rec["conclusion"].get("glossed") or rec["conclusion"].get("headline", "")),
+                           + " · " + (rec["conclusion"].get("glossed") or rec["conclusion"].get("headline", ""))
+                           + (f" · {later}" if later else ""),
                            (f"{rec['conclusion']['plain']} — {rec['conclusion'].get('why', '')}"
                             if rec["conclusion"].get("plain") else rec["conclusion"].get("headline", "")))
             table_h = Inches(0.34) * (len(chunk) + 1)

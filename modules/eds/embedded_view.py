@@ -16,15 +16,6 @@ MARKS = {}
 
 
 
-def stop_helpers():
-    """Stop the OCR helper process before this process ends (it would keep the log file open)."""
-    service = sys.modules.get('ocr_service')
-    if service is not None:
-        try:
-            service.SERVICE.close()
-        except Exception:
-            pass
-
 def log(message):
     """One line in the tool's diagnostic log (stderr is redirected to it)."""
     sys.stderr.write(f"[EDS 화면 {time.strftime('%H:%M:%S')} +{time.monotonic() - START:.1f}초] {message}\n")
@@ -295,5 +286,4 @@ def run(parent_id, context, serve):
     # committed by the server, so leave directly.
     sys.stdout.flush()
     sys.stderr.flush()
-    stop_helpers()
     os._exit(result)

@@ -278,3 +278,182 @@ class SimpleExcelTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)
+
+
+class FieldFixes(unittest.TestCase):
+    """2026-12-10 회사 PC 실제 시험에서 나온 결함 (T1·T2·T3·T6)."""
+
+    @classmethod
+    def setUpClass(cls):
+        cls.engine = RapidOCREngine()
+
+    def scan(self, image, name):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / f"{name}.png"
+            image.save(path)
+            result = scan_image(ImageIdentity(path, "1", 1), self.engine)
+        self.assertFalse(result.error, result.error)
+        return result
+
+    @staticmethod
+    def report(result):
+        return [(d.value_text, d.unit, d.box.as_tuple(), d.included, d.review_required, d.note) for d in result.detections]
+
+    def test_t1_excel_keeps_the_original_pixels(self):
+        """T1: 셀 크기에만 맞춰 넣고 그림 자체는 원본 해상도 그대로 (2000×1500)."""
+        import io as _io
+        with tempfile.TemporaryDirectory() as tmp:
+            results = SimpleExcelTests().results()
+            for i, r in enumerate(results):
+                r.path = Path(tmp) / r.path.name
+                pixels = np.zeros((1500, 2000, 3), np.uint8)
+                pixels[..., 0] = np.linspace(0, 255, 2000, dtype=np.uint8)[None, :]
+                pixels[..., 1] = np.linspace(0, 255, 1500, dtype=np.uint8)[:, None]
+                pixels[..., 2] = 80 * i
+                Image.fromarray(pixels).save(r.path)
+            p = Path(tmp) / "big.xlsx"
+            export_excel(results, p, image_cell=(17.0, 80.0))
+            verify_xlsx(p)
+            with zipfile.ZipFile(p) as z:
+                sizes = [Image.open(_io.BytesIO(z.read(n))).size for n in z.namelist() if n.startswith("xl/media/")]
+                drawing = z.read("xl/drawings/drawing1.xml").decode()
+        self.assertEqual(sizes, [(2000, 1500), (2000, 1500)])
+        self.assertEqual(drawing.count("<xdr:twoCellAnchor>"), 2)     # still fills its own cell
+
+    def test_t2_black_info_bar_at_the_bottom_is_left_out(self):
+        """T2: 하단 약 8% 검정 정보 바의 흰 글씨는 기본 제외·검토, 위쪽 측정값은 그대로."""
+        image = Image.new("RGB", (1000, 600), (85, 85, 85))
+        draw = ImageDraw.Draw(image)
+        green = (20, 240, 20)
+        draw.line((350, 240, 650, 240), fill=green, width=2)
+        draw.line((350, 230, 350, 250), fill=green, width=2)
+        draw.line((650, 230, 650, 250), fill=green, width=2)
+        draw.text((410, 207), "123.4 nm", font=test_font(22), fill=green)
+        draw.rectangle((0, 552, 999, 599), fill=(0, 0, 0))
+        draw.text((40, 562), "500 nm", font=test_font(22), fill=(255, 255, 255))
+        draw.text((620, 562), "2026/12/10 15:44", font=test_font(22), fill=(255, 255, 255))
+        result = self.scan(image, "info_bar")
+        top = [d for d in result.detections if d.box.y2 < 552]
+        bar = [d for d in result.detections if d.box.cy >= 552]
+        self.assertEqual([(d.value_text, d.unit, d.included) for d in top], [("123.4", "nm", True)], self.report(result))
+        self.assertTrue(bar, self.report(result))
+        for d in bar:
+            self.assertFalse(d.included, self.report(result))
+            self.assertTrue(d.review_required)
+            self.assertIn("하단 정보 바 — 기본 제외", d.note)
+
+    def saved(self, image, name):
+        """Read through the product path and save to Excel: (result, numbers in the measurement sheet, hashes)."""
+        import hashlib
+        from openpyxl import load_workbook
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / f"{name}.png"
+            image.save(path)
+            before = hashlib.sha256(path.read_bytes()).hexdigest()
+            result = scan_image(ImageIdentity(path, "1", 1), self.engine)
+            self.assertFalse(result.error, result.error)
+            out = Path(tmp) / f"{name}.xlsx"
+            export_excel([result], out, image_cell=(17.0, 80.0))
+            verify_xlsx(out)
+            sheet = load_workbook(out).worksheets[0]
+            numbers = sorted(c.value for row in sheet.iter_rows(min_row=2, max_row=2) for c in row
+                             if isinstance(c.value, (int, float)))
+            after = hashlib.sha256(path.read_bytes()).hexdigest()
+        return result, numbers, (before, after, result.source_sha256)
+
+    def test_t2_dark_sample_is_not_an_info_bar(self):
+        """T2 대조: 정보 바·경계 없는 어두운 시료 사진의 밝은 라벨(위 80.0 nm, 아래 123.4 nm)은 둘 다 Excel 숫자로 남음."""
+        rng = np.random.default_rng(7)
+        pixels = np.clip(28 + rng.normal(0, 6, (600, 1000, 1)), 0, 255).astype(np.uint8).repeat(3, axis=2)
+        image = Image.fromarray(pixels)
+        draw = ImageDraw.Draw(image)
+        draw.text((420, 80), "80.0 nm", font=test_font(22), fill=(235, 235, 235))
+        draw.text((420, 560), "123.4 nm", font=test_font(22), fill=(235, 235, 235))
+        result, numbers, (before, after, read) = self.saved(image, "dark_sample")
+        self.assertEqual(numbers, [80.0, 123.4], self.report(result))
+        self.assertTrue(all(d.included for d in result.detections if d.value_text), self.report(result))
+        self.assertFalse(any("정보 바" in d.note for d in result.detections), self.report(result))
+        self.assertEqual((before, after), (read, read))                    # the original is untouched
+
+    def test_t2_real_info_bar_in_the_saved_excel(self):
+        """T2 (Excel): 실제 검정 정보 바의 흰 글씨는 Excel 숫자에서 빠지고, 바 위 측정값은 남고, 바에 걸친 라벨은 검토로 남음."""
+        image = Image.new("RGB", (1000, 600), (85, 85, 85))
+        draw = ImageDraw.Draw(image)
+        draw.text((410, 207), "123.4 nm", font=test_font(22), fill=(235, 235, 235))
+        draw.rectangle((0, 552, 999, 599), fill=(0, 0, 0))
+        draw.text((40, 562), "500 nm", font=test_font(22), fill=(255, 255, 255))
+        draw.text((620, 562), "2026/12/10 15:44", font=test_font(22), fill=(255, 255, 255))
+        draw.text((760, 540), "67.8 nm", font=test_font(22), fill=(255, 255, 255))      # half on the bar
+        result, numbers, (before, after, read) = self.saved(image, "info_bar_excel")
+        self.assertIn(123.4, numbers, self.report(result))
+        self.assertNotIn(500, numbers, self.report(result))
+        straddle = [d for d in result.detections if (d.value_text, d.unit) == ("67.8", "nm")]
+        self.assertTrue(straddle, self.report(result))
+        self.assertTrue(all(d.review_required and "하단 정보 바와 겹침" in d.note for d in straddle), self.report(result))
+        self.assertEqual((before, after), (read, read))
+
+    def test_t3_lines_are_never_read_as_values(self):
+        """T3: 초록 세로 측정바(200×3)와 3점 꺾인 각도선은 값이 아님, 따로 쓴 45.6 nm만 포함."""
+        image = Image.new("RGB", (1000, 600), (85, 85, 85))
+        draw = ImageDraw.Draw(image)
+        green = (20, 240, 20)
+        draw.rectangle((150, 150, 152, 349), fill=green)                 # vertical bar 3 px × 200 px
+        draw.line([(420, 420), (520, 300), (640, 430)], fill=green, width=3)   # an angle's three points
+        draw.text((700, 120), "45.6 nm", font=test_font(22), fill=(235, 235, 235))
+        result = self.scan(image, "lines")
+        included = [(d.value_text, d.unit) for d in result.included_detections]
+        self.assertEqual(included, [("45.6", "nm")], self.report(result))
+        for d in result.detections:
+            if (d.value_text, d.unit) != ("45.6", "nm"):
+                self.assertFalse(d.included, self.report(result))
+
+    def left_edge_image(self):
+        from PIL import ImageFilter
+        image = Image.new("RGB", (1000, 600), (150, 150, 150))
+        ImageDraw.Draw(image).text((0, 300), "123.4 nm", font=test_font(16), fill=(172, 172, 172))
+        return image.filter(ImageFilter.GaussianBlur(0.8))
+
+    def test_t6_left_edge_value_keeps_its_first_digit(self):
+        """T6: x=0에 붙은 저대비·흐린 123.4 nm이 23.4 nm로 잘리지 않음 (OCR 도구와 그룹 비교 모두)."""
+        result = self.scan(self.left_edge_image(), "left_edge")
+        found = [(d.value_text, d.unit) for d in result.included_detections]
+        self.assertIn(("123.4", "nm"), found, self.report(result))
+        self.assertNotIn(("23.4", "nm"), found, self.report(result))
+        import sys
+        sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "comparison"))
+        import group_compare
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "left_edge.png"
+            self.left_edge_image().save(path)
+            read = group_compare.scan(path, self.engine)
+        values = [(d["text"], d["unit"]) for d in read["detections"] if d["included"]]
+        self.assertIn(("123.4", "nm"), values, read)
+        self.assertNotIn(("23.4", "nm"), values, read)
+
+    def test_t6_leading_digit_conflict_is_never_settled_quietly(self):
+        """T6: 같은 자리·같은 단위에서 앞자리만 다른 두 판독(23.4 / 123.4)은 어느 순서로 와도 긴 쪽을 보이고 확인 필요."""
+        for first, second in (("23.4", "123.4"), ("123.4", "23.4")):
+            with self.subTest(first=first):
+                result = ImageScanResult(Path("edge.png"), "1", 1, 1000, 600)
+                boxes = {"23.4": Box(9, 300, 60, 18), "123.4": Box(0, 300, 69, 18)}
+                _merge_full_image_attempts(result, [(boxes[v], OCRAttempt(v + " nm", .95, "contrast", v, "nm"))
+                                                    for v in (first, second)])
+                self.assertEqual(len(result.detections), 1)
+                d = result.detections[0]
+                self.assertEqual((d.value_text, d.unit), ("123.4", "nm"))
+                self.assertTrue(d.review_required)
+                self.assertIn("앞자리 불일치 — 확인 필요", d.note)
+
+    def test_t6_shifted_grid_puts_every_tile_edge_inside_another_tile(self):
+        """T6: 두 번째 타일 격자(약 side/2 이동) — 첫 격자의 안쪽 경계는 모두 다른 타일의 안쪽(그림을 자르는 타일 경계에서 side/4 이상)에 들어감."""
+        from measurement_ocr_v2 import detection_tiles
+        for width, height, side in ((1000, 600, 640), (2000, 1500, 640), (2000, 1500, 480)):
+            tiles = detection_tiles(width, height, side)
+            first = search_tiles(width, height, side=side)
+            self.assertTrue(set((t.x, t.y, t.w, t.h) for t in first) <= set((t.x, t.y, t.w, t.h) for t in tiles))
+            edges = {t.x for t in first if t.x > 0} | {t.x2 for t in first if t.x2 < width}
+            for x in edges:
+                # well inside a tile: at least side/4 from any tile border that cuts the picture (the picture's own
+                # border cuts nothing)
+                self.assertTrue(any((t.x == 0 or t.x + side // 4 <= x) and (t.x2 == width or x <= t.x2 - side // 4)
+                                    for t in tiles), (width, side, x))

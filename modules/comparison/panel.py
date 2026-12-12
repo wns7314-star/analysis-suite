@@ -26,6 +26,8 @@ class Comparison:
         self.tabs.add(pair_tab,text='두 장 겹쳐 비교 (같은 위치)')
         self.group=GroupPanel(group_tab,project)
         self.pair=PairPanel(pair_tab,project)
+        # the two-image tab picks its images from the roles set in the first tab: look again when it is shown
+        self.tabs.bind('<<NotebookTabChanged>>',lambda _e:self.pair.panel_shown() if self.tabs.index('current')==1 else None)
 
     @property
     def worker(self):

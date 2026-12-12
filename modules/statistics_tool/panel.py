@@ -322,9 +322,7 @@ class App:
         self.source_change()
         self.question.set(AUTO)
         self.question_changed()
-        self.run()  # reads the table; the user then presses '분석 요청'
-        if self.busy:
-            self.status.set("예제(정상·불량 CD 비교)를 읽는 중… 다 읽으면 ‘분석 요청’을 누르세요.")
+        self.run()  # reads the table and analyses it
 
     # ----- simple settings -------------------------------------------------
     def _build_simple(self):
@@ -358,11 +356,30 @@ class App:
         ttk.Label(spec, text="상한").pack(side="left")
         ttk.Entry(spec, textvariable=self.var["USL"], width=9).pack(side="left", padx=(4, 14))
         ttk.Label(spec, text="실무 임계값 Δ ±").pack(side="left")
-        ttk.Entry(spec, textvariable=self.var["delta"], width=7).pack(side="left", padx=(4, 14))
-        ttk.Checkbutton(spec, text="각 행이 서로 다른 시료 (같은 시료를 반복 측정한 값이 아님)",
-                        variable=self.var["independent"], command=self.invalidate_result).pack(side="left")
+        ttk.Entry(spec, textvariable=self.var["delta"], width=7).pack(side="left", padx=(4, 4))
+        self.suggest_button = ttk.Button(spec, text="제안값으로 다시 분석", command=self.run_with_suggestion)
+        self.suggest_button.pack(side="left", padx=(0, 14))
+        # the design checkboxes each on a line of their own: on one line with the spec they ran past the default
+        # window (1320 px), and even side by side Windows fonts squeezed the second one — the only way to a paired
+        # analysis must always be seen and clicked
+        design = ttk.Frame(f)
+        design.grid(row=3, column=0, columnspan=4, sticky="w", pady=(4, 0))
+        self.design_row = design
+        ttk.Checkbutton(design, text="각 행이 서로 다른 시료 (같은 시료를 반복 측정한 값이 아님)",
+                        variable=self.var["independent"], command=self.invalidate_result).pack(side="top", anchor="w")
+        self.var["paired"] = tk.BooleanVar(f)
+        ttk.Checkbutton(design, text="같은 패널을 정상·불량으로 짝지어 측정함 (대응 분석)",
+                        variable=self.var["paired"], command=self.pairing_changed).pack(side="top", anchor="w",
+                                                                                        pady=(2, 0))
+        self.delta_help = ttk.Label(
+            f, foreground=theme.MUTED, justify="left",
+            text="Δ(실무 임계값): 이만큼 이내의 차이는 실무상 같은 것으로 봅니다 (예: 공정 규격 폭, 측정 반복성). "
+                 "비우면 기준 평균의 5%를 제안하지만 제안값만으로는 판정하지 않습니다 — "
+                 "값을 넣거나 ‘제안값으로 다시 분석’을 누르면 그 Δ로 판정합니다.")
+        self.delta_help.grid(row=4, column=0, columnspan=4, sticky="w", pady=(4, 0))
+        f.bind("<Configure>", lambda e: self.delta_help.configure(wraplength=max(300, e.width - 20)), add="+")
         ttk.Checkbutton(f, text="고급 설정 보기 (시트·헤더·열 역할·필터·통계 옵션)", variable=self.show_advanced,
-                        command=self.toggle_advanced).grid(row=3, column=0, columnspan=4, sticky="w", pady=(8, 0))
+                        command=self.toggle_advanced).grid(row=5, column=0, columnspan=4, sticky="w", pady=(8, 0))
 
     def toggle_advanced(self):
         if self.show_advanced.get():
@@ -398,6 +415,7 @@ class App:
         else:
             self.var["mode"].set(mode)
             self.var["reference"].set("정상" if mode == PAIR else "")
+            self.apply_pairing()
         self.sync_simple()
         self.invalidate_result()
 
@@ -570,7 +588,7 @@ class App:
         self.runbutton.configure(state="normal")
         self.status.set("현재 요청을 취소했습니다.")
 
-    def load(self):
+    def load(self, then=None):
         paths = self.files.get(self.source.get(), [])
         if not paths:
             self.status.set("측정 파일을 먼저 등록하세요.")
@@ -594,12 +612,15 @@ class App:
                 if paths[0].suffix.lower() == ".json"
                 else read_table(paths[0], names, *params, decimal=decimal)
             ),
-            self.loaded,
-            "데이터 구조를 읽고 있습니다…",
+            (lambda t: (self.loaded(t), then and then())) if then else self.loaded,
+            "데이터 구조를 읽고 있습니다…" + (" 다 읽으면 바로 분석합니다." if then else ""),
         )
 
     def loaded(self, t):
         self.guard = True
+        self.pair_key, self.verified_pair_key = NONE, ""
+        if "paired" in self.var:
+            self.var["paired"].set(False)
         self.table = t
         self.filters = {}
         self.roles = {}
@@ -627,17 +648,15 @@ class App:
         self.var["mode"].set(DIST)
         self.var["correlation"].set("Pearson")
         self.var["unitcol"].set(first("단위"))
-        self.var["id"].set(
-            next(
-                (k for k in t.columns if any(s in k.casefold() for s in ("panel", "패널", "시료번호"))),
-                NONE,
-            )
-        )
+        # A panel/sample number or a record's pair ID is only a candidate pairing key: normal and defect may
+        # reuse the same numbers for different panels, and a record that set two items side by side does not say
+        # one panel was measured twice.  It pairs only when the user confirms the paired design (the check in
+        # data_stats.paired_design, which every analysis goes through).
+        self.pair_key = ("쌍 ID" if "쌍 ID" in t.columns and any(r.get("쌍 ID") for r in t.rows) else next(
+            (k for k in t.columns if any(s in k.casefold() for s in ("panel", "패널", "시료번호"))), NONE))
+        self.var["id"].set(NONE)
         self.var["lot"].set(next((k for k in t.columns if "lot" in k.lower()), NONE))
         self.recommend()
-        if "쌍 ID" in t.columns and any(r.get("쌍 ID") for r in t.rows):
-            self.var["id"].set("쌍 ID")
-            self.var["reference"].set("정상")
         self.question.set(AUTO)
         self.question_hint.configure(text=QUESTIONS[0][2])
         self.sync_simple()
@@ -658,9 +677,42 @@ class App:
         for y in ys:
             self.ybox.selection_set(self.table.columns.index(y))
         self.var["unit"].set(heading_unit(ys[0]) if len(ys) == 1 else "")
+        self.apply_pairing()
         self.invalidate_result()
         if not self.guard:
             self.status.set("추천을 적용했습니다. Y·X와 시료 단위를 확인한 뒤 분석을 요청하세요.")
+
+    def apply_pairing(self):
+        """A paired analysis only with a confirmed design (the box ‘같은 패널을 … 짝지어 측정함’) or pairs from this
+        program's own records.  Otherwise normal/defect are compared as groups, and only as far as the design
+        allows (descriptive statistics until the units are confirmed independent)."""
+        if getattr(self, "table", None) is None:
+            return
+        mode = self.var["mode"].get()
+        confirmed = bool(self.var.get("paired") and self.var["paired"].get())
+        key = getattr(self, "pair_key", NONE) if confirmed else ""
+        if mode != PAIR and not confirmed:
+            return
+        if key and key != NONE and confirmed:
+            self.var["mode"].set(PAIR)
+            self.var["id"].set(key)
+            self.var["reference"].set("정상")
+            return
+        if mode == PAIR or confirmed:
+            self.var["mode"].set(GROUP)
+            self.var["id"].set(NONE)
+            self.var["reference"].set("정상")
+            if confirmed:
+                self.var["paired"].set(False)
+                self.status.set("대응 키(패널 번호) 열이 없어 대응 분석을 할 수 없습니다. 열 역할에서 패널 번호 열을 지정하세요.")
+
+    def pairing_changed(self):
+        if not self.var["paired"].get() and self.var["mode"].get() == PAIR:
+            self.var["mode"].set(GROUP)
+            self.var["id"].set(NONE)
+        self.apply_pairing()
+        self.sync_simple()
+        self.invalidate_result()
 
     def column_selected(self, *_):
         if not self.cols.selection() or self.table is None:
@@ -709,7 +761,8 @@ class App:
         if self.busy:
             return
         if self.table is None:
-            self.load()
+            # one press: read the table, then analyse it (the settings read from it are used as they come)
+            self.load(then=self.run)
             return
         try:
             c = self.config()
@@ -727,6 +780,25 @@ class App:
             return r, kind, render(r, kind)
 
         self.job(work, self.show, "측정 단위에 따라 통계·차트·검증 결과를 계산합니다…")
+
+    def run_with_suggestion(self):
+        """Put the suggested Δ (5 % of the reference mean, shown with the last result) into the Δ box and analyse
+        again: the user's press confirms it, so the comparison is judged with it."""
+        test = (self.result or {}).get("test") or {}
+        if test.get("delta") is None or test.get("delta_confirmed"):
+            if self.result is None:
+                self.status.set("먼저 ‘분석 요청’을 누르세요. 결과와 함께 제안값이 나옵니다.")
+            else:
+                self.status.set("제안할 Δ가 없습니다 (정상·불량처럼 두 조건을 비교하는 분석에서만 제안합니다)."
+                                if test.get("delta") is None else "Δ가 이미 확인된 값입니다.")
+            return
+        try:
+            from data_stats import unit as unit_of
+            factor = unit_of(self.var["unit"].get())[1] if self.var["unit"].get() else 1.0
+        except Exception:
+            factor = 1.0
+        self.var["delta"].set(f"{test['delta'] / (factor or 1.0):.6g}")
+        self.run()
 
     @staticmethod
     def set_text(w, s):

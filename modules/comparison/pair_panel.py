@@ -1,10 +1,11 @@
 """Screen: two images of the same place — line up, overlay, difference, measure the same features."""
 from __future__ import annotations
 
+import os
 import threading
 import tkinter as tk
 from pathlib import Path
-from tkinter import filedialog, ttk
+from tkinter import filedialog, messagebox, ttk
 
 import numpy as np
 from PIL import Image, ImageDraw, ImageTk
@@ -18,6 +19,9 @@ from suite import theme
 MODES = ('나란히', '겹쳐 보기', '밀어 보기', '차이 강조')
 COLOR = {'a': '#19b39a', 'b': '#ff8a3d'}
 SLIDER = {'겹쳐 보기': ('불량 B 비율', 50), '밀어 보기': ('경계 위치', 50), '차이 강조': ('차이 기준(밝기)', 30)}
+
+
+SIDE_TAG = {'normal': '[정상] ', 'defect': '[불량] '}
 
 
 class View:
@@ -74,8 +78,16 @@ class PairPanel:
         top = ttk.Frame(page)
         top.pack(fill='x', pady=(0, 4))
         self.pickers = {}
+        self.titles = {}
+        # Who owns each slot's image: 'auto' (picked by the program, replaced while no work is done on it) or
+        # 'user' (picked by the user — never replaced automatically).  All choosing goes through select().
+        self.owner = {'a': 'auto', 'b': 'auto'}
+        self.roles = {'a': None, 'b': None}        # the real role of the image in each slot, from ‘여러 장 비교’
+        self.model = pc.role_model(None)
+        self.note_roles = ''
         for side, title in (('a', '정상부 A'), ('b', '불량부 B')):
-            ttk.Label(top, text=title, foreground=COLOR[side]).pack(side='left', padx=(0 if side == 'a' else 10, 4))
+            self.titles[side] = ttk.Label(top, text=title, foreground=COLOR[side])
+            self.titles[side].pack(side='left', padx=(0 if side == 'a' else 10, 4))
             box = ttk.Combobox(top, state='readonly', width=26)
             box.pack(side='left')
             box.bind('<<ComboboxSelected>>', lambda _e, s=side: self.choose(s))
@@ -114,7 +126,8 @@ class PairPanel:
         note.pack(fill='x', pady=(0, 6))
         ttk.Label(note, text='관찰 내용').pack(side='left')
         ttk.Entry(note, textvariable=self.note).pack(side='left', fill='x', expand=True, padx=(4, 0))
-        box = ttk.LabelFrame(side, text='같은 위치 측정 · 정상 A vs 불량 B', padding=6)
+        box = ttk.LabelFrame(side, text='같은 위치 측정 · A vs B', padding=6)
+        self.measure_box = box
         box.pack(fill='both', expand=True)
         ttk.Label(box, text='‘나란히’에서 A와 B에 같은 부분을 두 점씩 찍으면 번호대로 짝지어 비교합니다.',
                   wraplength=330, foreground=theme.MUTED).pack(anchor='w')
@@ -146,18 +159,100 @@ class PairPanel:
     def panel_shown(self):
         self.records, _ = read_records(self.project)
         self.files = [p for p in self.project.inputs() if p.suffix.lower() in FORMATS and p.is_file()]
-        names = [f'{i + 1}. {p.name}' for i, p in enumerate(self.files)]
+        sides = self.file_sides()
+        names = [f"{SIDE_TAG.get(sides[i], '')}{i + 1}. {p.name}" for i, p in enumerate(self.files)]
         for side, box in self.pickers.items():
             box.configure(values=names)
             current = getattr(self, side)
             if current and current.path in self.files:
                 box.current(self.files.index(current.path))
-        if self.a is None and self.b is None and len(self.files) >= 2:
-            self.pickers['a'].current(0)
-            self.pickers['b'].current(1)
-            self.load('a', self.files[0], align=False)
-            self.load('b', self.files[1])
+        if len(self.files) >= 2:
+            self.auto_choose(sides)
+        self.show_roles(sides)
         self.refresh()
+
+    def work_started(self):
+        """Measured lines or points being placed: the images are in use."""
+        return bool(self.rows or any(self.pending.values()))
+
+    def select(self, side, index, owner):
+        """The one way an image gets into a slot."""
+        self.owner[side] = owner
+        self.pickers[side].current(index)
+        self.load(side, self.files[index], align=side == 'b' and self.a is not None)
+
+    def auto_choose(self, sides):
+        """The images the program picks for A and B, worked out again each time the tab is shown (the roles may
+        have been set in ‘여러 장 비교’ meanwhile).  A slot the user picked stays as picked.  With both roles known:
+        A = the first normal image, B = the first defect image.  Otherwise two different images, and their
+        roles stay ‘미확인’."""
+        index = {side: (self.files.index(getattr(self, side).path)
+                        if getattr(self, side) and getattr(self, side).path in self.files else None) for side in 'ab'}
+        want = dict(index)
+        normal = next((i for i, s in enumerate(sides) if s == 'normal'), None)
+        defect = next((i for i, s in enumerate(sides) if s == 'defect'), None)
+        auto = {side: self.owner[side] == 'auto' for side in 'ab'}
+        if auto['a']:
+            want['a'] = normal if normal is not None else next(
+                (i for i, s in enumerate(sides) if s != 'defect' and (auto['b'] or i != index['b'])), 0)
+        if auto['b']:
+            want['b'] = defect if defect is not None and defect != want['a'] else next(
+                (i for i, s in enumerate(sides) if i != want['a'] and s != 'normal'),
+                next(i for i in range(len(self.files)) if i != want['a']))
+        if want['a'] == want['b']:                 # never the same image on both sides
+            free = 'b' if auto['b'] else 'a'
+            want[free] = next(i for i in range(len(self.files)) if i != want['b' if free == 'a' else 'a'])
+        change = [side for side in ('a', 'b') if want[side] != index[side]]
+        if not change:
+            return
+        if self.work_started() and None not in (index['a'], index['b']):
+            # measured already: the points belong to these images — keep them unless the user says to change
+            names = ' · '.join(f"{side.upper()} {self.files[index[side]].name} → {self.files[want[side]].name}"
+                               for side in change)
+            if not messagebox.askyesno('정상·불량 이미지 바꾸기',
+                                       f"‘여러 장 비교’의 정상·불량 지정에 맞춰 이미지를 바꿀까요?\n{names}\n"
+                                       f"바꾸면 바뀐 쪽에 찍은 측정점이 지워집니다. ‘아니요’를 누르면 지금 이미지와 측정이 그대로 남습니다.",
+                                       parent=self.frame):
+                for side in change:
+                    self.owner[side] = 'user'      # kept by the user's answer: not asked again
+                return
+        for side in change:
+            self.select(side, want[side], 'auto')
+
+    def show_roles(self, sides):
+        """Name each slot by the role its image really has (pc.role_model): ‘정상 A’ / ‘불량 B’ only when ‘여러 장
+        비교’ says so; the difference is ‘불량 B − 정상 A’ only for A normal and B defect, otherwise ‘B − A’."""
+        for side in ('a', 'b'):
+            picture = getattr(self, side)
+            self.roles[side] = (sides[self.files.index(picture.path)]
+                                if picture is not None and picture.path in self.files else None)
+        self.model = m = pc.role_model(self.roles)
+        for side in ('a', 'b'):
+            self.titles[side].configure(text=m[side + '_label'])
+        self.table.heading('a', text=m['a_label'])
+        self.table.heading('b', text=m['b_label'])
+        self.table.heading('diff', text=f"차이 {m['difference'].replace(' ', '')}")
+        self.measure_box.configure(text=f"같은 위치 측정 · {m['a_label']} vs {m['b_label']}")
+        if self.a and self.b and not (self.roles['a'] == 'normal' and self.roles['b'] == 'defect'):
+            self.note_roles = ('A·B의 정상/불량 역할이 확인되지 않았습니다 — ‘여러 장 측정값 비교’ 탭에서 정상부·불량부를 '
+                               '지정하거나 확인한 뒤 저장하세요.')
+        else:
+            self.note_roles = ''
+
+    def file_sides(self):
+        """'normal' / 'defect' / None for each image, from the normal/defect lists of ‘여러 장 비교’."""
+        try:
+            import group_compare as gc
+            entries = gc.load_state(self.project).get('entries', [])
+        except Exception:
+            entries = []
+        known = {}
+        for e in entries:
+            try:
+                known.setdefault(os.path.normcase(str(Path(e['path']).resolve())), e['side'])
+            except (KeyError, OSError, TypeError):
+                continue
+        return [known.get(os.path.normcase(str(p.resolve()))) for p in self.files]
 
     def add(self):
         files = filedialog.askopenfilenames(filetypes=[('현미경 이미지', ' '.join('*' + s for s in sorted(FORMATS))), ('모든 파일', '*')])
@@ -168,7 +263,8 @@ class PairPanel:
     def choose(self, side):
         n = self.pickers[side].current()
         if 0 <= n < len(self.files):
-            self.load(side, self.files[n])
+            self.select(side, n, 'user')            # the user's pick: kept, never replaced automatically
+            self.show_roles(self.file_sides())
 
     def load(self, side, path, align=True):
         try:
@@ -204,6 +300,7 @@ class PairPanel:
                 box.append(None)
         worker = threading.Thread(target=work, daemon=True)
         worker.start()
+        self.workers = [w for w in getattr(self, 'workers', []) if w.is_alive()] + [worker]
 
         def wait():  # Tk only on its own thread: look for the answer from here
             if worker.is_alive():
@@ -451,7 +548,7 @@ class PairPanel:
             self.keep_status = True
             self.status.set(f'#{self.rows.index(row) + 1} 측정 · ' +
                             (f'이제 {other}에서 같은 부분을 두 점으로 찍으세요.' if getattr(row, 'b' if name == 'a' else 'a') is None
-                             else '정상 A와 불량 B 값을 비교했습니다.'))
+                             else f"{self.model['a_label']}와 {self.model['b_label']} 값을 비교했습니다."))
         self.refresh()
         self.keep_status = False
 
@@ -571,7 +668,7 @@ class PairPanel:
         t.selection_set([k for k in keep if t.exists(k)])
         for side in ('a', 'b'):
             picture = getattr(self, side)
-            name = '정상 A' if side == 'a' else '불량 B'
+            name = self.model[side + '_label']
             self.info[side].set(f'{name}: {picture.path.name} · {picture.scale_source}' if picture else f'{name}: 선택 안 됨')
         if self.a and self.b:
             if self.a.unit != self.b.unit:
@@ -605,13 +702,19 @@ class PairPanel:
         self.rows = pc.repair(self.rows, self.a, self.b, self.ratio, self.offset)
         self.refresh()
         try:
+            self.show_roles(self.file_sides())
             folder, pct, table = pc.save_pair(self.project, self.a, self.b, self.ratio, self.offset, self.rows,
-                                             threshold, self.note.get().strip())
+                                             threshold, self.note.get().strip(), roles=dict(self.roles))
         except (OSError, ValueError, OverflowError) as exc:
             self.status.set(f'비교 저장 실패 · {exc}')
             return None
-        self.status.set(f'저장 완료 · {folder.name} (나란히·겹쳐보기·차이 강조 PNG, 측정값 CSV, 기록 JSON)')
+        self.status.set(f'저장 완료 · {folder.name} (나란히·겹쳐보기·차이 강조 PNG, 측정값 CSV, 기록 JSON)'
+                        + (f' · {self.note_roles}' if self.note_roles else ''))
         return folder
 
     def close(self):
+        # a scale-bar reading still running (OCR in native code) is let finish: ending the program under it
+        # aborts the process
+        for worker in getattr(self, 'workers', []):
+            worker.join(timeout=60)
         self.cache.clear()

@@ -127,6 +127,24 @@ def suggest(table, roles, question=""):
     return mode, x, ycoord, y
 
 
+PAIR_UNCONFIRMED = ("대응 설계가 확인되지 않아 대응 분석을 하지 않았습니다 — 정상·불량에 같은 번호(패널 ID·쌍 ID)가 있어도 "
+                    "같은 패널을 두 번 측정했다는 뜻은 아닙니다. 같은 패널을 정상·불량으로 짝지어 측정했다면 "
+                    "‘같은 패널을 정상·불량으로 짝지어 측정함’을 확인하세요.")
+
+
+def paired_design(c):
+    """The one check every paired analysis goes through, right before computing (basic screen, advanced
+    settings, loaded comparison records, the Δ button): a paired analysis only with an explicitly confirmed paired
+    design (``paired``).  A shared number — a panel ID reused on both sides, or the pair ID of a record that set
+    items side by side — is not evidence that one panel was measured twice: without the confirmation the
+    comparison is made between groups, with the shared key dropped (so it is not taken for repeated units
+    either), and inference only as far as the design allows.  Returns (config, note or '')."""
+    if c.get("mode") != PAIR or (c.get("paired") and not c.get("independent")):
+        return c, ""
+    c = dict(c, mode=GROUP, id="")
+    return c, PAIR_UNCONFIRMED
+
+
 def analyze(t, c, check=lambda: None):
     # the unit of each column comes from its own heading as written (Table.units), never from the shown name
     own_units = dict(zip(t.columns, t.units)) if getattr(t, "units", None) else {}
@@ -134,6 +152,7 @@ def analyze(t, c, check=lambda: None):
     def heading_unit(k):
         return own_units[k] if k in own_units else _heading_unit(k)
     check()
+    c, design_note = paired_design(c)
     mode = c["mode"]
     ys = c["ys"]
     if not ys:
@@ -197,7 +216,7 @@ def analyze(t, c, check=lambda: None):
         raise ValueError("면내 분포는 패널을 하나 선택해 필터링하세요.")
     log = list(t.log)
     metrics = []
-    notes = []
+    notes = [design_note] if design_note else []
     raw = []
     dims = set()
     excluded = Counter()

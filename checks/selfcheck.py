@@ -257,20 +257,6 @@ class Acceptance(unittest.TestCase):
                     self.assertEqual(r['after'][target]['rows'],expected,r)
                     self.assertEqual(r['question'],question,r)
                     unchanged_others(r,target)
-                import base64
-                from PIL import Image,ImageDraw,ImageFont
-                fonts=[r'C:\Windows\Fonts\arial.ttf','/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf']
-                font=ImageFont.truetype(next(f for f in fonts if os.path.exists(f)),18)
-                table=Image.new('RGB',(420,170),'white');draw=ImageDraw.Draw(table)
-                for y,row in zip((15,55,95,130),(('Element','Wt%','Atomic %'),('O','53.26','66.62'),('Si','46.74','33.38'),('Total','100.00','100.00'))):
-                    for x,v in zip((20,170,290),row):draw.text((x,y),v,font=font,fill='black')
-                import io
-                buffer=io.BytesIO();table.save(buffer,'PNG')
-                r=page('capture_apply',timeout=200,target=1,image='data:image/png;base64,'+base64.b64encode(buffer.getvalue()).decode())
-                self.assertIn('Si\t46.74',r['text'],r)
-                self.assertEqual(r['question'],'불량부 1의 원소 표를 바꿀까요?',r)
-                self.assertEqual(r['after'][1]['rows'],[['O','53.26'],['Si','46.74']],r)
-                unchanged_others(r,1)
                 eds.panel_shown()                                       # refresh goes through the page
                 until(eds.ready_to_reset,10,root.update)                # the page answers once the refresh is done
                 self.assertTrue(eds.ready_to_reset())
@@ -391,67 +377,17 @@ class Acceptance(unittest.TestCase):
                 Driver.click=click
                 drv=Driver()
                 root.lift();root.focus_force();pump(.5)
-                only=os.environ.get('EDS_FLOW_ONLY')   # diagnosis on older code: one part only
-                if only=='SWAP':
-                    sys.path.insert(0,str(BASE/'modules'/'eds'/'tests'))
-                    import test_capture_ocr as tco,base64
-                    z=[['Si','14','1520','14','14'],['O','8','2210','8','8'],['Fe','26','812','26','26'],['Te','52','410','52','52']]
-                    swap=self.root/'swap.png'
-                    swap.write_bytes(base64.b64decode(tco.CaptureOCR().reported(['Element','At. No.','Netto','Mass\n[%]','Mass Norm.\n[%]','Atom\n[%]','Ref.\n[%]'],
-                        [r+['25',x] for r,x in zip(z,('27','34','31','8'))],[110,70,80,80,110,80,80]).split(',',1)[1]))
-                    flow.swapped_rows(self,drv,report,swap)
-                    return
-                if only=='REOPEN':
-                    sys.path.insert(0,str(BASE/'modules'/'eds'/'tests'))
-                    import test_capture_ocr as tco,base64
-                    conflict=self.root/'conflict.png'
-                    z=[['Si','14','14','21'],['O','8','8','21'],['Fe','26','26','20'],['Te','52','52','17']]
-                    conflict.write_bytes(base64.b64decode(tco.CaptureOCR().reported(['Element','Mass\n[%]','Mass Norm.\n[%]','Atom\n[%]'],
-                        z,[110,80,110,80]).split(',',1)[1]))
-                    if os.environ.get('EDS_FLOW_LATE')=='2':
-                        flow.same_box(self,drv,report,conflict)
-                    elif os.environ.get('EDS_FLOW_LATE')=='1':
-                        flow.late_answers(self,drv,report,'data:image/png;base64,'+base64.b64encode(conflict.read_bytes()).decode())
-                    else:
-                        flow.reopen_unconfirmed(self,drv,report,conflict)
-                    return
                 flow.individual(self,drv,report)
                 page('go',page='compare');pump(.5)
                 flow.compare_page(self,drv,report)
                 flow.detail_keeps_own_sample(self,drv,report)
-                sys.path.insert(0,str(BASE/'modules'/'eds'/'tests'))
-                import test_capture_ocr as tco
-                import base64
-                def png(name,head,rows,widths):
-                    path=self.root/f'{name}.png'
-                    path.write_bytes(base64.b64decode(tco.CaptureOCR().reported(head,rows,widths).split(',',1)[1]))
-                    return path
-                z=[['Si','14','1520','14','14'],['O','8','2210','8','8'],['Fe','26','812','26','26'],['Te','52','410','52','52']]
-                head=['Element','At. No.','Netto','Mass\n[%]','Mass Norm.\n[%]','Atom\n[%]']
-                imgs={'full':png('atom_full',head,[r+[a] for r,a in zip(z,('21','21','20','17'))],[110,70,80,80,110,80]),
-                      'first_only':png('atom_first',head,[r+[a] for r,a in zip(z,('14','','',''))],[110,70,80,80,110,80]),
-                      'last_blank':png('atom_last',head,[r+[a] for r,a in zip(z,('21','21','20',''))],[110,70,80,80,110,80]),
-                      'conflict':png('conflict',['Element','Mass\n[%]','Mass Norm.\n[%]','Atom\n[%]'],
-                                     [[r[0],r[3],r[4],a] for r,a in zip(z,('21','21','20','17'))],[110,80,110,80])}
-                flow.partial_columns(self,drv,report,imgs)
-                swap=png('swap',['Element','At. No.','Netto','Mass\n[%]','Mass Norm.\n[%]','Atom\n[%]','Ref.\n[%]'],
-                         [r+['25',x] for r,x in zip(z,('27','34','31','8'))],[110,70,80,80,110,80,80])
-                flow.swapped_rows(self,drv,report,swap)
-                flow.unclear_rows(self,drv,report,swap)
-                flow.reopen_unconfirmed(self,drv,report,imgs['conflict'])
-                flow.late_answers(self,drv,report,'data:image/png;base64,'+base64.b64encode(imgs['conflict'].read_bytes()).decode())
-                flow.same_box(self,drv,report,imgs['conflict'])
-                if engine=='edge':
-                    from PIL import Image
-                    pdf=BASE/'checks'/'fixtures'/'eds_report_pdf_capture.png'
-                    cut=self.root/'capture_header_cut.png'
-                    Image.open(pdf).crop((0,108,875,250)).save(cut)
-                    plain=self.root/'capture_plain.png'
-                    url=tco.CaptureOCR().reported(['Element','At. No.','Netto','Mass\n[%]','Mass Norm.\n[%]','Atom\n[%]',
-                                                   'abs. error [%]\n(1 sigma)','rel. error [%]\n(1 sigma)'],
-                                                  tco.CaptureOCR.ESPRIT,[110,70,80,80,110,80,130,130])
-                    plain.write_bytes(base64.b64decode(url.split(',',1)[1]))
-                    flow.captures(self,drv,report,pdf,plain,cut)
+                flow.late_answers(self,drv,report)
+                flow.same_box(self,drv,report)
+                from PIL import Image,ImageDraw
+                picture=self.root/'table_picture.png'
+                shot=Image.new('RGB',(320,120),'white');ImageDraw.Draw(shot).text((10,10),'Element Wt%\nSi 46.74\nO 53.26',fill='black')
+                shot.save(picture)
+                flow.picture_is_refused(self,drv,report,picture)
                 flow.after_reentry(self,drv,report)
                 if engine=='edge':report['focus_log']=state()['focus_log'][-3:]
             finally:
@@ -658,8 +594,8 @@ class Acceptance(unittest.TestCase):
                 with patch('tkinter.messagebox.askyesno',return_value=True):
                     hub.request_close()
 
-    def test_eds_paste_of_excel_table_and_capture(self):
-        """Ctrl+V of an Excel table (text + cell picture) and of a capture (picture only) in the EDS paste box."""
+    def test_eds_paste_of_excel_table_and_refused_picture(self):
+        """Ctrl+V of an Excel table (text + cell picture) goes in as text; a picture alone is refused with a message."""
         import tkinter as tk
         import uuid
         from suite.ui import Hub
@@ -729,7 +665,7 @@ class Acceptance(unittest.TestCase):
                     except AssertionError:
                         js("api('clipboard').then(d=>window.__clip=d.kind+' '+(d.formats||[]).join(',')+' '+(d.message||'')).catch(e=>window.__clip='error '+e.message);true")
                         time.sleep(3)
-                        self.fail(js("JSON.stringify({paste:window.__pasteLog,info:document.querySelector('dialog[open] .capture-info')?.textContent,"
+                        self.fail(js("JSON.stringify({paste:window.__pasteLog,info:document.querySelector('dialog[open] .paste-info')?.textContent,"
                                      "text:document.querySelector('dialog[open] textarea')?.value,clip:window.__clip,err:$('#error')?.textContent,"
                                      "r:window.__r,cmp:$('#cmp-paste-dialog')?.open,ask:$('#ask-dialog')?.open,page:document.body.dataset.page,"
                                      "cmptext:$('#cmp-paste-text')?.value,dialogs:[...document.querySelectorAll('dialog[open]')].map(d=>d.id),"
@@ -742,38 +678,32 @@ class Acceptance(unittest.TestCase):
                 js("$('#paste-btn').click();$('#paste-text').value='';$('#paste-text').focus();true")
                 command(test_key=True)
                 wait_js("$('#paste-text').value.includes('Si\t46.74')")
-                self.assertTrue(js("$('.capture-preview').hidden"))   # no OCR of Excel's cell picture
+                self.assertTrue(js("!document.querySelector('.capture-preview,.capture-box')"))   # no capture reading at all
                 js("$('#paste-dialog').close()")
-                # 2. A capture (picture only): read by OCR into the box.
+                # 2. A picture alone (a screen capture): refused, the box stays empty, the message says why.
                 if os.name=='nt':set_clipboard(image=table)
                 else:command(test_clipboard_image=str(capture))
-                js("$('#paste-btn').click();$('#paste-text').value='';document.querySelector('#paste-dialog .capture-box').focus();true")
+                js("$('#paste-btn').click();$('#paste-text').value='';document.querySelector('#paste-dialog .paste-box').focus();true")
                 command(test_key=True)
-                wait_js(r"/Si\s+46\.74/.test($('#paste-text').value)",120)
-                # Closed, opened and a new capture started in one go: the closed box's cleanup must not hide the new
-                # reading's message nor end its work.
-                import base64 as b64
-                shot='data:image/png;base64,'+b64.b64encode(capture.read_bytes()).decode()
-                self.assertTrue(js("(()=>{const d=$('#paste-dialog');d.close();$('#paste-btn').click();d.capture(dataURLBlob('"+shot+"'));"
-                                   "const i=d.querySelector('.capture-info');return !i.hidden&&i.textContent.includes('읽는 중')})()"),
-                                js("JSON.stringify($('#paste-dialog').workLog)"))
-                wait_js(r"/Si\s+46\.74/.test($('#paste-text').value)",120)
+                wait_js("($('#paste-dialog .paste-info')?.textContent||'').includes('이미지(캡처)는 붙여넣을 수 없습니다')",60)
+                self.assertEqual(js("$('#paste-text').value"),'')
+                js("$('#paste-dialog').close()")
                 # 3. The button that reads this PC's clipboard without Ctrl+V.
                 if os.name!='nt':  # no Windows clipboard here: the page gets what the local server would return
-                    import base64
-                    url='data:image/png;base64,'+base64.b64encode(capture.read_bytes()).decode()
-                    js("window.__clipData=[{kind:'image',image:'"+url+"'},{kind:'text',text:'Si\\t40\\r\\nO\\t60\\r\\n'}];"
+                    js("window.__clipData=[{kind:'text',text:'O\\t53.26\\r\\nSi\\t46.74\\r\\n'},{kind:'text',text:'Si\\t40\\r\\nO\\t60\\r\\n'}];"
                        "const realApi=api;api=async(a,p)=>a==='clipboard'?window.__clipData.shift():realApi(a,p);true")
+                else:
+                    set_clipboard('O\t53.26\r\nSi\t46.74\r\n')
                 if True:
                     # Closed and opened again at once: the closed session's cleanup (the dialog's 'close' event
                     # comes later, as its own task) must not end the new session's work (CI run 48053693823).
                     js("$('#paste-dialog').close();$('#paste-btn').click();$('#paste-text').value='';"
-                       "document.querySelector('#paste-dialog .capture-clip').click();true")
+                       "document.querySelector('#paste-dialog .paste-clip').click();true")
                     wait_js(r"/O\s+53\.26/.test($('#paste-text').value)",120)
                     self.assertEqual(js(r"$('#paste-dialog').workLog.filter(w=>/^\d+:clipboard/.test(w)).length"),1)
                     js("$('#paste-dialog').close()")
                     set_clipboard('Si\t40\r\nO\t60\r\n',table)
-                    js("$('#paste-btn').click();$('#paste-text').value='';document.querySelector('#paste-dialog .capture-clip').click();true")
+                    js("$('#paste-btn').click();$('#paste-text').value='';document.querySelector('#paste-dialog .paste-clip').click();true")
                     wait_js("$('#paste-text').value==='Si\\t40\\nO\\t60'")
                     js("$('#paste-dialog').close()")
                 # 4. Ctrl+V on the input page itself opens the box with the table.
@@ -796,16 +726,6 @@ class Acceptance(unittest.TestCase):
                     self.assertEqual(r['question'],question,r)
                     for i,(old,new) in enumerate(zip(r['before'],r['after'])):
                         if i!=target:self.assertEqual(old,new,r)
-                # 캡처 OCR → 불량부에 적용: 읽은 숫자가 불량부에만 들어감.
-                import base64,io
-                buffer=io.BytesIO();table.save(buffer,'PNG')
-                image='data:image/png;base64,'+base64.b64encode(buffer.getvalue()).decode()
-                js("window.__r=null;pageTest({test:'capture_apply',args:{target:1,image:"+json.dumps(image)+"}}).then(v=>window.__r=v,e=>window.__r={error:String(e)});true")
-                wait_js("!!window.__r",200)
-                r=json.loads(js("JSON.stringify(window.__r)"))
-                self.assertEqual(r['question'],'불량부 1의 원소 표를 바꿀까요?',r)
-                self.assertEqual(r['after'][1]['rows'],[['O','53.26'],['Si','46.74']],r)
-                self.assertEqual(r['after'][0],r['before'][0],r)
             finally:
                 with patch('tkinter.messagebox.askyesno',return_value=True):
                     hub.request_close()
@@ -1232,6 +1152,7 @@ from test_data_accuracy import (SameNameImages, GroupReadings, EDSColumnsAndRepo
                                 OutputsKeepEarlierFiles, StandaloneOCRExcel, GroupReadingsAccounted, StatisticsDecimals,
                                 ReadingStates, PlacementBoundaries)
 from test_judgement import Rules, ComparisonTool, AnalysisTool, Round2, Round3, Round4, Round5, Round6
+from test_ux_p0 import PairDefaults, InstrumentLabels, ExternalResults, GroupScreen, OneClickAnalysis, PairedOnlyWhenConfirmed, PairEvidence, StatisticsCheckboxes, OcrTableLayouts  # noqa: E402
 from test_user_flow import Verdicts, CaseResults, HubFlow, NoReferenceCycles, Warmup
 
 if __name__=='__main__':

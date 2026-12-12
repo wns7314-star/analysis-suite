@@ -6,9 +6,8 @@ const fmt=(n,d=2)=>Number.isFinite(n)?n.toFixed(d):'—';
 const fields=['mass','norm_mass','norm_atomic'],contextKeys=['sample','stage','process','kv','substrate','coating','exclude','note'];
 const token=location.pathname.split('/')[1];let config,mode='simple',result=null,selected=0,chartBasis='mass',tab='process',history=[],demo=false,dirty=false;
 async function api(action,p={}){
- const hooks=window.edsTestHooks;   // checks only (?test=1): a slow clipboard answer / a slow start of reading
- if(hooks){if(action==='clipboard'&&hooks.clipboard?.length){const a=hooks.clipboard.shift();await new Promise(r=>setTimeout(r,(a.delay||0)*1000));const {delay,...answer}=a;return answer}
-  if(action==='ocr_start'&&hooks.ocrDelay)await new Promise(r=>setTimeout(r,hooks.ocrDelay*1000))}const res=await fetch('api/'+action,{method:'POST',headers:{'Content-Type':'application/json','X-EDS-Token':token},body:JSON.stringify(p)});const data=await res.json();if(!res.ok)throw Error(data.error||'처리 오류');return data}
+ const hooks=window.edsTestHooks;   // checks only (?test=1): a slow clipboard answer
+ if(hooks){if(action==='clipboard'&&hooks.clipboard?.length){const a=hooks.clipboard.shift();await new Promise(r=>setTimeout(r,(a.delay||0)*1000));const {delay,...answer}=a;return answer}}const res=await fetch('api/'+action,{method:'POST',headers:{'Content-Type':'application/json','X-EDS-Token':token},body:JSON.stringify(p)});const data=await res.json();if(!res.ok)throw Error(data.error||'처리 오류');return data}
 function error(e){const dialog=$('dialog[open]');if(dialog){let alert=dialog.querySelector('.dialog-error');if(!alert){alert=document.createElement('p');alert.className='dialog-error warning critical';alert.setAttribute('role','alert');dialog.prepend(alert)}alert.textContent=e.message||String(e);alert.hidden=false}$('#error').textContent=e.message||String(e);$('#error').hidden=false;window.scrollTo({top:0,behavior:'smooth'})}
 let pendingToolActions = 0;
 function safe(fn){return async(...args)=>{pendingToolActions++;try{$('#error').hidden=true;$$('.dialog-error').forEach(x=>x.hidden=true);await fn(...args)}catch(e){error(e)}finally{pendingToolActions--}}}
@@ -83,7 +82,7 @@ function renderDB(){const q=$('#db-search').value.trim().toLowerCase();const mat
 async function init(){config=await api('init');$('#version').textContent='v'+config.version;$('#elements').innerHTML=config.elements.filter(e=>e.supported).map(e=>`<option value="${esc(e.label)}"></option>`).join('');$('#stage').innerHTML=config.stages.map(x=>`<option>${esc(x)}</option>`).join('');$('#sources').innerHTML=Object.values(config.sources).map(([n,u])=>`<a class="source-link" href="${esc(u)}" target="_blank" rel="noreferrer">${esc(n)} ↗</a>`).join('');$('#data-dir').textContent=config.data_dir;populate([]);dirty=false;renderDB();$$('.nav').forEach(el=>el.addEventListener('click',safe(async()=>{if(el.dataset.page==='trend')await loadHistory();if(el.dataset.page==='library'){config.materials=await api('materials');renderDB()}go(el.dataset.page)})));
  contextKeys.concat('basis').forEach(k=>on('#'+k,'input',invalidate));on('#add-row','click',()=>{addRow();invalidate();$$('#rows .element').at(-1).focus()});on('#mode-simple','click',()=>setMode('simple'));on('#mode-advanced','click',()=>setMode('advanced'));on('#analyze','click',run);
  on('#demo','click',async()=>{if(!(await replacement()))return;const name=$('#demo-type').value;const d=await api('demo',{name});populate(d.rows,'simple',{sample:'DEMO · '+({silica:'SiO₂계 이물',ITO:'ITO 투명전극',steel:'Fe–Cr–Ni 부품'}[name]),stage:config.stages[1],process:name==='ITO'?'DEMO-ITO':'DEMO-LINE',kv:'10',substrate:'유리',coating:'없음',note:'가상 검증용 데이터 · 실제 공정 시료가 아닙니다.',demo:true});toast('가상 예제입니다. 원소와 Mass만 채워졌습니다.')});on('#clear','click',async()=>{if(!(await replacement()))return;populate([]);demo=false;dirty=false});
- on('#paste-btn','click',()=>$('#paste-dialog').showModal());on('#paste-cancel','click',()=>$('#paste-dialog').close());on('#paste-apply','click',async()=>{const d=await api('parse',{text:$('#paste-text').value});if(!(await replacement()))return;const c=context();c.demo=false;populate(d.rows,d.mode,c);$('#paste-dialog').close();toast('표를 적용했습니다.')});
+ on('#paste-btn','click',()=>openPasteBox('#paste-dialog'));on('#paste-cancel','click',()=>$('#paste-dialog').close());on('#paste-apply','click',async()=>{const d=await api('parse',{text:$('#paste-text').value});if(!(await replacement()))return;const c=context();c.demo=false;populate(d.rows,d.mode,c);$('#paste-dialog').close();toast('표를 적용했습니다.')});
  on('#project-save','click',()=>{download(JSON.stringify({schema:'eds-input-v1',rows:readRows(),mode,basis:$('#basis').value,context:context()},null,2),'EDS_input.json');toast('입력 파일을 저장했습니다.')});let fileAction='';on('#project-open','click',()=>{fileAction='project';$('#file').accept='.json';$('#file').value='';$('#file').click()});on('#csv-open','click',()=>{fileAction='csv';$('#file').accept='.csv,.tsv,.txt';$('#file').value='';$('#file').click()});
  on('#file','change',async()=>{const f=$('#file').files[0];if(!f)return;if(f.size>1e6)throw Error('1 MB 이하 파일을 사용하세요.');const text=await f.text();/* The file is checked first; the current input changes only after the user agrees (취소·Esc: nothing changes). */if(fileAction==='csv'){const d=await api('parse',{text});if(!(await replacement()))return;populate(d.rows,d.mode,{});toast('CSV 표를 불러왔습니다.')}else{let d;try{d=JSON.parse(text)}catch(e){throw Error('입력 파일(JSON)을 읽을 수 없습니다.')}checkInputProject(d);if(!(await replacement()))return;populate(d.rows,d.mode,d.context);$('#basis').value=['auto',...fields].includes(d.basis)?d.basis:'auto';toast('입력 파일을 불러왔습니다.')}});
  on('#ref-cancel','click',()=>$('#ref-dialog').close());on('#ref-apply','click',async()=>{if(!result)throw Error('다시 분석해 주세요.');await api('reference',{id:result.result_id,name:$('#ref-name').value,provenance:$('#ref-provenance').value});$('#ref-dialog').close();$('#ref-name').value='';$('#ref-provenance').value='';config.materials=await api('materials');toast('자재 기준을 등록했습니다.')});on('#history-refresh','click',loadHistory);on('#trend-group','change',drawTrend);on('#db-search','input',renderDB);on('#quit','click',async()=>{if(await ask('프로그램을 종료할까요? 저장하지 않은 입력은 사라집니다.','종료')){await api('quit');window.dispatchEvent(new Event('eds-quit'));document.body.innerHTML='<main style="margin:0;text-align:center;padding:120px 20px"><h1>프로그램을 종료했습니다.</h1><p>브라우저 탭을 닫아 주세요.</p></main>';clearInterval(heartbeat)}});const heartbeat=setInterval(()=>api('heartbeat').catch(()=>{}),30000)
@@ -129,182 +128,73 @@ async function setupProjectFiles() {
  }
  document.querySelector('main').prepend(panel);
 }
-/* Captured image → offline OCR → table text in the paste box (checked by the user before applying). */
+/* The paste box takes tables only (text from Excel or a report program, or CSV through its own button).
+   A captured picture is not read: it is refused with a message saying to copy the table as text. */
 function clipText(ev){return trimBlankLines(ev.clipboardData?.getData('text/plain')||'')}
-/* Excel copies its cells both as text and as a picture: the text wins, only a capture alone is read by OCR. */
-function captureFile(ev){if(clipText(ev))return null;const items=[...(ev.clipboardData?.items||[])];const it=items.find(i=>i.kind==='file'&&i.type.startsWith('image/'));return it?it.getAsFile():null}
-function fileToDataURL(f){return new Promise((ok,no)=>{const r=new FileReader();r.onload=()=>ok(r.result);r.onerror=()=>no(Error('이미지를 읽지 못했습니다.'));r.readAsDataURL(f)})}
-async function shrinkImage(url){const img=new Image();await new Promise((ok,no)=>{img.onload=ok;img.onerror=()=>no(Error('이미지를 열 수 없습니다. 캡처 도구로 다시 캡처해 주세요.'));img.src=url});const s=Math.min(1,3000/Math.max(img.width,img.height));if(s===1&&url.length<11e6)return url;const c=document.createElement('canvas');c.width=Math.round(img.width*s);c.height=Math.round(img.height*s);const g=c.getContext('2d');g.fillStyle='#fff';g.fillRect(0,0,c.width,c.height);g.drawImage(img,0,0,c.width,c.height);return c.toDataURL('image/png')}
+function imageOnly(ev){return !clipText(ev)&&[...(ev.clipboardData?.items||[])].some(i=>i.kind==='file'&&i.type.startsWith('image/'))}
+const IMAGE_REFUSED='이미지(캡처)는 붙여넣을 수 없습니다. 원소·함유량 표를 Excel이나 결과 프로그램에서 표(텍스트)로 복사해 붙여넣거나 CSV를 불러오세요.';
 /* Empty lines around a pasted table go; the tabs at the end of a row stay (they are its empty last cells). */
 function trimBlankLines(t){const ls=String(t||'').replace(/\r\n?/g,'\n').split('\n');while(ls.length&&!ls[0].trim())ls.shift();while(ls.length&&!ls[ls.length-1].trim())ls.pop();return ls.join('\n')}
-function setupCapture(dialogSel,textSel){
- const dialog=$(dialogSel),text=$(textSel);if(!dialog||dialog.querySelector('.capture-box'))return;
- const box=document.createElement('div');box.className='capture-box';box.tabIndex=0;
- box.innerHTML='<div class="capture-drop"><b>PDF 캡처 이미지 붙여넣기</b><span>캡처 도구(Win+Shift+S)로 원소·함유량 표를 캡처한 뒤 이 창에서 <kbd>Ctrl</kbd>+<kbd>V</kbd>, 또는 ‘클립보드에서 가져오기’. 이미지 파일은 이 상자에 끌어다 놓아도 됩니다. 이 PC 안에서만 글자를 읽습니다.</span><div class="capture-buttons"><button type="button" class="capture-clip primary">클립보드에서 가져오기</button><button type="button" class="capture-open">이미지 파일 열기</button></div><input type="file" accept="image/png,image/jpeg,image/bmp" hidden></div><img class="capture-preview" alt="붙여넣은 캡처" hidden><div class="capture-info" hidden></div>';
+function setupPasteBox(dialogSel,textSel){
+ const dialog=$(dialogSel),text=$(textSel);if(!dialog||dialog.querySelector('.paste-box'))return;
+ const box=document.createElement('div');box.className='paste-box';box.tabIndex=0;
+ box.innerHTML='<div class="paste-drop"><b>표 붙여넣기</b><span>Excel이나 결과 프로그램에서 원소·함유량 표를 복사한 뒤 이 창에서 <kbd>Ctrl</kbd>+<kbd>V</kbd>, 또는 ‘클립보드에서 가져오기’. 이미지(캡처)는 붙여넣을 수 없습니다.</span><div class="paste-buttons"><button type="button" class="paste-clip primary">클립보드에서 가져오기</button></div></div><div class="paste-info" hidden></div>';
  (text.previousElementSibling||dialog.querySelector('h2')).before(box);
- const info=box.querySelector('.capture-info'),preview=box.querySelector('.capture-preview'),file=box.querySelector('input');
- async function read(blob){if(blob.size>15e6)throw Error('이미지가 너무 큽니다. 원소 표 부분만 캡처해 주세요.');
-  // the new piece of work first (it also finishes a closed session's cleanup), then this one's message
-  const mine=dialog.newWork(true,'read');info.hidden=false;info.className='capture-info busy';info.textContent='캡처 이미지에서 원소와 함유량을 읽는 중… (처음 한 번은 몇 초 걸립니다)';dialog.stage('image:'+blob.size);captured=true;
-  const url=await shrinkImage(await fileToDataURL(blob));if(mine!==readCount||!dialog.open)return;preview.src=url;preview.hidden=false;
-  text.value='';showColumns({});let d;try{d=await ocrJob(url,info,dialog,mine)}catch(e){if(mine===readCount&&dialog.open){busy=false;info.className='capture-info bad';info.textContent=e.message}return}
-  if(mine!==readCount||!dialog.open)return;    // the box was closed (or another capture started) meanwhile: nothing comes back
-  dialog.stage('shown:'+mine);busy=false;text.value=d.text;info.className='capture-info '+(d.warnings.length?'warn':'good');
-  info.innerHTML=`<b>${d.rows.length}개 원소를 읽었습니다.</b> 아래 표를 캡처 원본과 비교해 확인·수정한 뒤 적용하세요.`+(d.warnings.length?'<ul>'+d.warnings.map(w=>`<li>${esc(w)}</li>`).join('')+'</ul>':'');
-  showColumns(d);text.focus()}
- /* Which number column of the capture is which concentration: named from the header, or chosen here.
-    A column that could not be told stays out until the user decides (never filled by its order).
-    The box below the panel is the preview: the user may correct or fill values there; choosing columns
-    keeps those corrections where the same column still feeds the cell, and asks before losing any. */
- const map=document.createElement('div');map.className='capture-columns';map.hidden=true;info.after(map);
- const apply=dialog.querySelector('.dialog-actions .primary'),LABEL={mass:'Mass',norm_mass:'Norm. mass',norm_atomic:'Norm. atomic'},FS=['mass','norm_mass','norm_atomic'];
- let cap=null,roles=[],confirmed=true,base=null,unlinked=[],readCount=0,captured=false,busy=false;
- /* Every input this box receives (a capture, a clipboard request, a pasted table) is one piece of work.
+ const info=box.querySelector('.paste-info');
+ let readCount=0,busy=false;
+ /* Every input this box receives (a clipboard request, a pasted table) is one piece of work.
     Starting another, typing while one is still coming, or closing the box ends the earlier one: whatever
-    it brings back later (text, picture, message, a reading) is dropped. */
+    it brings back later is dropped. */
  dialog.workLog=[];
  dialog.stage=why=>{dialog.workLog=[...dialog.workLog.slice(-15),`${why}@${Date.now()%100000}`]};
- dialog.newWork=(pending=false,why='')=>{closings(watcher.takeRecords());readCount++;dialog.querySelector('.capture-guard')?.setAttribute('hidden','');dialog.workLog=[...dialog.workLog.slice(-11),`${readCount}:${why}${pending?'+':''}@${Date.now()%100000}`];if(dialog.ocrJob){api('ocr_cancel',{job:dialog.ocrJob}).catch(()=>{});dialog.ocrJob=null}busy=pending;return readCount};
+ dialog.newWork=(pending=false,why='')=>{closings(watcher.takeRecords());readCount++;dialog.workLog=[...dialog.workLog.slice(-11),`${readCount}:${why}${pending?'+':''}@${Date.now()%100000}`];busy=pending;return readCount};
  dialog.workToken=()=>readCount;
  dialog.isCurrent=t=>t===readCount&&dialog.open;
  dialog.done=t=>{if(t===readCount)busy=false};
- const fmtv=v=>v==null?'':String(v);
- const sourceOf=(rs,f)=>rs.indexOf(f);                 // which capture column feeds field f (-1: none)
- function layout(rs){const fs=FS.filter(f=>rs.includes(f));return {fs,adv:fs.some(f=>f!=='mass')}}
- function grid(t){const ls=String(t||'').split('\n');if(ls.length&&/^\s*element\b/i.test(ls[0]))ls.shift();
-  const head=String(t||'').split('\n')[0]||'',adv=head.split('\t').length>=4||/norm/i.test(head);
-  return ls.filter(l=>l.trim()).map(l=>{const c=l.split('\t');return adv?{element:c[0]||'',mass:c[1]??'',norm_mass:c[2]??'',norm_atomic:c[3]??''}:{element:c[0]||'',mass:c[1]??'',norm_mass:'',norm_atomic:''}})}
- function render(cells,rs){const {fs,adv}=layout(rs);if(!fs.length)return '';
-  return adv?'Element\tMass\tNorm. mass\tNorm. atomic\n'+cells.map(r=>[r.element,r.mass,r.norm_mass,r.norm_atomic].join('\t')).join('\n')
-   :'Element\tMass\n'+cells.map(r=>r.element+'\t'+r.mass).join('\n')}
- function fresh(rs){return cap.elements.map((e,i)=>{const r={element:e,mass:'',norm_mass:'',norm_atomic:''};FS.forEach(f=>{const k=sourceOf(rs,f);if(k>=0)r[f]=fmtv(cap.columns[k].values[i])});return r})}
- /* the table for new column choices, keeping what the user typed where the same column still feeds it */
- /* Which capture row a preview row is: by its element, never by its line number (the user may move,
-    add or delete lines).  An element that is not in the capture, or appears twice, is not linked. */
- const symbolOf=e=>{const t=String(e||'').trim();return getElement(t)?.symbol||t};
- function links(cells){const count={};cells.forEach(r=>{const k=symbolOf(r.element);count[k]=(count[k]||0)+1});
-  const where={};cap.elements.forEach((e,i)=>{where[e]=where[e]==null?i:-2});
-  return cells.map(r=>{const k=symbolOf(r.element);return count[k]===1&&where[k]>=0?where[k]:-1})}
- /* the table for new column choices: every cell stays with its own element; a column whose source
-    changes gets that element's value from the capture.  A row that cannot be linked gets nothing guessed
-    (the cell is left empty and applying waits until the user fills it); a value the user typed that
-    would be replaced is listed so the user can say no. */
- function remake(rs){const now=grid(text.value),link=links(now),lost=[],guessless=[];
-  const cells=now.map((r,i)=>{const out={...r},k=link[i];
-   FS.forEach(f=>{const from=sourceOf(roles,f),to=sourceOf(rs,f);if(from===to)return;     // same source: kept as it is
-    const was=k>=0&&base?base[k][f]:'',typed=String(r[f]??'').trim()!==''&&r[f]!==was;
-    if(typed)lost.push(`${r.element||(i+1)+'행'} ${LABEL[f]} ${r[f]}${k<0?'(캡처 원본 행과 연결 안 됨)':''}`);
-    if(to<0){out[f]='';return}
-    if(k<0){out[f]='';guessless.push({el:r.element||'',f});return}
-    out[f]=fmtv(cap.columns[to].values[k])});return out});
-  return {cells,lost,guessless}}
- function block(why){if(apply){apply.disabled=!!why;apply.title=why||''}const m=map.querySelector('.map-msg');if(m)m.textContent=why||'';
-  const c=map.querySelector('.map-confirm');if(c)c.hidden=confirmed}
- /* checked on every change of the choices or of the preview box */
- function validate(){if(!cap){block('');return}
-  const used=roles.filter(Boolean),dup=used.find((f,i)=>used.indexOf(f)!==i),cells=grid(text.value),gaps=[],bad=[];
-  for(const f of FS.filter(f=>used.includes(f))){const miss=cells.filter(r=>!String(r[f]).trim()).map(r=>r.element||'?');if(miss.length)gaps.push(`${LABEL[f]}: ${miss.join(', ')}`);
-   const wrong=cells.filter(r=>String(r[f]).trim()&&!/^[+-]?(\d+([.,]\d*)?|[.,]\d+)$/.test(String(r[f]).trim())).map(r=>r.element);if(wrong.length)bad.push(`${LABEL[f]}: ${wrong.join(', ')}`)}
-  map.querySelectorAll('[data-gap]').forEach(x=>{const f=roles[+x.dataset.gap],miss=f?cells.filter(r=>!String(r[f]).trim()).map(r=>r.element||'?'):[];x.textContent=miss.length?'빈 값: '+miss.join(', '):'';x.hidden=!miss.length});
-  const open=unlinked.filter(({el,f})=>{const row=cells.find(r=>(r.element||'')===el);return row&&!String(row[f]??'').trim()}).map(({el,f})=>`${el||'원소 없는 행'} ${LABEL[f]}`);
-  block(dup?`${LABEL[dup]} 열이 두 번 지정되었습니다. 한 열만 고르세요.`
-   :open.length?`캡처 원본 행과 연결할 수 없는 행이 있어 값을 넣지 않았습니다 (${open.join(' · ')}: 원소 이름을 바꿨거나 같은 원소가 두 번이거나 새로 더한 행). 아래 표에 직접 입력하거나 원소 이름·행을 정리한 뒤 열을 다시 지정하세요.`
-   :!used.length?'적용할 농도 열을 하나 이상 지정하세요.'
-   :gaps.length?`빈 값이 있습니다 (${gaps.join(' · ')}). 캡처 원본을 보고 아래 표에 채우거나 그 열을 ‘넣지 않음’으로 지정하세요. 빈칸을 0으로 넣지 않습니다.`
-   :bad.length?`숫자가 아닌 값이 있습니다 (${bad.join(' · ')}).`
-   :!confirmed?'열 지정을 확인해야 적용할 수 있습니다. 캡처 원본과 비교한 뒤 ‘이 열 지정으로 확인’을 누르세요.':'')}
- function showColumns(d){cap=d.columns?.length?d:null;map.hidden=!cap;base=null;if(!cap){block('');return}
-  roles=cap.columns.map(c=>LABEL[c.role]?c.role:'');confirmed=!cap.unresolved;unlinked=[];
-  map.innerHTML=`<div class="map-head"><b>캡처한 숫자 열 확인</b><span>머리글로 어느 농도인지 정했습니다. 확인하지 못한 열은 비워 두었으니 필요하면 고르세요. 값은 아래 표에서 직접 고칠 수 있습니다.</span></div>
-   <table><thead><tr><th>캡처 원본 열 (머리글)</th><th>읽은 값</th><th>넣을 칸</th></tr></thead><tbody>${cap.columns.map((c,k)=>`<tr class="${c.role===null||c.check?'unsure':''}"><td>${esc(c.header||'머리글 없음')}${c.note?` <small>(${esc(c.note)})</small>`:''}${c.role===null||c.check?' <small class="need">확인 필요</small>':''}<small class="gap" data-gap="${k}" hidden></small></td><td>${c.values.map((v,i)=>`${esc(cap.elements[i])} ${v==null?'<b class="blank">빈칸</b>':esc(String(v))}`).slice(0,6).join(' · ')}${c.values.length>6?' …':''}</td><td><select data-col="${k}" aria-label="${esc(c.header||'머리글 없음')} 열을 넣을 칸"><option value="">넣지 않음</option>${Object.entries(LABEL).map(([f,t])=>`<option value="${f}" ${roles[k]===f?'selected':''}>${t}</option>`).join('')}</select></td></tr>`).join('')}</tbody></table>
-   <div class="map-actions"><button type="button" class="map-confirm" ${confirmed?'hidden':''}>이 열 지정으로 확인</button><span class="map-msg"></span><span class="map-again">값이 이상하면 머리글까지 포함해 다시 캡처하세요.</span><button type="button" class="map-discard">캡처 표 버리고 직접 입력</button></div>`;
-  base=fresh(roles);text.value=render(base,roles);validate()}
- map.addEventListener('change',safe(async ev=>{const k=ev.target.dataset?.col;if(k==null||!cap)return;
-  const next=[...roles];next[+k]=ev.target.value;const {cells,lost,guessless}=remake(next);
-  // 취소: the preview and the column choices stay exactly as they were
-  if(lost.length&&!(await ask(`직접 고친 값이 열 지정 변경으로 바뀝니다: ${lost.join(', ')}. 계속할까요?`,'바꾸기'))){ev.target.value=roles[+k];return}
-  roles=next;confirmed=false;base=fresh(roles);           // a changed mapping is checked again
-  unlinked=guessless;
-  text.value=render(cells,roles);validate()}));
- map.addEventListener('click',ev=>{if(ev.target.classList.contains('map-confirm')&&cap){confirmed=true;validate()}});   // keeps the box as it is
- text.addEventListener('input',ev=>{
-  // typing while something is still coming (a reading, a clipboard answer): that is cancelled, the typing wins.
-  // Cancelling is all it does: a capture table already shown keeps its columns and checks (editing it
-  // does not turn it into a checked hand-made table); a capture still being read had no table yet.
-  if(busy&&ev.isTrusted!==false){dialog.newWork(false,'typing:'+ev.inputType);
-   if(!cap){captured=false;preview.hidden=true}
-   note('warn','직접 입력을 시작해 가져오던 캡처·클립보드 내용을 취소했습니다.');if(cap)validate();return}
-  if(cap)validate()});
- /* Replacing a capture table by a hand-made one is a choice of its own (a button), never a side effect. */
- map.addEventListener('click',ev=>{if(!ev.target.classList.contains('map-discard'))return;
-  dialog.newWork(false,'discard');captured=false;preview.hidden=true;showColumns({});text.value='';
-  note('good','캡처 표를 버렸습니다. 아래 칸에 표를 직접 입력하거나 붙여넣으세요.');text.focus()});
- dialog.captureState=()=>cap&&{roles:[...roles],confirmed,blocked:!!apply?.disabled,why:apply?.title||'',columns:cap.columns.map(c=>({header:c.header,role:c.role,check:!!c.check}))};
- function note(kind,message){info.hidden=false;info.className='capture-info '+kind;info.textContent=message}
- dialog.capture=read;watchPasteBox(dialog);
- /* A capture table whose columns are not confirmed yet is replaced only through its own button: a table that
-    comes from Ctrl+V, the delayed Ctrl+V fallback or 'clipboard' leaves it (picture, columns, check) as it is. */
- const guard=document.createElement('div');guard.className='capture-info warn capture-guard';guard.hidden=true;map.after(guard);
- dialog.putText=t=>{closings(watcher.takeRecords());if(cap&&!confirmed){busy=false;dialog.stage('blocked-putText');
-   guard.textContent='열 지정을 확인하지 않은 캡처 표가 있어 새 표로 바꾸지 않았습니다. 새 표를 넣으려면 ‘캡처 표 버리고 직접 입력’을 먼저 누르세요.';guard.hidden=false;return false}
-  dialog.newWork(false,'putText');captured=false;showColumns({});text.value=trimBlankLines(t);preview.hidden=true;note('good','표를 붙여넣었습니다. 확인한 뒤 적용하세요.');text.focus();return true};
+ // typing while a clipboard answer is still coming: that answer is cancelled, the typing wins
+ text.addEventListener('input',ev=>{if(busy&&ev.isTrusted!==false){dialog.newWork(false,'typing:'+ev.inputType);
+  note('warn','직접 입력을 시작해 가져오던 클립보드 내용을 취소했습니다.')}});
+ function note(kind,message){info.hidden=false;info.className='paste-info '+kind;info.textContent=message}
+ dialog.putText=t=>{closings(watcher.takeRecords());dialog.newWork(false,'putText');text.value=trimBlankLines(t);note('good','표를 붙여넣었습니다. 확인한 뒤 적용하세요.');text.focus();return true};
  dialog.note=note;
- dialog.addEventListener('paste',safe(async ev=>{dialog.stage('paste:'+(ev.target===text?'text':ev.target?.tagName)+':'+[...(ev.clipboardData?.types||[])].join('/'));const f=captureFile(ev);if(f){ev.preventDefault();await read(f);return}
+ /* One refusal for a picture, however it came (Ctrl+V in the page, '클립보드에서 가져오기', the Ctrl+V fallback
+    through this PC's clipboard): it is this session's newest input, so the table the box held is gone and
+    cannot be applied, and any answer still on its way for an earlier input is dropped. */
+ dialog.refusePicture=why=>{closings(watcher.takeRecords());dialog.newWork(false,'picture-refused:'+why);text.value='';note('bad',IMAGE_REFUSED)};
+ dialog.addEventListener('paste',safe(async ev=>{dialog.stage('paste:'+(ev.target===text?'text':ev.target?.tagName)+':'+[...(ev.clipboardData?.types||[])].join('/'));
+  // a refused picture leaves no table behind: whatever the box held before cannot be applied by mistake
+  if(imageOnly(ev)){ev.preventDefault();dialog.refusePicture('page');return}
   const t=clipText(ev);if(t&&ev.target!==text){ev.preventDefault();dialog.putText(t)}}));
- box.querySelector('.capture-clip').addEventListener('click',safe(()=>pasteFromSystem(dialog)));
- box.querySelector('.capture-open').addEventListener('click',()=>{file.value='';file.click()});
- file.addEventListener('change',safe(async()=>{if(file.files[0])await read(file.files[0])}));
- box.addEventListener('dragover',ev=>{ev.preventDefault();box.classList.add('drag')});
- box.addEventListener('dragleave',()=>box.classList.remove('drag'));
- box.addEventListener('drop',safe(async ev=>{ev.preventDefault();box.classList.remove('drag');const f=[...(ev.dataTransfer?.files||[])].find(x=>x.type.startsWith('image/'));if(f)await read(f);else note('bad','이미지 파일(PNG·JPG·BMP)을 놓아 주세요.')}));
- /* Closing (취소, Esc, after applying) ends a capture: its table goes with its column choices and checks,
-    so a capture that was never checked cannot be applied later as plain text.  Typed or pasted text
-    without a capture stays as before. */
+ box.querySelector('.paste-clip').addEventListener('click',safe(()=>pasteFromSystem(dialog)));
  /* The 'close' event comes later, as a task of its own: by then the box may already be open again with new
-    work in it (closed and reopened quickly), which that late cleanup would wipe.  The cleanup runs when the
-    box actually closes instead (seen right after the change), and any work started before that is seen
-    first ends the closed session (newWork reads the pending changes first). */
- const ended=()=>{if(captured||cap)text.value='';captured=false;dialog.querySelector('.capture-guard')?.setAttribute('hidden','');
-  preview.hidden=true;preview.removeAttribute('src');info.hidden=true;showColumns({})};
- const closings=records=>{for(const r of records)if(r.oldValue!==null){
-   readCount++;if(dialog.ocrJob){api('ocr_cancel',{job:dialog.ocrJob}).catch(()=>{});dialog.ocrJob=null}busy=false;
-   dialog.stage('close');ended()}};
+    work in it.  The cleanup runs when the box actually closes instead (seen right after the change), and any
+    work started before that is seen first ends the closed session (newWork reads the pending changes first). */
+ /* A box that closes (취소, Esc, after applying) ends its session: its table goes, so nothing from it can be
+    applied later.  A box that opens starts a new session with an empty table (dialog.begin). */
+ const closings=records=>{for(const r of records)if(r.oldValue!==null){readCount++;busy=false;dialog.stage('close');info.hidden=true;text.value=''}};
+ dialog.begin=()=>{closings(watcher.takeRecords());readCount++;busy=false;dialog.stage('open');info.hidden=true;text.value=''};
  const watcher=new MutationObserver(closings);watcher.observe(dialog,{attributes:true,attributeFilter:['open'],attributeOldValue:true});
 }
-/* OCR runs in its own process on this PC: start it, show the seconds, allow closing the box meanwhile. */
-async function ocrJob(url,info,dialog,ticket){
- const {job}=await api('ocr_start',{image:url});dialog.stage?.('ocr_start:'+String(job).slice(0,6)+' t'+ticket+'/'+dialog.workToken?.());
- // the box's work changed while the reading was being started (closed, typed into, new input): stop it
- if(ticket!=null&&!dialog.isCurrent(ticket)){api('ocr_cancel',{job}).catch(()=>{});throw Error('취소했습니다.')}
- dialog.ocrJob=job;
- while(true){
-  await new Promise(r=>setTimeout(r,500));
-  if(dialog.ocrJob!==job)throw Error('취소했습니다.');
-  const s=await api('ocr_status',{job});dialog.stage?.('status:'+s.state+':'+s.seconds);
-  if(dialog.ocrJob!==job||(ticket!=null&&!dialog.isCurrent(ticket)))throw Error('취소했습니다.');     // closed while asking
-  if(s.state==='done'){dialog.ocrJob=null;return s.result}
-  if(s.state==='error'){dialog.ocrJob=null;throw Error(s.error)}
-  info.textContent=`캡처 이미지에서 원소와 함유량을 읽는 중… ${Math.round(s.seconds)}초 (최대 ${s.limit}초 · 처음 한 번은 더 걸립니다). 기다리지 않으려면 취소하세요.`}}
-function watchPasteBox(dialog){
- new MutationObserver(()=>{if(dialog.open)api('ocr_warm').catch(()=>{});else if(dialog.ocrJob){api('ocr_cancel',{job:dialog.ocrJob}).catch(()=>{});dialog.ocrJob=null}})
-  .observe(dialog,{attributes:true,attributeFilter:['open']})}
-/* The paste box a capture or table goes to from the page itself (no box open yet). */
+/* Every opening of a paste box is a new session that starts with an empty table. */
+function openPasteBox(sel){const d=$(sel);d.begin?.();d.showModal();return d}
+/* The paste box a table goes to from the page itself (no box open yet). */
 function pasteDialogFor(){
  const page=document.body.dataset.page;
- if(page==='input'){$('#paste-text').value='';$('#paste-dialog').showModal();return $('#paste-dialog')}
+ if(page==='input')return openPasteBox('#paste-dialog');
  if(page==='compare'){const host=document.activeElement?.closest?.('[data-sample-id]');const button=host?.querySelector('[data-action="paste"]');
   if(!button){toast('붙여넣을 시료(정상부·불량부)의 입력 칸을 한 번 누른 뒤 다시 붙여넣으세요.');return null}
   button.click();return $('#cmp-paste-dialog')}
- toast('표나 캡처는 시료 입력 화면에서 붙여넣으세요.');return null}
+ toast('표는 시료 입력 화면에서 붙여넣으세요.');return null}
 /* Ctrl+V on an input page (not inside a text box) opens the right paste box. */
 document.addEventListener('paste',safe(async ev=>{
- if($('dialog[open]'))return;const f=captureFile(ev),t=clipText(ev);
- if(!f&&!(t&&/\d/.test(t)&&/[\t\n,;]/.test(t)))return;
- const editable=ev.target?.closest?.('input,textarea,[contenteditable]');if(!f&&editable)return;
+ if($('dialog[open]'))return;
+ if(imageOnly(ev)){ev.preventDefault();toast(IMAGE_REFUSED);return}
+ const t=clipText(ev);
+ if(!(t&&/\d/.test(t)&&/[\t\n,;]/.test(t)))return;
+ const editable=ev.target?.closest?.('input,textarea,[contenteditable]');if(editable)return;
  ev.preventDefault();const d=pasteDialogFor();if(!d)return;
- if(f)await d.capture(f);else d.putText(t);
+ d.putText(t);
 }));
-function dataURLBlob(url){const [head,data]=url.split(',');const bytes=atob(data),out=new Uint8Array(bytes.length);for(let i=0;i<bytes.length;i++)out[i]=bytes.charCodeAt(i);return new Blob([out],{type:head.slice(5).split(';')[0]||'image/png'})}
 /* Read this PC's clipboard through the local server: for PCs where the embedded view gets no
    usable paste (Ctrl+V not delivered, or the clipboard is handed only to approved programs). */
 async function pasteFromSystem(dialog,target){
@@ -315,7 +205,6 @@ async function pasteFromSystem(dialog,target){
  const d=await api('clipboard');dialog?.stage?.('clipboard-answer:'+d.kind+':t'+ticket+'/'+dialog?.workToken?.());
  if(dialog?.newWork){if(!dialog.isCurrent(ticket))return false}
  else if($('dialog[open]')||document.body.dataset.page!==page||document.activeElement!==focus)return false;
- if(d.kind==='image'){dialog=dialog||pasteDialogFor();if(dialog)await dialog.capture(dataURLBlob(d.image));return true}
  if(d.kind==='text'){
   const table=/[\t\n]/.test(d.text.trim());
   if(target&&(target.matches?.('textarea')||(!table&&target.matches?.('input:not([type=file]):not([type=checkbox]):not([type=radio])')))){
@@ -323,6 +212,7 @@ async function pasteFromSystem(dialog,target){
    const s=target.selectionStart??target.value.length,e=target.selectionEnd??s;target.setRangeText(d.text.replace(/\r\n/g,'\n'),s,e,'end');target.dispatchEvent(new Event('input',{bubbles:true}));return true}
   dialog=dialog||pasteDialogFor();if(dialog)dialog.putText(d.text);return true}
  dialog?.done?.(ticket);
+ if(d.kind==='image'){if(dialog?.refusePicture)dialog.refusePicture('clipboard');else toast(IMAGE_REFUSED);return false}
  if(dialog?.note)dialog.note('bad',d.message);else toast(d.message);return false}
 /* Element search list inside the page.  The browser's own suggestion list (datalist) shows only the
    element already chosen once a value is in the box, and in the embedded Edge it may not open at all:
@@ -410,7 +300,7 @@ document.addEventListener('keydown',ev=>{
   if(!dialog&&($('dialog[open]')||document.body.dataset.page!==page||document.activeElement!==target))return;
   mine.owner='fallback';pasteFromSystem(dialog,target).catch(error)},400);
 },true);
-setupCapture('#paste-dialog','#paste-text');
+setupPasteBox('#paste-dialog','#paste-text');
 window.edsReady=init().then(setupProjectFiles); window.edsReady.catch(error);
 /* In a normal browser tab the local server stops after 3 idle minutes; keep it alive while the tab is open. */
 if(!document.documentElement.classList.contains('suite-embedded'))setInterval(()=>{api('heartbeat').catch(()=>{})},30000);
@@ -421,12 +311,11 @@ async function pageTest(c){
   rows:[...h.querySelectorAll('[data-row]')].map(r=>[r.querySelector('[data-field=element]')?.value.split(' ')[0]||'',r.querySelector('[data-field=mass]')?.value||'']).filter(r=>r[0])}));
  const target=(c.args||{}).target||0;
  if(c.test==='native_confirm'){const t=performance.now();const r=confirm('점검');return {result:r,ms:Math.round(performance.now()-t),visibility:document.visibilityState}}
- if(c.test==='compare_apply'||c.test==='capture_apply'){
+ if(c.test==='compare_apply'){
   go('compare');await wait(()=>document.querySelectorAll('[data-sample-id] [data-action=paste]').length>target);
   const before=samples();
   document.querySelectorAll('[data-sample-id] [data-action=paste]')[target].click();const d=$('#cmp-paste-dialog');
-  if(c.test==='capture_apply'){d.capture(dataURLBlob(c.args.image));await wait(()=>$('#cmp-paste-text').value.includes('Si'),150000)}
-  else $('#cmp-paste-text').value=c.args.text;
+  $('#cmp-paste-text').value=c.args.text;
   const text=$('#cmp-paste-text').value;$('#cmp-paste-apply').click();
   const asked=await wait(()=>($('#ask-dialog')?.open?'ask':(!d.open?'closed':null)),10000);
   const question=asked==='ask'?$('#ask-dialog .ask-text').textContent:null;if(asked==='ask')$('#ask-dialog .ask-yes').click();
@@ -438,7 +327,7 @@ async function pageTest(c){
  const describe=el=>el?{tag:el.tagName,cls:el.className||'',field:el.dataset?.field||'',value:'value' in el?el.value:null,id:el.id||''}:null;
  const all=sel=>[...document.querySelectorAll(sel)];
  if(c.test==='setup_input'){go('input');populate(c.args.rows||[],c.args.mode||'simple',c.args.context||{});dirty=false;await new Promise(r=>setTimeout(r,100));return {ok:true}}
- if(c.test==='clip_script'){window.edsTestHooks={clipboard:c.args.answers||[],ocrDelay:c.args.ocr_delay||0,pasteHold:c.args.paste_hold||0,pasteText:c.args.paste_text||''};return {ok:true}}
+ if(c.test==='clip_script'){window.edsTestHooks={clipboard:c.args.answers||[],pasteHold:c.args.paste_hold||0,pasteText:c.args.paste_text||''};return {ok:true}}
  if(c.test==='go'){if(c.args.page==='compare'){go('compare')}else go(c.args.page);await new Promise(r=>setTimeout(r,150));return {ok:true}}
  if(c.test==='rect'){const el=all(c.args.selector)[c.args.index||0];if(!el)return {missing:c.args.selector};el.scrollIntoView({block:'center',inline:'nearest'});
   await new Promise(r=>setTimeout(r,120));const r=el.getBoundingClientRect();
@@ -453,12 +342,10 @@ async function pageTest(c){
    picker:!!$('.element-picker:not([hidden])'),pickerItems:all('.element-picker:not([hidden]) [role=option]').map(o=>o.textContent).slice(0,12),
    ask:$('#ask-dialog')?.open?$('#ask-dialog .ask-text').textContent:null,error:$('#error').hidden?null:$('#error').textContent,
    result:!$('#result-content').hidden,mode,sample:$('#sample')?.value,note:$('#note')?.value,page:document.body.dataset.page,toast:$('.toast')?.textContent||$('#toast')?.textContent||null,cmpError:$('#cmp-error')?.hidden===false?$('#cmp-error').textContent:null,
-   paste:{open:!!$('#paste-dialog')?.open,text:$('#paste-text')?.value,state:$('#paste-dialog')?.captureState?.()||null,
-    info:$('#paste-dialog .capture-info')?.hidden===false?$('#paste-dialog .capture-info').textContent:null,applyDisabled:!!$('#paste-apply')?.disabled,work:$('#paste-dialog')?.workLog,
-    guard:$('#paste-dialog .capture-guard')?.hidden===false?$('#paste-dialog .capture-guard').textContent:null},
-   cmpPaste:{open:!!$('#cmp-paste-dialog')?.open,text:$('#cmp-paste-text')?.value,state:$('#cmp-paste-dialog')?.captureState?.()||null,
-    info:$('#cmp-paste-dialog .capture-info')?.hidden===false?$('#cmp-paste-dialog .capture-info').textContent:null,applyDisabled:!!$('#cmp-paste-apply')?.disabled,work:$('#cmp-paste-dialog')?.workLog,
-    guard:$('#cmp-paste-dialog .capture-guard')?.hidden===false?$('#cmp-paste-dialog .capture-guard').textContent:null},
+   paste:{open:!!$('#paste-dialog')?.open,text:$('#paste-text')?.value,
+    info:$('#paste-dialog .paste-info')?.hidden===false?$('#paste-dialog .paste-info').textContent:null,applyDisabled:!!$('#paste-apply')?.disabled,work:$('#paste-dialog')?.workLog},
+   cmpPaste:{open:!!$('#cmp-paste-dialog')?.open,text:$('#cmp-paste-text')?.value,
+    info:$('#cmp-paste-dialog .paste-info')?.hidden===false?$('#cmp-paste-dialog .paste-info').textContent:null,applyDisabled:!!$('#cmp-paste-apply')?.disabled,work:$('#cmp-paste-dialog')?.workLog},
    analysis_rows:(window.edsLastAnalyzed||[]).filter(r=>r.element).map(r=>[r.element,r.mass==null||r.mass===''?null:Number(r.mass)])}}
  return {error:'unknown test'}}
 /* Inside the suite: the host's commands and start-up times come through the local server
