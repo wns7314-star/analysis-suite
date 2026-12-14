@@ -30,7 +30,8 @@ class Store:
  def comparison_history(self):
   out=[]
   for rid,payload in self.db.execute('SELECT id,payload FROM comparisons ORDER BY rowid DESC LIMIT 100'):
-   r=json.loads(payload);out.append(dict(id=rid,created_at=r['created_at'],normal=r['normal']['context']['sample'],defects=[c['analysis']['context']['sample'] for c in r['comparisons']]))
+   r=json.loads(payload);out.append(dict(id=rid,created_at=r['created_at'],normal=r['normal']['context']['sample'],defects=[c['analysis']['context']['sample'] for c in r['comparisons']],
+                                         state=r.get('history_state') or '확정'))   # older records were saved by hand
   return out
  def comparison_load(self,rid):
   row=self.db.execute('SELECT payload FROM comparisons WHERE id=?',(rid,)).fetchone()

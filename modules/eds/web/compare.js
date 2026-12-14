@@ -70,8 +70,10 @@
   <div class="card"><div class="card-head"><h2>선택한 불량부 상세 비교</h2><select id="cmp-result-select" aria-label="상세 비교할 불량부">${r.comparisons.map((c,i)=>`<option value="${c.sample_id}" ${c.sample_id===sel.sample_id?'selected':''}>${i+1}. ${esc(c.analysis.context.sample)}</option>`).join('')}</select></div><div id="cmp-pair"></div></div>
   <div class="cmp-candidate-panels">${candidatePanel(r.normal,'정상부',r.normal.sample_id)}${candidatePanel(sel.analysis,'선택한 불량부',sel.sample_id)}</div>
   <details class="card cmp-full-notes"><summary>전체 시료의 입력 점검 · 비교 해석 안내</summary>${[r.normal,...r.comparisons.map(c=>c.analysis)].map((a,i)=>`<h3>${i===0?'정상부':`불량부 ${i}`} · ${esc(a.context.sample)}</h3><p>계산 기준 ${esc(a.input.basis)} / 원본 합계 ${fields.map(f=>`${f}: ${fmt(a.input.totals[f],3)}`).join(' · ')}</p>${a.input.critical.map(m=>`<p class="warning critical">${esc(m)}</p>`).join('')}${a.input.warnings.map(m=>`<p class="warning">${esc(m)}</p>`).join('')}`).join('')}${r.comparisons.map(c=>`<h3>비교 점검 · ${esc(c.analysis.context.sample)}</h3>${c.warnings.map(m=>`<p>${esc(m)}</p>`).join('')}`).join('')}<ul>${r.limitations.map(m=>`<li>${esc(m)}</li>`).join('')}</ul></details>
-  <div class="report-actions"><button data-cmp-action="save-history" class="primary">비교 이력 저장</button><div>${['html','csv','json'].map(f=>`<button data-cmp-action="export" data-format="${f}">비교 ${f==='html'?'보고서 HTML':f.toUpperCase()}</button>`).join(' ')} <button data-cmp-action="edit">입력 수정</button></div></div>`;
-  renderMatrix();renderPair();renderStudioOverview();
+  <div class="report-actions"><button data-cmp-action="save-history" class="primary" ${r.history_state==='확정'?'disabled':''}>${r.history_state==='확정'?'이력에 확정 저장됨':'이력에 확정으로 저장'}</button><div>${['html','csv','json'].map(f=>`<button data-cmp-action="export" data-format="${f}">비교 ${f==='html'?'보고서 HTML':f.toUpperCase()}</button>`).join(' ')} <button data-cmp-action="edit">입력 수정</button></div></div>
+  <p class="muted">이 결과는 이력에 자동으로 남았습니다 (${esc(r.history_state||'미검증')}). 보고서는 서버가 저장 폴더에 바로 저장하고, 위쪽에 전체 경로와 ‘폴더 열기’가 보입니다.</p>
+  <details class="card" id="cmp-result-history" open><summary>비교 이력 — 저장된 결과를 그대로 다시 엽니다</summary><div id="cmp-result-history-list"></div></details>`;
+  renderMatrix();renderPair();renderStudioOverview();loadCmpHistory().catch(error);
  }
  function renderStudioOverview(){
   const r=C.result,c=r.comparisons.find(x=>x.sample_id===C.selected);
@@ -92,7 +94,11 @@
   $('#cmp-pair').innerHTML=`<div class="cmp-pair-facts"><span>공통 입력 <b>${c.common_count}개</b></span><span>불량부에만 입력 <b>${esc(c.defect_only.join(', ')||'없음')}</b></span><span>정상부에만 입력 <b>${esc(c.normal_only.join(', ')||'없음')}</b></span></div>${c.warnings.map(m=>`<p class="warning">${esc(m)}</p>`).join('')}${C.result.normal.input.critical.length||c.analysis.input.critical.length?'<p class="warning critical">입력값에 확인할 사항이 있습니다. 아래 입력 점검 항목을 확인하세요.</p>':''}<p class="muted">같은 0–100% 축의 두 막대를 비교하세요. + 증가 / − 감소이며 좋음·나쁨의 판정이 아닙니다.${k==='raw'?' 원본 Mass가 100%를 넘으면 막대 끝을 100%로 제한하며 실제값은 숫자로 표시합니다.':''}</p><div class="cmp-pair-legend"><span class="normal">정상부</span><span class="defect">불량부</span><span>차이 (%p)</span></div>${rows.length?rows.map(row=>{const a=row[k];return `<div class="cmp-pair-row"><b title="${esc(getElement(row.element)?.label)}">${row.element}</b><div class="cmp-bar-pair">${[['normal','정상'],['defect','불량']].map(([v,t])=>`<div class="cmp-bar-line"><span>${t}</span><div class="cmp-track">${a[v]===null?'<span class="cmp-missing">미입력</span>':`<div class="cmp-bar ${v}" style="width:${Math.min(a[v],100)}%"></div>`}</div><span>${numberCell(a[v])}</span></div>`).join('')}</div><strong>${numberCell(a.delta,true)}</strong></div>`;}).join(''):'<p class="empty">표시할 원소가 없습니다.</p>'}`;
  }
  function candidatePanel(a,role,id){return `<div class="card cmp-candidates"><div class="card-head"><h2>${role} 후보 Top 5</h2><button data-cmp-action="single" data-id="${id}">개별 상세 분석</button></div><p class="muted">${esc(a.context.sample)} · ${esc(a.status)}</p><ol>${a.candidates.slice(0,5).map(c=>`<li><div>${esc(c.material.name)}<small>${esc(c.material.kind)}</small></div><b>${fmt(c.score,1)}</b></li>`).join('')}</ol><details><summary>공정에서 확인할 자재·부품</summary>${a.process_candidates.length?a.process_candidates.map(p=>`<h3>${esc(p.title)}</h3><p>${esc(p.where)}</p><p>${esc(p.check)}</p>`).join(''):`<p>${esc(a.candidates[0].material.checks)}</p>`}</details><p class="muted">시료 전체 조성의 후보입니다. 순수 이물 성분이나 실제 발생원의 확정 결과가 아닙니다.</p></div>`;}
- async function loadCmpHistory(){const rs=await api('comparison_history');$('#cmp-history-list').innerHTML=rs.length?rs.map(r=>`<div class="cmp-history-row"><div><b>${esc(r.normal)}</b> vs 불량부 ${r.defects.length}건<small>${esc(new Date(r.created_at).toLocaleString('ko-KR'))} · ${esc(r.defects.join(', '))}</small></div><button data-action="history-load" data-id="${esc(r.id)}">입력 복원</button><button data-action="history-delete" data-id="${esc(r.id)}">삭제</button></div>`).join(''):'<p class="muted">저장된 비교 이력이 없습니다.</p>';}
+ async function loadCmpHistory(){const rs=await api('comparison_history');
+  // every comparison is kept by itself (미검증); ‘확정으로 저장’ marks the one the user stands by (확정)
+  const rows=full=>rs.length?rs.map(r=>`<div class="cmp-history-row"><div><span class="pill ${r.state==='확정'?'':'muted'}">${esc(r.state)}</span> <b>${esc(r.normal)}</b> vs 불량부 ${r.defects.length}건<small>${esc(new Date(r.created_at).toLocaleString('ko-KR'))} · ${esc(r.defects.join(', '))}</small></div><button data-action="history-open" data-cmp-action="history-open" data-id="${esc(r.id)}" class="primary">결과 열기</button>${full?`<button data-action="history-load" data-id="${esc(r.id)}">입력 복원</button><button data-action="history-delete" data-id="${esc(r.id)}">삭제</button>`:''}</div>`).join(''):'<p class="muted">비교 이력이 없습니다. 비교 분석을 하면 자동으로 남습니다.</p>';
+  const work=$('#cmp-history-list'),shown=$('#cmp-result-history-list');if(work)work.innerHTML=rows(true);if(shown)shown.innerHTML=rows(false);}
+ async function openHistory(id){const r=await api('comparison_open',{id});C.result=r;C.selected=r.comparisons[0].sample_id;C.basis='mass';C.query='';C.changed=false;renderComparison();go('comparison');toast('저장된 비교 결과를 그대로 열었습니다 ('+(r.history_state||'확정')+').');}
  function demoProject(kind){
   const p=makeProject();const context={stage:config.stages[1],kv:'10',substrate:'유리',coating:'없음',process:'DEMO-LINE',demo:true,note:'가상 비교 예제 · 실제 시료가 아닙니다.'};
   function setup(s,name,comp,field='mass'){s.context={...s.context,...context,sample:'DEMO · '+name};s.rows=Object.entries(comp).map(([element,v])=>({...blankRow(),element,[field]:v}));if(field!=='mass'){s.mode='advanced';s.basis=field;}}
@@ -117,7 +123,7 @@
   if(action==='copy-conditions'){for(const k of ['stage','kv','substrate','coating','process'])s.context[k]=C.project.normal.context[k];mark();renderEditor('defect');toast('정상부의 입력 조건을 복사했습니다. 실제 측정 조건도 같은지 확인하세요.');}
   if(action==='paste'){pasteTarget=s.id;$('#cmp-paste-title').textContent=roleLabel(s)+' · '+label(s);openPasteBox('#cmp-paste-dialog');}
   if(action==='csv'){fileAction='csv';fileTarget=s.id;$('#cmp-file').accept='.csv,.tsv,.txt';$('#cmp-file').value='';$('#cmp-file').click();}
-  if(action==='save-project'){download(JSON.stringify(snapshot(),null,2),'EDS_comparison_input.json');C.dirty=false;$('#cmp-save-status').textContent='비교 입력 파일 저장 요청 완료';}
+  if(action==='save-project'){const f=await api('save_input',{content:JSON.stringify(snapshot(),null,2),filename:'EDS_comparison_input.json'});finishExport(f);C.dirty=false;$('#cmp-save-status').textContent='비교 입력 저장 · '+f.path;}
   if(action==='open-project'){fileAction='project';$('#cmp-file').accept='.json';$('#cmp-file').value='';$('#cmp-file').click();}
   if(action==='demo'){if(await confirmReplace())setProject(demoProject($('#cmp-demo-kind').value));}
   if(action==='clear'){if(await confirmReplace())setProject(makeProject());}
@@ -125,6 +131,7 @@
   if(action==='history-refresh')await loadCmpHistory();
   if(action==='history-load'){if(!(await confirmReplace()))return;const p=await api('comparison_load',{id:b.dataset.id});setProject(p);toast('입력을 복원했습니다. 현재 DB로 다시 비교 분석해 주세요.');}
   if(action==='history-delete'){if(await ask('저장된 비교 이력을 삭제할까요?','삭제')){await api('comparison_delete',{id:b.dataset.id});await loadCmpHistory();}}
+  if(action==='history-open')await openHistory(b.dataset.id);
  }
  async function resultClick(ev){
   const b=ev.target.closest('[data-cmp-action]');if(!b||!C.result)return;
@@ -132,7 +139,8 @@
   if(action==='edit')go('compare');
   if(action==='select-result'){C.selected=b.dataset.id;renderComparison();}
   if(action==='basis'){C.basis=b.dataset.value;renderComparison();}
-  if(action==='save-history'){await api('comparison_save',{id:C.result.result_id});C.dirty=false;$('#cmp-save-status').textContent='비교 이력 저장 완료';await loadCmpHistory();toast('정상부와 모든 불량부를 비교 이력에 저장했습니다.');}
+  if(action==='save-history'){await api('comparison_save',{id:C.result.result_id});C.result.history_state='확정';C.dirty=false;$('#cmp-save-status').textContent='비교 이력 확정 저장 완료';renderComparison();toast('이 비교 결과를 확정으로 이력에 저장했습니다.');}
+  if(action==='history-open')await openHistory(b.dataset.id);
   if(action==='export'){const f=await api('comparison_export',{id:C.result.result_id,format:b.dataset.format});finishExport(f);}
   if(action==='single'){const a=b.dataset.id===C.result.normal.sample_id?C.result.normal:C.result.comparisons.find(c=>c.sample_id===b.dataset.id).analysis;
    // the individual sample page may hold the user's own work: ask before it is replaced (취소·Esc: nothing changes)
