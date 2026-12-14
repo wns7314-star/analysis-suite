@@ -15,3 +15,4 @@
 .saved-bar b{display:block;font-size:13px}
 .saved-bar code{display:block;font-size:12px;color:#36505f;word-break:break-all}
 .saved-bar>div:last-child{display:flex;gap:6px;flex:none}
+.db-basis{display:flex;align-items:center;gap:10px;flex-wrap:wrap;margin-top:8px;font-size:12px;color:#5b7083}.db-basis .pill{background:#fff5df;color:#887344;border-color:#ecd9a8}.db-basis button{font-size:12px;padding:5px 10px}.db-changed{color:#994936}

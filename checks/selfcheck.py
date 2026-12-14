@@ -599,6 +599,51 @@ class Acceptance(unittest.TestCase):
                 with patch('tkinter.messagebox.askyesno',return_value=True):
                     hub.request_close()
 
+    def test_eds_history_result_shows_its_db_and_reruns(self):
+        """보완 ② (2026-12-15): 이력에서 연 비교 결과에 ‘저장 당시 DB 기준’ 배지와 [현재 DB로 다시 분석] — 누르면 새 결과
+        (배지 없음)가 열리고 이력이 하나 늘어남. 새로 비교한 결과에는 배지가 없음."""
+        import tkinter as tk
+        import uuid
+        from suite.ui import Hub
+        prefs=self.root/'rerun-prefs'
+        prefs.mkdir()
+        root=tk.Tk()
+        with patch.dict(os.environ,{'EDS_VIEW_TEST':'1','EDS_VIEW_ENGINE':'qt'}),patch('suite.core.user_dir',return_value=prefs):
+            hub=Hub(root,self.root)
+            try:
+                root.update()
+                hub.tool_tree.selection_set('eds')
+                until(lambda:hub.active and hub.active.tool.id=='eds',10,root.update)
+                eds=hub.active.app
+                until(lambda:eds.loaded,120,root.update)
+                def js(expr):
+                    ident=uuid.uuid4().hex
+                    answer=eds.context.with_suffix(f'.test-{ident}.json')
+                    eds.send({'test_js':expr,'id':ident})
+                    until(answer.exists,20,root.update)
+                    return json.loads(answer.read_text('utf-8'))['value']
+                def wait(expr,timeout=60):
+                    until(lambda:js(expr),timeout,root.update)
+                js("go('compare');$('#cmp-demo-kind').value='mixed';document.querySelector('[data-action=\"demo\"]').click();true")
+                time.sleep(.5)
+                if js("!!$('#ask-dialog')?.open"):
+                    js("$('#ask-dialog .ask-yes').click();true")
+                js("$('#cmp-run').click();true")
+                wait("!!document.querySelector('[data-cmp-action=\"export\"][data-format=\"html\"]')")
+                self.assertFalse(js("!!$('#cmp-db-basis')"))                                  # a new comparison: no badge
+                wait("!!document.querySelector('#cmp-result-history-list [data-cmp-action=\"history-open\"]')")
+                js("document.querySelector('#cmp-result-history-list [data-cmp-action=\"history-open\"]').click();true")
+                wait("!!$('#cmp-db-basis')")
+                badge=js("$('#cmp-db-basis').textContent")
+                self.assertIn('저장 당시 DB 기준',badge)
+                self.assertIn('지금 DB와 같음',badge)
+                self.assertEqual(js("$('#cmp-rerun').textContent"),'현재 DB로 다시 분석')
+                js("$('#cmp-rerun').click();true")
+                wait("!$('#cmp-db-basis') && document.querySelectorAll('#cmp-result-history-list [data-cmp-action=\"history-open\"]').length===2")
+            finally:
+                with patch('tkinter.messagebox.askyesno',return_value=True):
+                    hub.request_close()
+
     def test_eds_paste_of_excel_table_and_refused_picture(self):
         """Ctrl+V of an Excel table (text + cell picture) goes in as text; a picture alone is refused with a message."""
         import tkinter as tk

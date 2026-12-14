@@ -1,6 +1,7 @@
 """Offline loopback GUI. Python standard library only; no external service."""
 from __future__ import annotations
-import argparse, json, os, secrets, sys, time, uuid, webbrowser
+import argparse, hashlib, json, os, secrets, sys, time, uuid, webbrowser
+from datetime import datetime, timezone
 from pathlib import Path
 from http.server import HTTPServer, BaseHTTPRequestHandler
 from urllib.parse import urlsplit
@@ -59,6 +60,11 @@ class Application:
  def __init__(self,directory):
   self.store=Store(directory);self.results={};self.comparisons={};self.running=True;self.last_seen=time.monotonic()
   self.written=set();self.open_folder_command=open_in_file_manager
+ def db_basis(self):
+  """The database a comparison is computed with: built-in DB version and the user's own references."""
+  refs=sorted((m['id'],json.dumps(m.get('composition'),sort_keys=True)) for m in self.store.refs())
+  return dict(db_version=DB_VERSION,user_refs=len(refs),refs_digest=hashlib.sha256(json.dumps(refs).encode()).hexdigest()[:16],
+              at=datetime.now(timezone.utc).isoformat())
  def settings(self):
   try: return json.loads((self.store.path/'settings.json').read_text('utf-8'))
   except (OSError,ValueError): return {}
@@ -99,6 +105,7 @@ class Application:
   if action=='comparison_validate': return validate_project(p.get('project'))
   if action=='compare':
    r=compare(p.get('project'),self.store.refs());self.comparisons[r['result_id']]=r
+   r['db_basis']=self.db_basis()   # which database the result was computed with (shown when it is opened again)
    r['history_state']='미검증';self.store.save_comparison(r)   # every comparison is kept; 확정 once the user saves it
    while len(self.comparisons)>20: self.comparisons.pop(next(iter(self.comparisons)))
    return r
@@ -106,6 +113,16 @@ class Application:
   if action=='comparison_open':
    r=self.store.comparison_load(str(p.get('id','')))
    self.comparisons[r['result_id']]=r
+   while len(self.comparisons)>20: self.comparisons.pop(next(iter(self.comparisons)))
+   # shown as it was saved: say on which database, and whether today's database is the same
+   now=self.db_basis();basis=r.get('db_basis')
+   changed=not basis or (basis.get('db_version'),basis.get('refs_digest'))!=(now['db_version'],now['refs_digest'])
+   return dict(r,from_history=True,db_basis=basis,db_now=now,db_changed=changed)
+  if action=='comparison_rerun':
+   # the saved input, compared again on today's database: a new result (미검증); the saved one stays as it was
+   old=self.store.comparison_load(str(p.get('id','')))
+   r=compare(old['project'],self.store.refs());r['rerun_of']=old['result_id'];r['db_basis']=self.db_basis()
+   r['history_state']='미검증';self.store.save_comparison(r);self.comparisons[r['result_id']]=r
    while len(self.comparisons)>20: self.comparisons.pop(next(iter(self.comparisons)))
    return r
   if action=='export_folder':

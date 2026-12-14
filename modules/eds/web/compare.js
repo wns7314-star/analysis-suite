@@ -57,11 +57,18 @@
  const conditionLabel=s=>({matched:'입력 조건 일치',incomplete:'조건 확인 필요',mismatch:'조건 불일치'}[s]);
  function allElements(){return [...new Set(C.result.comparisons.flatMap(c=>c.rows.map(r=>r.element)))].sort();}
  function matches(e){const q=C.query.toLowerCase();return !q||(getElement(e)?.label||e).toLowerCase().includes(q);}
+ // a result opened from the history: which database it was computed with, and one click to compute it on today's
+ function dbBasis(r){
+  if(!r.from_history)return '';
+  const b=r.db_basis,when=b&&b.at?new Date(b.at).toLocaleString('ko-KR'):'';
+  const what=b?`DB ${esc(b.db_version)} · 사용자 기준 ${b.user_refs}개${when?' · '+when:''}`:'이전 버전에서 저장되어 DB 기록 없음';
+  const now=r.db_changed?`<b class="db-changed">지금 DB와 다를 수 있음</b> (지금: DB ${esc(r.db_now.db_version)} · 사용자 기준 ${r.db_now.user_refs}개)`:'지금 DB와 같음';
+  return `<div class="db-basis" id="cmp-db-basis"><span class="pill">저장 당시 DB 기준</span><span>${what} — ${now}</span><button data-cmp-action="rerun" id="cmp-rerun">현재 DB로 다시 분석</button></div>`;}
  function renderComparison(){
   if(!C.result)return;
   const r=C.result, sel=r.comparisons.find(c=>c.sample_id===C.selected)||r.comparisons[0];C.selected=sel.sample_id;
   $('#comparison-content').className='';
-  $('#comparison-content').innerHTML=`<div class="cmp-result-heading"><div><span class="eyebrow">NORMAL vs DEFECT · ${r.comparisons.length} SAMPLES</span><h2>정상부와 다른 점을 한눈에</h2><p class="muted">정상부: ${esc(r.normal.context.sample)} · ${new Date(r.created_at).toLocaleString('ko-KR')}${[r.normal,...r.comparisons.map(c=>c.analysis)].some(a=>a.context.demo)?' · 가상 예제 (실측 아님)':''}</p></div><button data-cmp-action="edit">입력 수정</button></div>
+  $('#comparison-content').innerHTML=`<div class="cmp-result-heading"><div><span class="eyebrow">NORMAL vs DEFECT · ${r.comparisons.length} SAMPLES</span><h2>정상부와 다른 점을 한눈에</h2><p class="muted">정상부: ${esc(r.normal.context.sample)} · ${new Date(r.created_at).toLocaleString('ko-KR')}${[r.normal,...r.comparisons.map(c=>c.analysis)].some(a=>a.context.demo)?' · 가상 예제 (실측 아님)':''}</p>${dbBasis(r)}</div><button data-cmp-action="edit">입력 수정</button></div>
   <div class="cmp-summary-scroll studio-all-candidates"><table class="cmp-summary"><thead><tr><th>시료</th><th>1위 물질 후보 / 유사도</th><th>정상부 대비 최대 차이</th><th>조건 · 입력 점검</th></tr></thead><tbody>
   <tr class="cmp-normal-summary"><td><b>정상부</b><small>${esc(r.normal.context.sample)}</small></td><td>${esc(r.normal.candidates[0].material.name)} <b>${fmt(r.normal.candidates[0].score,1)}</b><small>${esc(r.normal.status)}</small></td><td>비교 기준</td><td>${r.normal.input.critical.length?'입력 검토 필요':'기준 시료'}<small>입력 경고 ${r.normal.input.warnings.length}건</small></td></tr>
   ${r.comparisons.map((c,i)=>{const a=c.analysis,m=c.max_common_delta;return `<tr class="${c.sample_id===C.selected?'cmp-selected':''}"><td><button data-cmp-action="select-result" data-id="${c.sample_id}" aria-pressed="${c.sample_id===C.selected}">불량부 ${i+1} · ${esc(a.context.sample)}</button></td><td>${esc(a.candidates[0].material.name)} <b>${fmt(a.candidates[0].score,1)}</b><small>${esc(a.status)}</small></td><td>${m?`${esc(m.element)} ${numberCell(m.mass.delta,true)} %p`:'공통 원소 없음'}<small>공통 입력 원소의 정규화 wt% 기준</small></td><td>${conditionLabel(c.condition_status)}<small>${a.input.critical.length?'입력 검토 필요 · ':''}입력 경고 ${a.input.warnings.length}건</small></td></tr>`;}).join('')}</tbody></table></div>
@@ -141,6 +148,7 @@
   if(action==='basis'){C.basis=b.dataset.value;renderComparison();}
   if(action==='save-history'){await api('comparison_save',{id:C.result.result_id});C.result.history_state='확정';C.dirty=false;$('#cmp-save-status').textContent='비교 이력 확정 저장 완료';renderComparison();toast('이 비교 결과를 확정으로 이력에 저장했습니다.');}
   if(action==='history-open')await openHistory(b.dataset.id);
+  if(action==='rerun'){const r=await api('comparison_rerun',{id:C.result.result_id});C.result=r;C.selected=r.comparisons[0].sample_id;C.changed=false;renderComparison();await loadCmpHistory();toast('저장된 입력을 현재 DB로 다시 분석했습니다. 새 결과는 이력에 미검증으로 남고, 저장된 결과는 그대로입니다.');}
   if(action==='export'){const f=await api('comparison_export',{id:C.result.result_id,format:b.dataset.format});finishExport(f);}
   if(action==='single'){const a=b.dataset.id===C.result.normal.sample_id?C.result.normal:C.result.comparisons.find(c=>c.sample_id===b.dataset.id).analysis;
    // the individual sample page may hold the user's own work: ask before it is replaced (취소·Esc: nothing changes)

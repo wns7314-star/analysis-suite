@@ -664,8 +664,8 @@ class GroupPanel:
         current = gc.cell_value(self.values, self.state['edits'], i, item, entry)
         text = simpledialog.askstring(
             '측정값 확인·고치기', f"{Path(entry['path']).name}\n{item['order']}. {self.name(item)} ({item['unit']})\n"
-            + (f'{self.review_reason(i, item)} — 비교에서 빠져 있습니다. 이미지와 같으면 그대로 확인을 누르세요.\n'
-               if self.review_reason(i, item) else '')
+            + (('판독 확인 전 값이라' if self.review_reason(i, item) == '판독 확인 전' else self.review_reason(i, item) + ' —')
+               + ' 비교에서 빠져 있습니다. 이미지와 같으면 그대로 확인을 누르세요.\n' if self.review_reason(i, item) else '')
             + '비우면 이 값을 비교에서 뺍니다. ‘원래’를 입력하면 읽은 값으로 돌아갑니다.',
             initialvalue='' if current is None else gc.num(current, 6), parent=self.frame)
         if text is None:

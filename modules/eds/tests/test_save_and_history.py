@@ -75,4 +75,35 @@ class HistoryOpens(unittest.TestCase):
         self.assertEqual(json.loads(Path(d['path']).read_text('utf-8'))['result_id'],r['result_id'])
 
 
+    def test_history_says_which_db_and_reruns_on_the_current_one(self):
+        """보완 ②: 이력에서 연 결과는 ‘저장 당시 DB 기준’(DB 버전·사용자 기준 수)과 지금 DB와 같은지 알려 주고,
+        ‘현재 DB로 다시 분석’은 저장된 입력을 지금 DB로 새로 비교해 새 이력(미검증)으로 남김 — 옛 결과는 그대로."""
+        import uuid
+        from materials import DB_VERSION
+        r=self.app.route('compare',{'project':project()})
+        opened=self.app.route('comparison_open',{'id':r['result_id']})
+        self.assertTrue(opened.get('from_history'))
+        self.assertEqual((opened.get('db_basis') or {}).get('db_version'),DB_VERSION)
+        self.assertEqual((opened.get('db_basis') or {}).get('user_refs'),0)
+        self.assertIs(opened.get('db_changed'),False)
+        # the user's own reference list changes after the comparison was saved
+        m=dict(id='user_'+uuid.uuid4().hex,name='새 기준',family='사용자 자재',composition={'Si':46.7,'O':53.3},kind='사용자 실측 기준',
+               origin='시험',stages=[],checks='',source='user',note='',required=['Si','O'],context={})
+        self.app.store.db.execute('INSERT INTO refs VALUES(?,?)',(m['id'],json.dumps(m,ensure_ascii=False)));self.app.store.db.commit()
+        self.app.store.close();self.app=Application(self.tmp.name)
+        opened=self.app.route('comparison_open',{'id':r['result_id']})
+        self.assertIs(opened.get('db_changed'),True)
+        self.assertEqual((opened.get('db_basis') or {}).get('user_refs'),0)            # what it was computed with, not what is there now
+        self.assertEqual((opened.get('db_now') or {}).get('user_refs'),1)
+        again=self.app.route('comparison_rerun',{'id':r['result_id']})
+        self.assertNotEqual(again['result_id'],r['result_id'])
+        self.assertEqual(again.get('rerun_of'),r['result_id'])
+        self.assertEqual((again.get('db_basis') or {}).get('user_refs'),1)
+        self.assertEqual(again['project'],json.loads(json.dumps(r['project'])))
+        h={x['id']:x['state'] for x in self.app.route('comparison_history',{})}
+        self.assertEqual(h,{r['result_id']:'미검증',again['result_id']:'미검증'})
+        old=self.app.route('comparison_open',{'id':r['result_id']})
+        self.assertEqual(old['comparisons'],json.loads(json.dumps(r['comparisons'])))   # the saved result is kept as it was
+        self.assertIs(self.app.route('comparison_open',{'id':again['result_id']}).get('db_changed'),False)
+
 if __name__=='__main__':unittest.main()
