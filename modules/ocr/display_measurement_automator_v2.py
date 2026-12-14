@@ -23,6 +23,7 @@ from measurement_ocr_v2 import (
     complete_group_order,
     create_template_from_result,
     derive_group_order,
+    excel_columns,
     export_excel,
     identity_warnings,
     infer_identities,
@@ -234,6 +235,7 @@ class ReviewDialog:
             "unit",
             "conf",
             "status",
+            "excel",
             "raw",
         )
         self.detection_tree = ttk.Treeview(
@@ -252,6 +254,7 @@ class ReviewDialog:
             "unit": "단위",
             "conf": "신뢰도",
             "status": "상태",
+            "excel": "Excel 열",
             "raw": "OCR 원문",
         }
         detection_widths = {
@@ -263,6 +266,7 @@ class ReviewDialog:
             "unit": 55,
             "conf": 70,
             "status": 100,
+            "excel": 110,
             "raw": 180,
         }
         for column in detection_columns:
@@ -381,6 +385,11 @@ class ReviewDialog:
         result = self._current_result()
         if result is None:
             return
+        # where each value goes in the Excel (the export's own rule) — a value in no column says so
+        try:
+            where = excel_columns(self.results, self.template)
+        except Exception:
+            where = {}
         for index, detection in enumerate(result.detections):
             self.detection_tree.insert(
                 "",
@@ -395,6 +404,7 @@ class ReviewDialog:
                     detection.unit,
                     f"{detection.confidence:.2f}",
                     detection.status,
+                    where.get((self.current_result_index, index), ""),
                     detection.raw_text,
                 ),
             )

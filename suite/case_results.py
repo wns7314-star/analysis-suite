@@ -217,6 +217,8 @@ def reconnect(rows, ident, states, has_states=True):
         row["source"] = dict(path=c["path"], sha256=c["sha256"], frame=c["frame"])
         readings = [st for st in by_source.get(f"{c['path']}|{c['sha256']}", [])
                     if not row.get("has_row_ids") or st.get("row_id") == row["row_id"]]
+        # readings kept in no column (열 미배정 값 — weak placement, name clash …): not values, still to check
+        row["unassigned"] = [st for st in readings if st["state"] == "미매칭"]
         # 2) each number against that original's own reading
         for header in list(row["values"]):
             value = row["values"][header][0]
@@ -375,6 +377,7 @@ def measurement_records(project):
         review = row.get("review") or OrderedDict()
         records.append(dict(source="OCR", path=src.get("path"), sha256=src.get("sha256"), frame=src.get("frame", 1),
                             values=row["values"], review=review, name=row["file"],
+                            unassigned=len(row.get("unassigned") or ()),
                             issue=next((why for _, why in review.values()), "")))
     latest = {}
     for record in metrology_records(project):  # oldest first: a later record of the same original version replaces
@@ -419,7 +422,7 @@ def link_values(records, images):
             out.issues[key].append(text)
     claims = {}
     for record in records:
-        if not record.get("values") and not record.get("review"):
+        if not record.get("values") and not record.get("review") and not record.get("unassigned"):
             continue
         target = None
         if record.get("path") and record.get("sha256"):
@@ -468,6 +471,8 @@ def link_values(records, images):
                 for header, item in record["review"].items():
                     waiting[header] = item
                 note(target, f"{record['source']} 판독 {len(record['review'])}개 승인 전 · {RECHECK}")
+            if record.get("unassigned"):
+                note(target, f"{record['source']} 열 미배정 값 {record['unassigned']}개 (어느 열인지 확인 필요) · {RECHECK}")
     return out
 
 

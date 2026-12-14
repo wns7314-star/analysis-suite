@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import copy
 import hashlib
 import io
 import json
@@ -1997,10 +1998,10 @@ def _match_to_template(
                          group_key=p.group_key or measurement_group(p.expected_unit), points=[])
             for p in points if not point_name_key(p.point_name) and p.slot_id not in used]
     rest = [d for n, d in enumerate(detections) if n not in taken and not point_name_key(d.point_name)]
-    plan = place_unnamed(rest, pool)
-    if not plan.problem:
+    plans, weak = place_by_group(rest, pool)       # the Excel rule: each kind on its own, weak ones unplaced
+    if True:
         for d in rest:
-            column = plan.mapping.get(d.detection_id)
+            column = None if d.detection_id in weak else plans[d.group_key].mapping.get(d.detection_id)
             if column is not None:
                 d.column_key = column.key
                 assignments[column.key] = d
@@ -2066,6 +2067,43 @@ class Placement:
     displaced: set = field(default_factory=set)   # left out by the shift, yet sitting on a column where it stands
 
 
+UNASSIGNED = "열 미배정 값"
+
+
+def same_group(column: "ExportColumn", detection: MeasurementDetection) -> bool:
+    """A column takes only its own kind of measurement (height with height, angle with angle) — exactly."""
+    return (column.group_key or measurement_group(column.expected_unit)) == detection.group_key
+
+
+def place_by_group(detections: Sequence[MeasurementDetection], columns: Sequence[ExportColumn]):
+    """Columns for one image's unnamed points, each kind of measurement on its own (a shift that fits the heights
+    says nothing about the angles).  Returns (placement per group, weak reason per detection id).
+
+    A placement is weak — its points get no column at all, never a guess — when place_unnamed found a problem,
+    or when some points of the group find no column while columns of that group are still free for this image
+    (the points then would slide into new columns beside the empty right ones).  Points displaced by a shift are
+    left without a column too."""
+    plans, weak = {}, {}
+    groups: dict[str, list[MeasurementDetection]] = {}
+    for d in detections:
+        groups.setdefault(d.group_key, []).append(d)
+    for group, members in groups.items():
+        pool = [c for c in columns if (c.group_key or measurement_group(c.expected_unit)) == group]
+        plan = place_unnamed(members, pool)
+        plans[group] = plan
+        unplaced = [d for d in members if d.detection_id not in plan.mapping]
+        used = {c.key for c in plan.mapping.values()}
+        free = [c for c in pool if c.key not in used]
+        reason = plan.problem or (
+            "같은 종류의 빈 열이 남았는데 맞는 자리가 없음 · 어느 열인지 확인 필요" if unplaced and free else "")
+        for d in members:
+            if reason:
+                weak[d.detection_id] = reason
+            elif d.detection_id in plan.displaced:
+                weak[d.detection_id] = "이동 보정 뒤 제자리 칸과 겹침 · 어느 열인지 확인 필요"
+    return plans, weak
+
+
 def place_unnamed(detections: Sequence[MeasurementDetection], columns: Sequence[ExportColumn]) -> Placement:
     """Columns for one image's unnamed points.
 
@@ -2089,7 +2127,7 @@ def place_unnamed(detections: Sequence[MeasurementDetection], columns: Sequence[
         for d in detections:
             cx, cy = d.center_normalized
             for column in columns:
-                if (column.group_key or "unknown") not in ("unknown", d.group_key):
+                if not same_group(column, d):
                     continue
                 ax, ay = centre(column)
                 dist = math.hypot(cx - dx - ax, cy - dy - ay)
@@ -2106,7 +2144,7 @@ def place_unnamed(detections: Sequence[MeasurementDetection], columns: Sequence[
     for d in detections:
         cx, cy = d.center_normalized
         for column in columns:
-            if (column.group_key or "unknown") in ("unknown", d.group_key):
+            if same_group(column, d):
                 ax, ay = centre(column)
                 shifts.add((round(cx - ax, 6), round(cy - ay, 6)))
     tried = []
@@ -2144,9 +2182,10 @@ def assign_export_columns(
     results: Sequence[ImageScanResult],
     template: MeasurementTemplate | None,
     *,
-    moved_review: bool = False,
+    moved_review: bool = True,
 ) -> list[ExportColumn]:
-    """moved_review: a placement that needed a shift is also sent for a check (the comparison tool's rule)."""
+    """moved_review: a placement that needed a shift is also sent for a check — the rule of every tool (the
+    measurement reader and the comparison tool alike)."""
     selected = [result for result in results if result.selected and not result.error]
     columns: list[ExportColumn] = []
     template_points = (
@@ -2198,8 +2237,16 @@ def assign_export_columns(
             detection.column_key = column.key
             used_keys.add(column.key)
         pool = [c for c in columns + extra_columns if not c.point_name and c.key not in used_keys]
-        plan = place_unnamed(unnamed, pool)
+        plans, weak = place_by_group(unnamed, pool)
         for detection in unnamed:
+            plan = plans[detection.group_key]
+            if detection.detection_id in weak:
+                # weak evidence: the value stays (review list, every sheet), but in no column and no average
+                detection.column_key = ""
+                detection.review_required = True
+                detection.note = ((detection.note + "; " if detection.note else "")
+                                  + f"{UNASSIGNED} — {weak[detection.detection_id]} · 평균 제외")
+                continue
             point = detection.center_normalized
             here = (point[0] - plan.shift[0], point[1] - plan.shift[1])   # in the reference frame
             column = plan.mapping.get(detection.detection_id)
@@ -2211,14 +2258,7 @@ def assign_export_columns(
             column.points.append(here)
             detection.column_key = column.key
             used_keys.add(column.key)
-            if plan.problem:
-                detection.review_required = True
-                detection.note = (detection.note + "; " if detection.note else "") + plan.problem
-            elif detection.detection_id in plan.displaced:
-                detection.review_required = True
-                detection.note = ((detection.note + "; " if detection.note else "")
-                                  + "이동 보정 뒤 제자리 칸과 겹침 · 순서 확인 필요 (값은 남김)")
-            elif plan.moved and detection.detection_id in plan.mapping:
+            if plan.moved and detection.detection_id in plan.mapping:
                 detection.review_required = detection.review_required or moved_review
                 detection.note = ((detection.note + "; " if detection.note else "")
                                   + f"치수선 위치가 함께 이동 · 잔차 {plan.residual:.3f} · 순서 "
@@ -2258,6 +2298,23 @@ def assign_export_columns(
             f"{counters[column.group_key]}"
         )
     return columns
+
+
+def excel_columns(results: Sequence[ImageScanResult], template: MeasurementTemplate | None = None) -> dict:
+    """Where each reading will go in the Excel, by the export's own rule (worked on copies, nothing changes):
+    {(image index, detection index): column label · UNASSIGNED · '' (not exported)} — for the review screen."""
+    copies = copy.deepcopy(list(results))
+    labels = {column.key: column.label for column in assign_export_columns(copies, template)}
+    out = {}
+    for i, result in enumerate(copies):
+        for j, detection in enumerate(result.detections):
+            if not result.selected or result.error or not detection.included:
+                out[(i, j)] = ""
+            elif detection.column_key:
+                out[(i, j)] = labels.get(detection.column_key, "")
+            else:
+                out[(i, j)] = UNASSIGNED
+    return out
 
 
 def _column_units(
