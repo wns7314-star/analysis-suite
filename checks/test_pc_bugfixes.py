@@ -6,9 +6,13 @@ import unittest
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
-for p in (ROOT, ROOT / "modules" / "ocr", ROOT / "modules" / "comparison", ROOT / "modules" / "ocr" / "tests"):
+for p in (ROOT, ROOT / "modules" / "ocr", ROOT / "modules" / "comparison", ROOT / "modules" / "ocr" / "tests",
+          ROOT / "modules" / "eds", ROOT / "modules" / "eds" / "tests"):
     if str(p) not in sys.path:
-        sys.path.insert(0, str(p))
+        sys.path.append(str(p))
+
+# 2(a)(b) EDS 저장 위치·이력 — the EDS module's own checks, run here as well (selfcheck · mutations)
+from test_save_and_history import SaveWhere, HistoryOpens  # noqa: E402,F401
 
 from PIL import Image  # noqa: E402
 

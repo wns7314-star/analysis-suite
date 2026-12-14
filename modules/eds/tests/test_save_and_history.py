@@ -5,7 +5,15 @@ ROOT=Path(__file__).resolve().parents[1]
 if str(ROOT) not in sys.path: sys.path.insert(0,str(ROOT))
 from app_server import Application
 from eds_engine import InputError
-from tests.test_comparison import project
+from materials import STAGES
+
+
+def project():
+    """One normal and one defect sample (synthetic) — kept here so the suite's checks can load this file too."""
+    def sample(sid,comp):
+        return dict(id=sid,rows=[dict(element=e,mass=v) for e,v in comp.items()],mode='simple',basis='mass',
+                    context=dict(sample=sid,stage=STAGES[1],kv='10',substrate='유리',coating='없음'))
+    return dict(schema='eds-comparison-v2',normal=sample('normal',{'Si':80,'O':20}),defects=[sample('d1',{'Si':70,'O':30})])
 
 
 class SaveWhere(unittest.TestCase):

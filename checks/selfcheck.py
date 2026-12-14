@@ -1153,6 +1153,8 @@ from test_data_accuracy import (SameNameImages, GroupReadings, EDSColumnsAndRepo
                                 ReadingStates, PlacementBoundaries)
 from test_judgement import Rules, ComparisonTool, AnalysisTool, Round2, Round3, Round4, Round5, Round6
 from test_ux_p0 import PairDefaults, InstrumentLabels, ExternalResults, GroupScreen, OneClickAnalysis, PairedOnlyWhenConfirmed, PairEvidence, StatisticsCheckboxes, OcrTableLayouts  # noqa: E402
+# 2026-12-14 회사 PC 테스트 후기 버그 수정: Excel 열 · 소수점 · EDS 저장/이력 · 도움말
+from test_pc_bugfixes import ExcelColumns, DecimalPoint, SaveWhere, HistoryOpens, GuideWording  # noqa: E402
 from test_user_flow import Verdicts, CaseResults, HubFlow, NoReferenceCycles, Warmup
 
 if __name__=='__main__':
