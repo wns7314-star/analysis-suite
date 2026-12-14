@@ -1,4 +1,5 @@
 """회사 PC 테스트 후기(2026-12-14) 버그 수정 — 실패 재현 검사. 합성 자료만 씀."""
+import json
 import sys
 import tempfile
 import unittest
@@ -199,6 +200,63 @@ class DecimalPoint(unittest.TestCase):
                     if c is not None and c["text"] != value and c["included"] and not c["review"]:
                         problems.append(("비교 도구 무경고 오판", path.name, value, c["text"]))
         self.assertEqual(problems, [])
+
+
+
+class GuideWording(unittest.TestCase):
+    """③ 도움말(guide.json)이 실제 판정 규칙·실제 결과 문구와 같음: ‘경향’(p 0.05~0.10) 판정은 없고, ‘차이 불명확’은
+    범주 비율 비교에서만, 예제의 결론 문구는 도구가 실제로 내는 문구."""
+
+    def guide(self, tool):
+        import json
+        return json.loads((ROOT / "modules" / tool / "guide.json").read_text("utf-8"))
+
+    def test_comparison_guide_uses_the_real_levels_and_example(self):
+        import group_compare as gc
+        sys.path.insert(0, str(ROOT / "checks"))
+        from test_comparison import entry
+        text = json.dumps(self.guide("comparison"), ensure_ascii=False)
+        self.assertNotIn("경향", text.replace("‘경향’이라고 판정하지 않습니다", ""))
+        self.assertNotIn("유의하나 변화 작음", text)
+        for label in ("차이 있음", "실무적으로 동등", "판단 불가", "설계 미확정", "Δ 확인 필요", "판단 보류"):
+            self.assertIn(label, text)
+        with tempfile.TemporaryDirectory() as t:
+            es = [entry("normal", f"N{i}.png", [(cd, "nm", 300, 100), (dp, "nm", 500, 400)], t)
+                  for i, (cd, dp) in enumerate([(150.2, 301), (149.6, 299), (150.4, 303)])]
+            es += [entry("defect", f"D{i}.png", [(cd, "nm", 300, 100), (dp, "nm", 500, 400)], t)
+                   for i, (cd, dp) in enumerate([(150.5, 341), (149.9, 339), (150.1, 346)])]
+            items, values, _ = gc.align(es, 0)
+            names = {items[0]["id"]: "CD", items[1]["id"]: "Depth"}
+            _, before = gc.analyze(es, items, values, names, {}, {}, "unconfirmed")
+            results, after = gc.analyze(es, items, values, names, {}, {it["id"]: 5.0 for it in items}, "image")
+        example = self.guide("comparison")["example"]
+        self.assertIn("설계 미확정 — 관찰값만: Depth 정상 평균 301 → 불량 평균 342 nm", before["headline"])
+        self.assertIn("설계 미확정 — 관찰값만: Depth 정상 평균 301 → 불량 평균 342 nm", example)
+        self.assertIn(after["plain"], example)
+        self.assertEqual({r["name"]: gc.LEVEL_LABEL[r["level"]] for r in results}, {"CD": "실무적으로 동등", "Depth": "차이 있음"})
+
+    def test_statistics_guide_lists_the_real_conclusions(self):
+        text = json.dumps(self.guide("statistics_tool"), ensure_ascii=False)
+        self.assertNotIn("우연으로 보기 어려운", text)
+        step = " ".join(self.guide("statistics_tool")["steps"][2])
+        self.assertIn("범주 비율을 비교하면 ‘연관 있음 / 차이 불명확’", step)   # 차이 불명확: only there
+        for label in ("차이 있음", "실무적으로 동등", "판단 불가", "Δ 확인 필요", "판단 보류"):
+            self.assertIn(label, step)
+        self.assertIn("판단 보류", self.guide("statistics_tool")["example"])
+
+    def test_reading_guide_says_what_the_plain_reasons_say(self):
+        """결론 읽는 법(통계 도구 결과 탭)과 쉬운 이유(plain)가 같은 규칙: 차이 있음은 95% CI 0 미포함 + 90% CI ±Δ 밖."""
+        from suite import plain
+        guide = plain.READING_GUIDE
+        _, why_diff = plain.explain(plain.DIFFERENT, delta=5, unit="nm")
+        self.assertIn("0을 포함하지 않고", why_diff)
+        self.assertIn("95% CI가 0을 포함하지 않고 90% CI가 ±Δ 밖", guide)
+        _, why_unclear = plain.explain(plain.INCONCLUSIVE, delta=5, unit="nm")
+        self.assertIn("95% CI)가 0을 포함", why_unclear)
+        self.assertIn("95% CI가 0을 포함", guide.split(plain.INCONCLUSIVE + ":")[1].split("·")[0])
+        self.assertIn(plain.DELTA_PENDING, guide)
+        panel = (ROOT / "modules" / "statistics_tool" / "panel.py").read_text("utf-8")
+        self.assertIn("text=READING_GUIDE", panel)          # the tool shows this very text
 
 
 if __name__ == "__main__":

@@ -35,6 +35,19 @@ def gloss(text):
     return text.replace("Δ ±", "실무 기준 Δ ±")
 
 
+# How to read a conclusion — the same rules explain() words for each result (one text, shown in the tool)
+READING_GUIDE = (
+    "결론 읽는 법 · 차이와 신뢰구간(CI)을 실무 임계값 Δ와 비교합니다 · "
+    f"{DIFFERENT}: 차이의 95% CI가 0을 포함하지 않고 90% CI가 ±Δ 밖 (여러 비교면 보정 p도 0.05 미만) · "
+    f"{EQUIVALENT}: 90% CI 전체가 ±Δ 안 · "
+    f"{INCONCLUSIVE}: 90% CI가 ±Δ 경계에 걸치거나 95% CI가 0을 포함 (독립 시료를 늘리면 결론이 날 수 있음) · "
+    f"{DELTA_PENDING}: Δ가 아직 제안값이라 판정하지 않음 · "
+    "판단 보류: 독립 시료(시료 ID·Lot)가 정해지지 않았거나 값이 부족해 CI를 낼 수 없음 · "
+    "유의하지 않음은 ‘같음’이 아닙니다. Δ는 설정의 ‘실무 임계값 Δ’에서 바꿉니다(비우면 기준 평균의 5% 제안값). "
+    "계산 근거는 ‘세부 근거’ 탭."
+)
+
+
 def explain(label, *, delta=None, unit="", cause="", scope="", corrected=False):
     """(easy conclusion, easy reason) for a final state, for anyone to read first.  label: the common result's
     verdict or summary label; cause: why it was held ('design', 'one_panel', 'few', 'lint', ...)."""

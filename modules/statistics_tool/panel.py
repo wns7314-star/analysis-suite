@@ -9,6 +9,7 @@ from pathlib import Path
 from tkinter import ttk, filedialog
 from PIL import Image, ImageTk
 from suite import theme
+from suite.plain import READING_GUIDE
 from data_input import read_table, json_records, sheets, role, heading_unit
 from data_stats import (
     analyze,
@@ -247,10 +248,7 @@ class App:
         self.verdict_picture.pack(anchor="w")
         tk.Label(self.verdict_tab, bg=theme.PAPER, fg=theme.MUTED, font=(family, 9), justify="left", anchor="w",
                  wraplength=820,
-                 text="결론 읽는 법 · 차이와 95% 신뢰구간(CI)을 실무 임계값 Δ와 비교합니다 · 차이 있음: 차이의 90% CI가 ±Δ 밖 · "
-                      "실무적으로 동등: 90% CI가 ±Δ 안 · 판단 불가: CI가 Δ에 걸침(시료를 늘리면 결론이 날 수 있음) · "
-                      "판단 보류: 독립 시료·구조가 부족해 CI를 낼 수 없음 · 유의하지 않음은 ‘같음’이 아닙니다. "
-                      "Δ는 설정의 ‘실무 임계값 Δ’에서 바꿉니다(비우면 기준 평균의 5% 제안값). 계산 근거는 ‘세부 근거’ 탭.").pack(fill="x", pady=(0, 6), before=self.verdict_picture)
+                 text=READING_GUIDE).pack(fill="x", pady=(0, 6), before=self.verdict_picture)
         details = ttk.Frame(self.tabs, padding=6)
         self.tabs.add(details, text="세부 근거 (전문가용)")
         ttk.Label(details, foreground=theme.MUTED, wraplength=840, justify="left",
