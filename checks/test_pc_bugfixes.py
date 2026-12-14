@@ -99,6 +99,49 @@ class ExcelColumns(unittest.TestCase):
             b_angle = [st for st in states if st["행 ID"] == rows["B.png"]["행 ID"] and st["단위"] == "°"]
             self.assertTrue(all(st["상태"] != "승인" for st in b_angle), b_angle)    # moved: shown for a check
 
+    def test_a_new_point_still_opens_its_own_column(self):
+        """열 미배정은 근거가 약할 때만: 기준 이미지에 없는 네 번째 높이(같은 종류의 빈 열 없음)는 새 열 ‘높이 4’에 그대로
+        들어감 — 버려지지 않음."""
+        from measurement_ocr_v2 import export_excel
+        with tempfile.TemporaryDirectory() as d:
+            d = Path(d)
+            a = result(picture(d / "A.png", 40), [(101, "nm", 500, 200), (202, "nm", 500, 400), (303, "nm", 500, 600)])
+            b = result(picture(d / "B.png", 60), [(101, "nm", 500, 200), (202, "nm", 500, 400), (303, "nm", 500, 600),
+                                                  (404, "nm", 500, 850)])
+            export_excel([a, b], d / "측정.xlsx")
+            heads, rows, states = sheet_rows(d / "측정.xlsx")
+            heights = [h for h in heads if h and h.startswith("높이")]
+            self.assertEqual(heights, ["높이 1 (nm)", "높이 2 (nm)", "높이 3 (nm)", "높이 4 (nm)"], heads)
+            self.assertEqual([rows["B.png"][h] for h in heights], [101, 202, 303, 404])
+            self.assertEqual([rows["A.png"][h] for h in heights], [101, 202, 303, None])
+
+    def test_moved_readings_wait_for_a_check_in_the_case_report(self):
+        """함께 이동한 치수(확실한 이동, 근거 2점)는 제 열에 들어가되 ‘확인 필요’ — 통합 보고서는 그 값을 승인값·평균으로
+        쓰지 않고 ‘재확인 필요’로 표시."""
+        from measurement_ocr_v2 import export_excel
+        from openpyxl import load_workbook
+        from suite import case_results as cr
+        from suite.core import Project
+        with tempfile.TemporaryDirectory() as d:
+            d = Path(d)
+            case = Project.create(d, "이동")
+            shots = [picture(d / f"단면_{i}.png", 40 + 20 * i) for i in range(3)]
+            case.add_inputs(shots)
+            rs = [result(shots[0], [(101, "nm", 300, 300), (202, "nm", 600, 300)]),
+                  result(shots[1], [(103, "nm", 301, 301), (204, "nm", 601, 299)]),
+                  result(shots[2], [(150, "nm", 500, 500), (250, "nm", 800, 500)])]     # both moved by (+200, +200)
+            export_excel(rs, case.output_dir("ocr") / "측정값.xlsx")
+            heads, rows, states = sheet_rows(case.output_dir("ocr") / "측정값.xlsx")
+            first, second = [h for h in heads if h and h.startswith("높이")]
+            self.assertEqual((rows["단면_2.png"][first], rows["단면_2.png"][second]), (150, 250))   # its own columns
+            sheet = load_workbook(cr.build_report(case), data_only=True)["측정값 (OCR)"]
+            table = list(sheet.iter_rows(min_row=3, values_only=True))
+            moved = next(r for r in table if r[1] == "단면_2.png")
+            average = next(r for r in table if r[1] == "평균")
+            self.assertFalse(any(isinstance(v, (int, float)) for v in moved[2:4]), moved)
+            self.assertTrue(any(cr.RECHECK in str(v) for v in moved[2:4]), moved)
+            self.assertEqual((average[2], average[3]), (102, 203), average)
+
     def test_review_screen_shows_the_excel_column(self):
         """검토 화면: 각 값이 Excel 몇 번째 열로 가는지 저장 규칙 그대로 표시 — 열 미배정 값도 그렇게 보임(원본은 그대로)."""
         from measurement_ocr_v2 import excel_columns, UNASSIGNED
