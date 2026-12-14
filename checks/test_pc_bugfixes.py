@@ -5,7 +5,7 @@ import unittest
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
-for p in (ROOT, ROOT / "modules" / "ocr", ROOT / "modules" / "comparison"):
+for p in (ROOT, ROOT / "modules" / "ocr", ROOT / "modules" / "comparison", ROOT / "modules" / "ocr" / "tests"):
     if str(p) not in sys.path:
         sys.path.insert(0, str(p))
 
@@ -105,6 +105,100 @@ class ExcelColumns(unittest.TestCase):
             self.assertEqual([where[(0, j)] for j in range(3)], ["높이 1", "높이 2", "높이 3"])
             self.assertEqual([where[(1, j)] for j in range(3)], [UNASSIGNED] * 3)
             self.assertTrue(all(not det.column_key and not det.review_required for det in b.detections))  # untouched
+
+
+
+def faint_point_image(path, values, size, dot, shade, quality):
+    """Gray picture with ‘Hn = value unit’ lines whose decimal point is a faint 1–2 px dot (JPEG): the way the
+    company pictures lose it.  Synthetic only."""
+    from PIL import ImageDraw
+    from benchmark_regressions import test_font
+    image = Image.new("RGB", (1000, 600), (60, 60, 60))
+    draw = ImageDraw.Draw(image)
+    font = test_font(size)
+    for k, (value, unit) in enumerate(values):
+        x, y = 80 + 450 * (k % 2), 60 + 160 * (k // 2)
+        for text in (f"H{k + 1} = ", value.split(".")[0]):
+            draw.text((x, y), text, font=font, fill=(240, 240, 240))
+            x += draw.textlength(text, font=font)
+        base = y + font.getmetrics()[0]
+        draw.rectangle((x + 1, base - dot, x + dot, base - 1), fill=(shade, shade, shade))
+        draw.text((x + dot + 2, y), value.split(".")[1] + " " + unit, font=font, fill=(240, 240, 240))
+    image.save(path, quality=quality)
+    return path
+
+
+class DecimalPoint(unittest.TestCase):
+    """3(a) 비교·판단 OCR 소수점 누락: 자동 보정 없이, 빠졌을 수 있는 값은 모두 확인 요청."""
+
+    def test_split_digits_are_kept_as_read_with_their_trace(self):
+        """‘2 494 µm’: 수정 전에는 판독을 통째로 버림. 수정 후: 읽은 그대로(2494) 남기고 흔적 ‘2 494’를 붙임 — 소수점을
+        추측해 넣지 않음."""
+        from measurement_ocr_v2 import parse_measurement_items
+        items = parse_measurement_items("H1 = 2 494 µm")
+        self.assertEqual([(p.point_name, p.value_text, p.unit, p.trace) for p in items], [("H1", "2494", "µm", "2 494")])
+        self.assertEqual([(p.value_text, p.trace) for p in parse_measurement_items("H1 = 2.494 µm")], [("2.494", "")])
+
+    def test_per_image_checks_ask_and_never_correct(self):
+        from measurement_ocr_v2 import (MeasurementDetection, ImageScanResult, Box, OCRAttempt, decimal_checks)
+
+        def det(i, value, unit, alts=(), trace=""):
+            d = MeasurementDetection(f"d{i}", Box(100, 100 + 60 * i, 120, 20), 1000, 600, order=i, value_text=value,
+                                     unit=unit, confidence=.99)
+            d.alternatives = [OCRAttempt(f"{value} {unit}", .9, "full", value, unit, trace=trace)] + \
+                [OCRAttempt(f"{a} {unit}", .9, "tile", a, unit) for a in alts]
+            return d
+        r = ImageScanResult(Path("x.png"), "x", 1, 1000, 600, detections=[
+            det(1, "2494", "µm", trace="2 494"), det(2, "3456", "nm", alts=("345.6",)),
+            det(3, "107", "µm"), det(4, "0.835", "µm"), det(5, "300", "nm"), det(6, "210.5", "nm")])
+        decimal_checks(r)
+        got = {d.detection_id: (d.value_text, d.review_required) for d in r.detections}
+        self.assertEqual(got, {"d1": ("2494", True), "d2": ("3456", True), "d3": ("107", True),
+                               "d4": ("0.835", False), "d5": ("300", False), "d6": ("210.5", False)})
+        notes = {d.detection_id: d.note for d in r.detections}
+        self.assertIn("‘2 494’", notes["d1"])
+        self.assertIn("345.6 / 3456", notes["d2"])
+        self.assertIn("소수점이 빠졌을 수 있음", notes["d3"])
+
+    def test_comparison_asks_when_another_image_has_the_point(self):
+        """비교 도구 확인 단계: 정상 2.494 µm · 불량 2494 µm(같은 항목) → 불량 값은 소수점 확인 전까지 쓰지 않음."""
+        sys.path.insert(0, str(ROOT / "checks"))
+        import group_compare as gc
+        from test_comparison import entry
+        with tempfile.TemporaryDirectory() as t:
+            es = [entry("normal", "N1.png", [(2.494, "µm", 300, 200)], t),
+                  entry("normal", "N2.png", [(2.51, "µm", 301, 201)], t),
+                  entry("defect", "D1.png", [(2494, "µm", 300, 200)], t)]
+            items, values, _ = gc.align(es, 0)
+            key = items[0]["key"]
+            self.assertTrue(values[2][key]["review"], values[2])
+            v, why = gc.usable_value(values, {}, 2, items[0], es[2])
+            self.assertIn("소수점 자리만 다름", why)
+            self.assertFalse(values[0][key]["review"] or values[1][key]["review"])
+
+    def test_golden_set_no_decimal_lost_without_a_warning(self):
+        """골든 세트(합성, 실제 RapidOCR): 흐린 1·2 px 소수점 + JPEG. 측정값 자동 읽기·비교 도구 모두 — 소수점이 빠진
+        값이 경고 없이 포함되는 경우 0건, 판독을 통째로 잃는 경우 0건. (수정 전: 이 세트에서 누락 29·무경고 오판 7)"""
+        from measurement_ocr_v2 import RapidOCREngine, scan_image, ImageIdentity
+        import group_compare as gc
+        values = [("2.494", "µm"), ("0.835", "µm"), ("1.07", "µm"), ("12.5", "nm"), ("345.6", "nm"), ("3.21", "µm")]
+        engine = RapidOCREngine()
+        problems = []
+        with tempfile.TemporaryDirectory() as t:
+            for size, dot, shade, quality in ((14, 1, 110, 60), (16, 1, 150, 60), (20, 1, 110, 60), (20, 2, 90, 50)):
+                path = faint_point_image(Path(t) / f"g{size}_{dot}_{shade}.jpg", values, size, dot, shade, quality)
+                read = {d.point_name: d for d in scan_image(ImageIdentity(path, "g", 1), engine).detections}
+                compared = gc.scan(path, engine)["detections"]
+                for k, (value, unit) in enumerate(values):
+                    d = read.get(f"H{k + 1}")
+                    if d is None:
+                        problems.append(("판독 없음", path.name, value))
+                    elif d.value_text != value and d.included and not d.review_required:
+                        problems.append(("무경고 오판", path.name, value, d.value_text))
+                    c = next((c for c in compared if c["name"] == f"H{k + 1}"), None)
+                    if c is not None and c["text"] != value and c["included"] and not c["review"]:
+                        problems.append(("비교 도구 무경고 오판", path.name, value, c["text"]))
+        self.assertEqual(problems, [])
 
 
 if __name__ == "__main__":

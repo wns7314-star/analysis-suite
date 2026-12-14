@@ -122,6 +122,11 @@ def reference_index(entries):
     return None if best is None else best[1]
 
 
+def _digits_of(value):
+    text = f'{value:.6f}'.rstrip('0').rstrip('.')
+    return text.replace('.', '').strip('0')     # the digits, wherever the point and the unit's zeros sit
+
+
 def align(entries, reference=None):
     """Ordered items and the value of each item in each image.
 
@@ -157,8 +162,25 @@ def align(entries, reference=None):
             j = int(d.detection_id.split('-')[1])   # this reading in its image: the measurement's own identity
             values[i][d.column_key] = dict(value=value, review=d.review_required, unit=unit,
                                            moved='순서 확인' in (d.note or ''),
+                                           decimal=next((part.strip() for part in (d.note or '').split(';')
+                                                         if '소수점' in part), ''),
                                            box=[d.box.x, d.box.y, d.box.w, d.box.h], det=j,
                                            id=reading_id(entries[i], j))
+    # A value that is another image's value of the same item with the decimal point moved (2494 beside 2.494):
+    # the same digits, 10^k apart — shown for a check (the comparison's confirmation step), never corrected
+    for item in items:
+        cells = [(i, values[i][item['key']]) for i in range(len(entries)) if item['key'] in values[i]]
+        for i, cell in cells:
+            digits = _digits_of(cell['value'])
+            for j, other in cells:
+                if j == i or not other['value'] or not cell['value']:
+                    continue
+                ratio = cell['value'] / other['value']
+                k = round(math.log10(ratio)) if ratio > 0 else 0
+                if k >= 1 and abs(ratio / 10 ** k - 1) < 1e-6 and digits == _digits_of(other['value']):
+                    cell['review'] = True
+                    cell['decimal'] = f'다른 이미지 값({num(other["value"], 4)})과 숫자는 같고 소수점 자리만 다름 — 확인 필요'
+                    break
     # Each item is named after a reading, not after its place in the order (T1, T2 change with the reference
     # image): the reference image's reading in it, else the first image's.  members: every reading it holds.
     order = [reference] + [i for i in range(len(entries)) if i != reference]
@@ -716,6 +738,8 @@ def usable_value(values, edits, i, item, entry):
             return v, '재확인 필요 (확인한 뒤 항목 배치가 바뀜)'
         if (values[i].get(item['key']) or {}).get('moved'):
             return v, '치수선 위치가 함께 이동 · 순서 확인 필요'
+        if (values[i].get(item['key']) or {}).get('decimal'):
+            return v, values[i][item['key']]['decimal']
         return v, '판독 확인 전'
     return v, ''
 

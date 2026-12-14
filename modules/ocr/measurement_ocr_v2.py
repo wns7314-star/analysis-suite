@@ -113,6 +113,7 @@ class ParsedMeasurement:
     label: str = ""          # the words written right before this number in its line (its own label)
     start: int = -1          # where this number (with its unit) sits in the normalised text: its token position
     end: int = -1
+    trace: str = ""          # ‘2 494’: digits split by a space where a decimal point likely was (kept, never fixed)
 
 
 @dataclass
@@ -125,6 +126,7 @@ class OCRAttempt:
     point_name: str = ""
     item_index: int = 0
     label: str | None = None  # this number's own label from parsing (None: not parsed from text)
+    trace: str = ""           # see ParsedMeasurement.trace
 
     @property
     def valid(self) -> bool:
@@ -530,8 +532,21 @@ def parse_measurement_items(text: str) -> list[ParsedMeasurement]:
             normalize_point_name(point_match.group("point")) if point_match else ""
         )
         # A bare digit group separated by whitespace usually means OCR lost a
-        # decimal point ("2 35 µm").  A valid alphanumeric point such as H1 is
-        # allowed because it is explicitly captured above.
+        # decimal point ("2 494 µm").  The reading is kept as it was read — never fixed by guessing where the
+        # point goes — and carries its trace so it is shown for a check (decimal_checks).
+        split = re.search(r"(\d+)(\s+)$", prefix) if not point_name else None
+        if split and re.fullmatch(r"\d+", match.group("value")):
+            before = prefix[: split.start()]
+            point_match = POINT_BEFORE_VALUE_RE.search(before)
+            unit = normalize_unit(match.group("unit"))
+            if unit:
+                parsed.append(ParsedMeasurement(
+                    normalize_point_name(point_match.group("point")) if point_match else "",
+                    canonical_decimal(split.group(1) + match.group("value")), unit, item_index=len(parsed),
+                    label=before.strip(" =:\t"), start=previous_end + split.start(), end=match.end(),
+                    trace=f"{split.group(1)} {match.group('value')}"))
+            previous_end = match.end()
+            continue
         if not point_name and re.search(r"\d\s+$", prefix):
             previous_end = match.end()
             continue
@@ -551,7 +566,9 @@ def parse_measurement_items(text: str) -> list[ParsedMeasurement]:
 
 
 def parse_measurement_text(text: str) -> tuple[str, str] | None:
-    parsed = parse_measurement_items(text)
+    # a reading split where a point likely was (‘2 35 µm’) is never taken as one plain value: OCR keeps it only
+    # as a reading to check (decimal_checks)
+    parsed = [p for p in parse_measurement_items(text) if not p.trace]
     if not parsed:
         return None
     return parsed[0].value_text, parsed[0].unit
@@ -1208,9 +1225,31 @@ class RapidOCREngine:
                         point_name=parsed.point_name,
                         item_index=parsed.item_index,
                         label=parsed.label,
+                        trace=parsed.trace,
                     )
                 )
         return attempts
+
+    def reread_zoomed(self, rgb: np.ndarray, box: Box, height: int = 64) -> list[str]:
+        """The text in ``box`` read again with its letters enlarged to about ``height`` px and the contrast
+        stretched: a faint or one-pixel decimal point that the first reading missed becomes visible."""
+        pad = max(3, box.h // 3)
+        y0, y1 = max(0, box.y - pad), min(rgb.shape[0], box.y2 + pad)
+        x0, x1 = max(0, box.x - pad), min(rgb.shape[1], box.x2 + pad)
+        crop = rgb[y0:y1, x0:x1]
+        if crop.size == 0:
+            return []
+        scale = max(1.0, height / max(1, box.h))
+        big = cv2.resize(crop, None, fx=scale, fy=scale, interpolation=cv2.INTER_CUBIC)
+        gray = cv2.normalize(cv2.cvtColor(big, cv2.COLOR_RGB2GRAY), None, 0, 255, cv2.NORM_MINMAX)
+        texts = []
+        for variant in (cv2.cvtColor(big, cv2.COLOR_RGB2BGR), cv2.cvtColor(gray, cv2.COLOR_GRAY2BGR)):
+            try:
+                output = self._engine(variant, use_det=False, use_cls=False, use_rec=True)
+            except Exception:
+                continue
+            texts.extend(str(t) for t in (output.txts or ()))
+        return texts
 
     def detect_full_image(
         self, rgb: np.ndarray, *, deep_verify: bool = False,
@@ -1299,6 +1338,7 @@ class RapidOCREngine:
                             point_name=parsed.point_name,
                             item_index=parsed.item_index,
                             label=parsed.label,
+                            trace=parsed.trace,
                         ),
                     )
                 )
@@ -1805,6 +1845,7 @@ def scan_image(
         exclude_bottom_info_bar(result, rgb)
         exclude_line_readings(result, rgb, line_mask, bent_mask)
         exclude_instrument_labels(result)
+        decimal_checks(result, rgb, engine)
 
         mark_duplicate_point_names(result)
         order_result_by_groups(result, derive_group_order(result.detections))
@@ -1825,6 +1866,56 @@ def scan_image(
             identity_inferred=identity.inferred,
             error=str(exc),
         )
+
+
+DECIMAL_TRACE = "소수점 자리로 보이는 띄어쓰기"
+
+
+def _digits(text: str) -> str:
+    return re.sub(r"\D", "", text or "")
+
+
+def decimal_checks(result: ImageScanResult, rgb: np.ndarray | None = None, engine=None) -> None:
+    """A number that may have lost its decimal point is shown for a check — never corrected by a guess:
+      - read with a space where the point was (‘2 494’): kept as read, its trace in the note;
+      - readings of it that differ only by the separator (2.494 / 2494);
+      - a whole number that, re-read with its letters enlarged (glyph height ~64 px), shows a point;
+      - a whole number of 3+ digits beside numbers of the same unit with decimals that are 2+ digits shorter
+        (자릿수 일관성 — 2494 µm next to 0.835 µm, 1.07 µm)."""
+    readings = [d for d in result.detections if d.numeric_value is not None and d.unit]
+    for d in readings:
+        trace = next((a.trace for a in d.alternatives if a.trace), "")
+        if trace:
+            d.review_required = True
+            _append_note(d, f"{DECIMAL_TRACE} ‘{trace}’ — 소수점 확인 필요 (자동 수정 안 함)")
+        others = {a.value_text for a in d.alternatives if a.valid and normalize_unit(a.unit) == normalize_unit(d.unit)
+                  and _digits(a.value_text) == _digits(d.value_text) and a.value_text != d.value_text}
+        if others:
+            d.review_required = True
+            _append_note(d, f"소수점 판독이 서로 다름 ({' / '.join(sorted(others | {d.value_text}))}) — 확인 필요")
+        if (engine is not None and rgb is not None and "." not in d.value_text and "," not in d.value_text
+                and len(_digits(d.value_text)) >= 2 and not trace):
+            for text in engine.reread_zoomed(rgb, d.box):
+                found = [p for p in parse_measurement_items(text)
+                         if normalize_unit(p.unit) == normalize_unit(d.unit) and "." in p.value_text
+                         and _digits(p.value_text) == _digits(d.value_text)]
+                if found:
+                    d.review_required = True
+                    _append_note(d, f"확대 판독에 소수점 있음 ({found[0].value_text}) — 값 확인 필요 (자동 수정 안 함)")
+                    break
+    by_unit: dict[str, list[MeasurementDetection]] = {}
+    for d in readings:
+        if d.included:
+            by_unit.setdefault(normalize_unit(d.unit), []).append(d)
+    for unit, members in by_unit.items():
+        with_point = [len(d.value_text.replace(",", ".").split(".")[0]) for d in members if decimal_places(d.value_text)]
+        if not with_point:
+            continue
+        for d in members:
+            whole = _digits(d.value_text)
+            if not decimal_places(d.value_text) and len(whole) >= 3 and len(whole) >= max(with_point) + 2:
+                d.review_required = True
+                _append_note(d, "같은 단위의 다른 값에는 소수점이 있음 · 소수점이 빠졌을 수 있음 — 확인 필요")
 
 
 def scan_images(
