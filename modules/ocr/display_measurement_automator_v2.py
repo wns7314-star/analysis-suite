@@ -24,6 +24,8 @@ from measurement_ocr_v2 import (
     create_template_from_result,
     derive_group_order,
     excel_columns,
+    column_choices,
+    UNASSIGNED,
     export_excel,
     identity_warnings,
     infer_identities,
@@ -60,9 +62,12 @@ class MeasurementEditDialog:
         value: str = "",
         unit: str = "",
         allow_blank: bool = False,
+        columns=(),
+        column: str = "",
     ) -> None:
         self.result: tuple[str, str, str] | None = None
         self.allow_blank = allow_blank
+        self.column = column   # the Excel column chosen (a label or UNASSIGNED); shown only when columns are given
         window = self.window = tk.Toplevel(parent)
         window.title(title)
         window.transient(parent.winfo_toplevel())
@@ -92,13 +97,19 @@ class MeasurementEditDialog:
             width=8,
         )
         unit_combo.grid(row=3, column=1, pady=(4, 12), sticky="ew")
+        self.column_var = tk.StringVar(value=column or UNASSIGNED)
+        if columns:
+            # where this value goes in the Excel: the user's choice is kept on every save
+            ttk.Label(body, text="Excel 열 (고르면 저장할 때 그대로 유지)").grid(row=6, column=0, columnspan=2, sticky="w")
+            ttk.Combobox(body, textvariable=self.column_var, values=(*columns, UNASSIGNED), state="readonly",
+                         width=24).grid(row=7, column=0, columnspan=2, pady=(4, 12), sticky="ew")
 
         note = "빈 값으로 두면 검토 필요 상태로 저장됩니다." if allow_blank else "예: 428.0 또는 56.85"
         ttk.Label(body, text=note, foreground="#666666").grid(
             row=4, column=0, columnspan=2, sticky="w", pady=(0, 12)
         )
         buttons = ttk.Frame(body)
-        buttons.grid(row=5, column=0, columnspan=2, sticky="e")
+        buttons.grid(row=8, column=0, columnspan=2, sticky="e")
         ttk.Button(buttons, text="취소", command=window.destroy).pack(side="right")
         ttk.Button(buttons, text="적용", command=self._accept).pack(
             side="right", padx=(0, 8)
@@ -115,6 +126,7 @@ class MeasurementEditDialog:
         parent.wait_window(window)
 
     def _accept(self) -> None:
+        self.column = self.column_var.get()
         point_name = self.point_var.get().strip()
         value = self.value_var.get().strip()
         unit = self.unit_var.get().strip()
@@ -509,6 +521,8 @@ class ReviewDialog:
         if detection is None:
             messagebox.showinfo("선택 필요", "수정할 측정값을 선택하세요.", parent=self.window)
             return
+        choices, current = column_choices(self.results, self.template, self.current_result_index,
+                                          self.current_detection_index)
         dialog = MeasurementEditDialog(
             self.window,
             title="측정값 수정",
@@ -516,10 +530,15 @@ class ReviewDialog:
             value=detection.value_text,
             unit=detection.unit or "nm",
             allow_blank=True,
+            columns=[label for _key, label in choices],
+            column=current,
         )
         if dialog.result is None:
             return
         point_name, value, unit = dialog.result
+        # confirming keeps the value in the column the user saw or chose — later saves do not place it again
+        chosen = getattr(dialog, "column", current)
+        detection.user_column = next((key for key, label in choices if label == chosen), "")
         detection.point_name = point_name
         detection.value_text = value
         detection.unit = unit if value else ""

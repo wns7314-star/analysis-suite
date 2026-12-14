@@ -152,6 +152,7 @@ class MeasurementDetection:
     note: str = ""
     column_key: str = ""
     alternatives: list[OCRAttempt] = field(default_factory=list)
+    user_column: str = ""   # the export column the user chose for this reading (review screen): kept as it is
     label: str | None = None  # the label of the reading shown (its parsed own label), None when not known
 
     @property
@@ -2280,6 +2281,11 @@ def place_unnamed(detections: Sequence[MeasurementDetection], columns: Sequence[
     if out.moved:
         still, _ = try_shift(0.0, 0.0)
         out.displaced = {k for k in still if k not in mapping}
+    if not out.moved:
+        # Points sitting where they were (no shift) are not made doubtful by a placement that needs a real move —
+        # an image with one value fewer always fits one column further down as well.  Two placements that are
+        # both without a move still are (columns too close to tell apart).
+        rivals = [t for t in rivals if math.hypot(*t[2]) <= PLACE_TOLERANCE]
     if rivals:
         out.problem = "위치 매칭이 둘 이상 가능 · 순서 확인 필요"
     elif order_broken:
@@ -2329,6 +2335,18 @@ def assign_export_columns(
         for detection in detections:
             detection.column_key = ""
         used_keys: set[str] = set()
+        # 0) a column the user chose on the review screen is kept as it is — no rule moves it again
+        locked = set()
+        for detection in detections:
+            column = next((c for c in columns + extra_columns
+                           if detection.user_column and c.key == detection.user_column and c.key not in used_keys), None)
+            if column is None:
+                continue
+            column.points.append(detection.center_normalized)
+            detection.column_key = column.key
+            used_keys.add(column.key)
+            locked.add(id(detection))
+        detections = [d for d in detections if id(d) not in locked]
         named, clashing = unique_names(detections)
         unnamed = [d for d in detections if not point_name_key(d.point_name)]
         for detection in named:
@@ -2409,6 +2427,22 @@ def assign_export_columns(
             f"{counters[column.group_key]}"
         )
     return columns
+
+
+def column_choices(results: Sequence[ImageScanResult], template: MeasurementTemplate | None, i: int, j: int):
+    """For the review screen's edit window: ([(key, label)] of the columns of this reading's kind, current label —
+    a label, UNASSIGNED or '')."""
+    copies = copy.deepcopy(list(results))
+    columns = assign_export_columns(copies, template)
+    detection = copies[i].detections[j]
+    same = [(c.key, c.label) for c in columns
+            if (c.group_key or measurement_group(c.expected_unit)) in (detection.group_key, "unknown")]
+    labels = {c.key: c.label for c in columns}
+    if not copies[i].selected or copies[i].error or not detection.included:
+        current = ""
+    else:
+        current = labels.get(detection.column_key, "") if detection.column_key else UNASSIGNED
+    return same, current
 
 
 def excel_columns(results: Sequence[ImageScanResult], template: MeasurementTemplate | None = None) -> dict:
@@ -2503,6 +2537,7 @@ def _fit_images_to_cells(path: Path, row_height: float) -> None:
 
 
 READING_SHEET = "판독 상태"
+COLUMN_CHECK_SHEET = "열 배정 검토"   # readings kept out of every column, one per line (only when there are any)
 ROW_ID = "행 ID"   # one per row of 측정 데이터, in the row itself: it moves with the row when the sheet is sorted
 READING_HEADERS = ["측정 데이터 행", "열 머리글", "판독 ID", "수치", "단위", "상태", "사유", ROW_ID]   # 승인 · 재확인 · 미매칭
 
@@ -2625,17 +2660,22 @@ def _write_workbook_cells(
             for column in columns
         ]
         tail = ([] if compact else ["판독상태", "검토 필요 수", "소요시간(초)", "원본 경로"]) + [ROW_ID]
+        # readings kept out of every column (weak placement): shown in their own row, right after the values, so a
+        # row that looks short says why — only when there are any (the usual layout stays as it was)
+        unplaced_of = [[d for d in sorted(r.included_detections, key=lambda item: item.order) if not d.column_key]
+                       for r in selected]
+        extra = [UNASSIGNED] if any(unplaced_of) else []
         row_ids = [row_id(i, r) for i, r in enumerate(selected)]   # moves with its row when the sheet is sorted
         if image_cell:
             # Image first, its values right beside it, then the file details.
             data_start = 1
-            fixed_start = 1 + len(columns)
-            headings = ["측정 이미지"] + measurement_headers + fixed + tail
+            fixed_start = 1 + len(columns) + len(extra)
+            headings = ["측정 이미지"] + measurement_headers + extra + fixed + tail
         else:
             data_start = len(fixed)
             fixed_start = 0
-            headings = fixed + measurement_headers + tail
-        tail_start = (fixed_start + len(fixed)) if image_cell else data_start + len(columns)
+            headings = fixed + measurement_headers + extra + tail
+        tail_start = (fixed_start + len(fixed)) if image_cell else data_start + len(columns) + len(extra)
         for col, heading in enumerate(headings):
             sheet.write_string(0, col, heading, header)
         thumbs = tempfile.TemporaryDirectory(prefix="ocr_excel_images_") if image_cell else None
@@ -2697,6 +2737,15 @@ def _write_workbook_cells(
                         None,
                         warning if detection else measurement_number_format("0"),
                     )
+            if extra:
+                unplaced = unplaced_of[row - 1]
+                if unplaced:
+                    text = f"{len(unplaced)}개: " + "; ".join(
+                        f"{measurement_group_label(d.group_key)} {d.value_text or '?'} {d.unit}".rstrip()
+                        for d in unplaced) + " — 어느 열인지 확인 필요 (‘열 배정 검토’ 시트)"
+                    sheet.write_string(row, data_start + len(columns), text, warning)
+                else:
+                    sheet.write_blank(row, data_start + len(columns), None, normal)
             if not compact:
                 result_review = sum(d.status != "정상" for d in result.included_detections)
                 status_fmt = warning if result.status != "정상" else center
@@ -2753,6 +2802,8 @@ def _write_workbook_cells(
                 sheet.set_column(1, 1, 12)
         if columns:
             sheet.set_column(data_start, data_start + len(columns) - 1, 19)
+        if extra:
+            sheet.set_column(data_start + len(columns), data_start + len(columns), 48)
         if not compact:
             sheet.set_column(tail_start, tail_start + 2, 15)
             sheet.set_column(tail_start + 3, tail_start + 3, 60)
@@ -2761,6 +2812,35 @@ def _write_workbook_cells(
         sheet.hide_gridlines(2)
         sheet.set_landscape()
         sheet.fit_to_pages(1, 0)
+
+        if extra:
+            # one line per reading left out of the columns: which row, what was read, why — to place it by hand
+            check = workbook.add_worksheet(COLUMN_CHECK_SHEET)
+            check_headers = ["측정 데이터 행", "시료번호", "파일명", "측정 순서", "측정 그룹", "수치", "단위", "사유",
+                             "할 일", ROW_ID]
+            for col, heading in enumerate(check_headers):
+                check.write_string(0, col, heading, header)
+            line = 1
+            for k, item in enumerate(selected):
+                for d in unplaced_of[k]:
+                    check.write_number(line, 0, k + 2, center)
+                    check.write_string(line, 1, item.sample_id, center)
+                    check.write_string(line, 2, item.path.name, normal)
+                    check.write_number(line, 3, d.order, center)
+                    check.write_string(line, 4, measurement_group_label(d.group_key), center)
+                    if d.numeric_value is not None:
+                        check.write_number(line, 5, d.numeric_value, normal)
+                    else:
+                        check.write_blank(line, 5, None, normal)
+                    check.write_string(line, 6, d.unit, center)
+                    check.write_string(line, 7, d.note or "어느 열인지 확인 필요", normal)
+                    check.write_string(line, 8, "측정값 자동 읽기 검토 화면에서 [수정] → ‘Excel 열’을 골라 다시 저장", normal)
+                    check.write_string(line, 9, row_ids[k], normal)
+                    line += 1
+            check.set_column(0, 1, 14)
+            check.set_column(2, 2, 30)
+            check.set_column(7, 8, 60)
+            check.freeze_panes(1, 0)
 
         def write_identity():
             # Which original each row was read from (the suite links values to images by this, not by file name).
@@ -3035,7 +3115,9 @@ def verify_xlsx(path: str | os.PathLike[str]) -> None:
             tag = "{http://schemas.openxmlformats.org/spreadsheetml/2006/main}sheet"
             names = [node.attrib.get("name", "") for node in workbook.iter(tag)]
             full = ["측정 데이터", READING_SHEET, "전체 검출 목록", "검토 필요", "설정 정보", "원본 식별"]
-            if names not in (full, [n for n in full if n != "설정 정보"]):
+            allowed = (full, [n for n in full if n != "설정 정보"])
+            allowed += tuple([x[0], COLUMN_CHECK_SHEET, *x[1:]] for x in allowed)
+            if names not in allowed:
                 raise MeasurementError(f"시트 검증 실패: {names}")
     except zipfile.BadZipFile as exc:
         raise MeasurementError("올바른 XLSX 파일이 아닙니다.") from exc

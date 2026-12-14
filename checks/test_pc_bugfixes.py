@@ -155,6 +155,102 @@ class ExcelColumns(unittest.TestCase):
             self.assertTrue(all(not det.column_key and not det.review_required for det in b.detections))  # untouched
 
 
+    def test_main_sheet_shows_unassigned_values_in_the_same_row(self):
+        """보완 ①-1: 열 미배정 값이 주 시트 같은 행 ‘열 미배정 값’ 열에 보이고, ‘열 배정 검토’ 시트(두 번째)에 한 줄씩 남음.
+        (수정 전: 주 시트 B 행은 빈칸뿐이라 행 단위 누락이 안 보임.) 미배정 값이 없으면 열·시트를 만들지 않음."""
+        from measurement_ocr_v2 import export_excel
+        from openpyxl import load_workbook
+        with tempfile.TemporaryDirectory() as d:
+            d = Path(d)
+            a = result(picture(d / "A.png", 40), [(101, "nm", 500, 200), (202, "nm", 500, 400), (303, "nm", 500, 600)])
+            b = result(picture(d / "B.png", 60), [(101, "nm", 500, 600), (202, "nm", 500, 750), (303, "nm", 500, 900)])
+            out = d / "측정.xlsx"
+            export_excel([a, b], out)
+            heads, rows, states = sheet_rows(out)
+            self.assertIn("열 미배정 값", heads)
+            self.assertLess(heads.index("높이 3 (nm)"), heads.index("열 미배정 값"))
+            cell = rows["B.png"]["열 미배정 값"] or ""
+            for v in ("101", "202", "303"):
+                self.assertIn(f"{v} nm", cell)
+            self.assertIn("3개", cell)
+            self.assertIsNone(rows["A.png"]["열 미배정 값"])
+            book = load_workbook(out)
+            self.assertEqual(book.sheetnames[1], "열 배정 검토", book.sheetnames)
+            review = book["열 배정 검토"]
+            rheads = [c.value for c in review[1]]
+            lines = [dict(zip(rheads, r)) for r in review.iter_rows(min_row=2, values_only=True) if r[0]]
+            self.assertEqual(sorted(line["수치"] for line in lines), [101, 202, 303])
+            self.assertTrue(all(line["파일명"] == "B.png" and line["행 ID"] == rows["B.png"]["행 ID"]
+                                and "확인 필요" in (line["사유"] or "") for line in lines), lines)
+            # nothing unassigned → the old layout, no extra column or sheet
+            c = result(picture(d / "C.png", 80), [(101, "nm", 500, 200), (202, "nm", 500, 400), (303, "nm", 500, 600)])
+            export_excel([a, c], d / "깨끗.xlsx")
+            heads2, _rows, _states = sheet_rows(d / "깨끗.xlsx")
+            self.assertNotIn("열 미배정 값", heads2)
+            self.assertNotIn("열 배정 검토", load_workbook(d / "깨끗.xlsx").sheetnames)
+
+    def test_unmoved_points_win_over_a_shifted_rival(self):
+        """보완 ①-1 (0,0) rival 예외: 값 하나가 빠진 이미지(높이 두 개가 제자리에 정확히 있음)는 한 칸 이동한 다른 배정이
+        같이 맞아도 제자리 높이 1·2에 들어감. (수정 전: ‘위치 매칭이 둘 이상’으로 둘 다 열 미배정 → 행이 비어 보임.)
+        제자리에서도 둘로 갈리는 배정(이동 없이 겹치는 열)은 여전히 확인 요청."""
+        from measurement_ocr_v2 import export_excel
+        with tempfile.TemporaryDirectory() as d:
+            d = Path(d)
+            a = result(picture(d / "A.png", 40), [(101, "nm", 500, 200), (202, "nm", 500, 400), (303, "nm", 500, 600)])
+            b = result(picture(d / "B.png", 60), [(101, "nm", 500, 200), (202, "nm", 500, 400)])
+            export_excel([a, b], d / "측정.xlsx")
+            heads, rows, states = sheet_rows(d / "측정.xlsx")
+            heights = [h for h in heads if h and h.startswith("높이")]
+            self.assertEqual([rows["B.png"][h] for h in heights], [101, 202, None], heads)
+            b_states = [st for st in states if st["행 ID"] == rows["B.png"]["행 ID"]]
+            self.assertTrue(all(st["상태"] == "승인" for st in b_states), b_states)
+
+    def test_user_confirmed_column_is_kept(self):
+        """보완 ①-1 사용자 확정 배정 고정: 검토 화면에서 사용자가 열을 정해 확인한 값은 저장 때 다시 미배정·다른 열로 바뀌지
+        않음 — 화면의 [수정] 창 ‘Excel 열’에서 고른 열로 저장. (수정 전: 저장할 때마다 자동 배정이 다시 돌아 미배정으로 돌아감)"""
+        import tkinter as tk
+        import display_measurement_automator_v2 as ui
+        from measurement_ocr_v2 import export_excel, excel_columns, UNASSIGNED
+        with tempfile.TemporaryDirectory() as d:
+            d = Path(d)
+            a = result(picture(d / "A.png", 40), [(101, "nm", 500, 200), (202, "nm", 500, 400), (303, "nm", 500, 600)])
+            b = result(picture(d / "B.png", 60), [(101, "nm", 500, 600), (202, "nm", 500, 750), (303, "nm", 500, 900)])
+            self.assertEqual([excel_columns([a, b])[(1, j)] for j in range(3)], [UNASSIGNED] * 3)
+            root = tk.Tk()
+            root.withdraw()
+            real = ui.MeasurementEditDialog
+            try:
+                app = ui.ReviewDialog.__new__(ui.ReviewDialog)
+                for name in ("_apply_group_order", "_refresh_detection_tree", "_refresh_image_tree", "_draw_preview",
+                             "_update_summary"):
+                    setattr(app, name, lambda *a, **k: None)
+                app.window, app.results, app.template = root, [a, b], None
+                app.current_result_index = 1
+                for j, label in enumerate(["높이 1", "높이 2", "높이 3"]):
+                    app.current_detection_index = j
+                    seen = {}
+
+                    class Dialog:
+                        def __init__(self, parent, **kw):
+                            seen.update(kw)
+                            self.result = (kw["point_name"], kw["value"], kw["unit"])
+                            self.column = label
+
+                    ui.MeasurementEditDialog = Dialog
+                    app._edit_detection()
+                    self.assertIn(label, seen["columns"])          # the column choice offered in the edit window
+                self.assertEqual([excel_columns([a, b])[(1, j)] for j in range(3)], ["높이 1", "높이 2", "높이 3"])
+                export_excel([a, b], d / "측정.xlsx")
+                export_excel([a, b], d / "측정2.xlsx")                       # saved again: still the user's columns
+                heads, rows, states = sheet_rows(d / "측정2.xlsx")
+                self.assertEqual([rows["B.png"][h] for h in ("높이 1 (nm)", "높이 2 (nm)", "높이 3 (nm)")], [101, 202, 303])
+                self.assertNotIn("열 미배정 값", heads)
+                self.assertTrue(all(st["상태"] == "승인" for st in states), states)
+            finally:
+                ui.MeasurementEditDialog = real
+                root.destroy()
+
+
 
 def faint_point_image(path, values, size, dot, shade, quality):
     """Gray picture with ‘Hn = value unit’ lines whose decimal point is a faint 1–2 px dot (JPEG): the way the
