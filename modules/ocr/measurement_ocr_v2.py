@@ -1242,8 +1242,14 @@ class RapidOCREngine:
         scale = max(1.0, height / max(1, box.h))
         big = cv2.resize(crop, None, fx=scale, fy=scale, interpolation=cv2.INTER_CUBIC)
         gray = cv2.normalize(cv2.cvtColor(big, cv2.COLOR_RGB2GRAY), None, 0, 255, cv2.NORM_MINMAX)
+        # every mark clearly off the background made solid (a faint point too), dark text on white
+        level = cv2.cvtColor(big, cv2.COLOR_RGB2GRAY).astype(np.int16)
+        edge = np.concatenate([level[0], level[-1], level[:, 0], level[:, -1]])
+        off = np.abs(level - int(np.median(edge)))
+        solid = np.where(off > max(12, 0.12 * float(off.max() or 1)), 0, 255).astype(np.uint8)
         texts = []
-        for variant in (cv2.cvtColor(big, cv2.COLOR_RGB2BGR), cv2.cvtColor(gray, cv2.COLOR_GRAY2BGR)):
+        for variant in (cv2.cvtColor(big, cv2.COLOR_RGB2BGR), cv2.cvtColor(gray, cv2.COLOR_GRAY2BGR),
+                        cv2.cvtColor(solid, cv2.COLOR_GRAY2BGR)):
             try:
                 output = self._engine(variant, use_det=False, use_cls=False, use_rec=True)
             except Exception:
@@ -1872,48 +1878,62 @@ DECIMAL_TRACE = "소수점 자리로 보이는 띄어쓰기"
 
 
 def _digits(text: str) -> str:
-    return re.sub(r"\D", "", text or "")
+    """The digits of a number without leading zeros: 0.835, 835 and 0835 are the same digits read apart."""
+    return re.sub(r"\D", "", text or "").lstrip("0") or "0"
 
 
 def decimal_checks(result: ImageScanResult, rgb: np.ndarray | None = None, engine=None) -> None:
     """A number that may have lost its decimal point is shown for a check — never corrected by a guess:
       - read with a space where the point was (‘2 494’): kept as read, its trace in the note;
       - readings of it that differ only by the separator (2.494 / 2494);
-      - a whole number that, re-read with its letters enlarged (glyph height ~64 px), shows a point;
-      - a whole number of 3+ digits beside numbers of the same unit with decimals that are 2+ digits shorter
-        (자릿수 일관성 — 2494 µm next to 0.835 µm, 1.07 µm)."""
+      - a whole number that, re-read with its letters enlarged and with faint marks made solid, shows a point or
+        a gap where one was;
+      - 자릿수 일관성: a whole number of 3+ digits beside a number of the same unit whose point was seen (in its
+        value or by any of the evidence above) with an integer part 2+ digits shorter (2494 µm next to 0.835 µm)."""
     readings = [d for d in result.detections if d.numeric_value is not None and d.unit]
+    point_seen: dict[int, int] = {}          # id(detection) -> length of the integer part where a point was seen
+
+    def seen(d, text):
+        point_seen[id(d)] = len(text.replace(",", ".").split(".")[0].split(" ")[0])
+
     for d in readings:
+        if decimal_places(d.value_text):
+            seen(d, d.value_text)
         trace = next((a.trace for a in d.alternatives if a.trace), "")
         if trace:
             d.review_required = True
+            seen(d, trace)
             _append_note(d, f"{DECIMAL_TRACE} ‘{trace}’ — 소수점 확인 필요 (자동 수정 안 함)")
         others = {a.value_text for a in d.alternatives if a.valid and normalize_unit(a.unit) == normalize_unit(d.unit)
                   and _digits(a.value_text) == _digits(d.value_text) and a.value_text != d.value_text}
         if others:
             d.review_required = True
+            seen(d, next((o for o in sorted(others) if decimal_places(o)), d.value_text))
             _append_note(d, f"소수점 판독이 서로 다름 ({' / '.join(sorted(others | {d.value_text}))}) — 확인 필요")
         if (engine is not None and rgb is not None and "." not in d.value_text and "," not in d.value_text
-                and len(_digits(d.value_text)) >= 2 and not trace):
+                and len(_digits(d.value_text)) >= 2 and not trace and not others):
             for text in engine.reread_zoomed(rgb, d.box):
                 found = [p for p in parse_measurement_items(text)
-                         if normalize_unit(p.unit) == normalize_unit(d.unit) and "." in p.value_text
-                         and _digits(p.value_text) == _digits(d.value_text)]
+                         if normalize_unit(p.unit) == normalize_unit(d.unit)
+                         and ("." in p.value_text or p.trace) and _digits(p.value_text) == _digits(d.value_text)]
                 if found:
                     d.review_required = True
-                    _append_note(d, f"확대 판독에 소수점 있음 ({found[0].value_text}) — 값 확인 필요 (자동 수정 안 함)")
+                    shown = found[0].trace and f"‘{found[0].trace}’" or found[0].value_text
+                    seen(d, found[0].trace or found[0].value_text)
+                    _append_note(d, f"확대 판독에 소수점 자리가 보임 ({shown}) — 값 확인 필요 (자동 수정 안 함)")
                     break
     by_unit: dict[str, list[MeasurementDetection]] = {}
     for d in readings:
         if d.included:
             by_unit.setdefault(normalize_unit(d.unit), []).append(d)
     for unit, members in by_unit.items():
-        with_point = [len(d.value_text.replace(",", ".").split(".")[0]) for d in members if decimal_places(d.value_text)]
+        with_point = [point_seen[id(d)] for d in members if id(d) in point_seen]
         if not with_point:
             continue
         for d in members:
             whole = _digits(d.value_text)
-            if not decimal_places(d.value_text) and len(whole) >= 3 and len(whole) >= max(with_point) + 2:
+            if (id(d) not in point_seen and not decimal_places(d.value_text) and len(whole) >= 3
+                    and len(whole) >= min(with_point) + 2):
                 d.review_required = True
                 _append_note(d, "같은 단위의 다른 값에는 소수점이 있음 · 소수점이 빠졌을 수 있음 — 확인 필요")
 

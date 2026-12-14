@@ -573,12 +573,17 @@ class Acceptance(unittest.TestCase):
                     self.assertEqual(json.loads(js("JSON.stringify(__toasts)")),[])
                     js("$('#error').hidden=true;true")
                 # Files the app itself saves open again: empty rows, values not filled in, an unfinished project.
-                js("window.__saved=null;download=(text)=>{window.__saved=text};true")
+                # 2026-12-14: the input is saved by the server (save_input, full path shown) — the same text is caught
+                # on its way there, and the server really writes it
+                js("window.__saved=null;window.__api0=window.__api0||api;"
+                   "api=async(a,p={})=>{if(a==='save_input')window.__saved=p.content;return window.__api0(a,p)};true")
                 for setup_js,expect in (
                         ("populate([{element:'Si',mass:'46.74'},{element:'O',mass:''},{}],'simple',{sample:'작성 중'});",('simple','작성 중')),
                         ("populate([{element:'Fe',mass:'',norm_mass:'70',norm_atomic:''},{}],'advanced',{sample:'고급',note:''});$('#basis').value='norm_mass';",('advanced','고급')),
                         ("populate([],'simple',{});",('simple',''))):
-                    js(setup_js+"$('#project-save').click();true")
+                    js(setup_js+"window.__saved=null;$('#project-save').click();true")
+                    wait("!!window.__saved && !$('#saved-bar').hidden", 10)
+                    self.assertIn(".json", js("$('#saved-path').textContent"))        # where it went, in full
                     saved=js("window.__saved")
                     self.assertTrue(saved)
                     before=json.loads(js("__state()"))

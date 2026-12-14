@@ -164,6 +164,14 @@ class DecimalPoint(unittest.TestCase):
         self.assertIn("‘2 494’", notes["d1"])
         self.assertIn("345.6 / 3456", notes["d2"])
         self.assertIn("소수점이 빠졌을 수 있음", notes["d3"])
+        # Windows CI 49283875207 (흐린 1 px 점 + JPEG): 2494 · 107 · 321 µm 는 점 없이 읽혔고 0.835 µm 만 다른 판독(835)과
+        # 엇갈림 — 점이 보인 그 판독을 근거로 같은 단위의 세 값도 확인 요청 (수정 전: 셋 다 경고 없음)
+        r = ImageScanResult(Path("w.png"), "w", 1, 1000, 600, detections=[
+            det(1, "2494", "µm"), det(2, "835", "µm", alts=("0.835",)), det(3, "107", "µm"), det(4, "321", "µm"),
+            det(5, "125", "nm"), det(6, "345.6", "nm")])
+        decimal_checks(r)
+        self.assertEqual({d.detection_id: d.review_required for d in r.detections},
+                         {"d1": True, "d2": True, "d3": True, "d4": True, "d5": False, "d6": False})
 
     def test_comparison_asks_when_another_image_has_the_point(self):
         """비교 도구 확인 단계: 정상 2.494 µm · 불량 2494 µm(같은 항목) → 불량 값은 소수점 확인 전까지 쓰지 않음."""
