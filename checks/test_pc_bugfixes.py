@@ -232,6 +232,43 @@ class DecimalPoint(unittest.TestCase):
             self.assertIn("소수점 자리만 다름", why)
             self.assertFalse(values[0][key]["review"] or values[1][key]["review"])
 
+    def test_comparison_check_step_counts_decimal_reasons(self):
+        """보완 ①-2: 비교 도구 확인 바가 소수점 사유도 ‘확인 필요 n건’으로 세고, [값 확인]으로 그 값으로 가며,
+        확인 창에 실제 사유(소수점 자리)를 보여 줌. (수정 전: 소수점 사유는 세지 않아 바가 안 뜸)"""
+        import tkinter as tk
+        import group_compare as gc
+        import group_panel
+        from suite.core import Project
+        sys.path.insert(0, str(ROOT / "checks"))
+        from test_comparison import entry
+        with tempfile.TemporaryDirectory() as t:
+            project = Project.create(Path(t) / "case", "소수점")
+            root = tk.Tk()
+            root.geometry("1320x850")
+            try:
+                frame = tk.Frame(root)
+                frame.pack(fill="both", expand=True)
+                g = group_panel.GroupPanel(frame, project)
+                g.state["entries"] = [entry("normal", "N1.png", [(2.494, "µm", 300, 200)], t),
+                                      entry("normal", "N2.png", [(2.51, "µm", 301, 201)], t),
+                                      entry("defect", "D1.png", [(2494, "µm", 300, 200)], t)]
+                g.persist()
+                g.refresh()
+                root.update()
+                self.assertEqual(len(g.unsure_values()), 1)
+                text = g.review_text.get()
+                self.assertIn("확인 필요 1건", text)
+                self.assertIn("소수점", text)
+                self.assertTrue(g.review_bar.winfo_ismapped())
+                self.assertEqual(g.review_button.cget("text"), "값 확인")
+                g.review_button.invoke()
+                root.update()
+                self.assertEqual(g.value_tree.selection(), ("2",))
+                item = g.items[0]
+                self.assertIn("소수점", g.review_reason(2, item))
+            finally:
+                root.destroy()
+
     def test_golden_set_no_decimal_lost_without_a_warning(self):
         """골든 세트(합성, 실제 RapidOCR): 흐린 1·2 px 소수점 + JPEG. 측정값 자동 읽기·비교 도구 모두 — 소수점이 빠진
         값이 경고 없이 포함되는 경우 0건, 판독을 통째로 잃는 경우 0건. (수정 전: 이 세트에서 누락 29·무경고 오판 7)"""

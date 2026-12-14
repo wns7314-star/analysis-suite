@@ -709,7 +709,8 @@ class GroupScreen(unittest.TestCase):
                 e['detections'][0]['review'] = True
                 g.refresh(); root.update()
                 self.assertTrue(g.review_bar.winfo_ismapped())
-                self.assertEqual(g.review_text.get(), '확인 전 값 1개가 비교에서 빠져 있습니다')
+                # 2026-12-15 보완 ①-2: 확인 단계 문구가 ‘확인 필요 n건 (종류별)’로 바뀜 — 빠진 값 수를 알리는 뜻은 그대로
+                self.assertEqual(g.review_text.get(), '확인 필요 1건 (판독 확인 1건) — 확인 전 값 1개가 비교에서 빠져 있습니다')
                 g.review_button.invoke(); root.update()
                 self.assertEqual(g.value_tree.selection(), ('4',))
             finally:

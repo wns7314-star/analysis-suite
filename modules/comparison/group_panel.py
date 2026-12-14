@@ -125,7 +125,7 @@ class GroupPanel:
         self.review_bar = ttk.Frame(result)
         self.review_text = tk.StringVar(parent)
         ttk.Label(self.review_bar, textvariable=self.review_text, foreground=theme.RED).pack(side='left')
-        self.review_button = ttk.Button(self.review_bar, text='확인할 값으로 이동', command=self.go_to_review)
+        self.review_button = ttk.Button(self.review_bar, text='값 확인', command=self.go_to_review)
         self.review_button.pack(side='left', padx=4)
         self.bars = [self.design_bar, self.delta_bar, self.review_bar]
         self.delta_popup = None
@@ -350,7 +350,6 @@ class GroupPanel:
         self.show_bars()
 
     FINAL_LEVELS = ('diff', 'equiv', 'unclear')
-    REVIEW_REASONS = ('판독 확인 전', '재확인 필요', '치수선 위치가 함께 이동')
 
     def save_block(self):
         """Why the comparison cannot be saved yet ('' when it can): only with at least one confirmed verdict —
@@ -374,9 +373,26 @@ class GroupPanel:
                 continue
             for i, e in enumerate(self.entries()):
                 v, why = gc.usable_value(self.values, self.state['edits'], i, item, e)
-                if v is not None and why.startswith(self.REVIEW_REASONS):
+                if v is not None and why:   # every reason that waits for a check, decimal-point ones included
                     out.append((i, item['key']))
         return out
+
+    def review_reason(self, row, item):
+        """Why the value in this row waits for a check ('' when it does not)."""
+        e = self.entries()[row]
+        v, why = gc.usable_value(self.values, self.state['edits'], row, item, e)
+        return why if v is not None else ''
+
+    def review_summary(self, unsure):
+        """‘확인 필요 n건 (소수점 자리 1건 · 판독 확인 2건)’ — what the check step holds, by kind."""
+        kinds = {}
+        for row, key in unsure:
+            item = next(it for it in self.items if it['key'] == key)
+            why = self.review_reason(row, item)
+            kind = ('소수점 자리' if '소수점' in why else '순서' if ('순서' in why or '배치' in why) else '판독 확인')
+            kinds[kind] = kinds.get(kind, 0) + 1
+        parts = ' · '.join(f'{k} {n}건' for k, n in kinds.items())
+        return f'확인 필요 {len(unsure)}건 ({parts}) — 확인 전 값 {len(unsure)}개가 비교에서 빠져 있습니다'
 
     def show_bars(self):
         ready = bool(self.items) and all(any(e['side'] == s for e in self.entries()) for s in gc.SIDES)
@@ -384,7 +400,7 @@ class GroupPanel:
         pending = [r for r in self.results if r['level'] in ('pending', 'nodelta')] if ready else []
         unsure = self.unsure_values() if ready else []
         self.delta_text.set(f'Δ 확인 필요 {len(pending)}개 — 제안값을 확인하거나 고쳐야 판정합니다' if pending else '')
-        self.review_text.set(f'확인 전 값 {len(unsure)}개가 비교에서 빠져 있습니다' if unsure else '')
+        self.review_text.set(self.review_summary(unsure) if unsure else '')
         for bar, on in ((self.design_bar, unconfirmed), (self.delta_bar, bool(pending)), (self.review_bar, bool(unsure))):
             bar.pack_forget()
         first = self.detail.master.winfo_children()
@@ -467,11 +483,13 @@ class GroupPanel:
         unsure = self.unsure_values()
         if not unsure:
             return
-        row, _key = unsure[0]
+        row, key = unsure[0]
         self.value_tree.selection_set(str(row))
         self.value_tree.see(str(row))
         self.value_tree.focus(str(row))
-        self.status.set('‘?’ 값을 두 번 눌러 확인하거나 고치세요. 확인하면 비교에 다시 들어갑니다.')
+        item = next(it for it in self.items if it['key'] == key)
+        self.status.set(f'{item["order"]}. {self.name(item)} — {self.review_reason(row, item)}. '
+                        '‘?’ 값을 두 번 눌러 이미지와 같은지 확인하거나 고치세요. 확인하면 비교에 다시 들어갑니다.')
 
     def fill_lists(self):
         counts = [sum(1 for v in row.values()) for row in self.values]
@@ -646,8 +664,8 @@ class GroupPanel:
         current = gc.cell_value(self.values, self.state['edits'], i, item, entry)
         text = simpledialog.askstring(
             '측정값 확인·고치기', f"{Path(entry['path']).name}\n{item['order']}. {self.name(item)} ({item['unit']})\n"
-            + ('판독 확인 전 값이라 비교에서 빠져 있습니다. 이미지와 같으면 그대로 확인을 누르세요.\n'
-               if gc.needs_review(self.values, self.state['edits'], i, item, entry) else '')
+            + (f'{self.review_reason(i, item)} — 비교에서 빠져 있습니다. 이미지와 같으면 그대로 확인을 누르세요.\n'
+               if self.review_reason(i, item) else '')
             + '비우면 이 값을 비교에서 뺍니다. ‘원래’를 입력하면 읽은 값으로 돌아갑니다.',
             initialvalue='' if current is None else gc.num(current, 6), parent=self.frame)
         if text is None:
