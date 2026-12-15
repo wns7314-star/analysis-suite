@@ -674,7 +674,7 @@ class Acceptance(unittest.TestCase):
                     js("$('#ask-dialog "+('.ask-yes' if yes else '.ask-no')+"').click();true")
                     wait("!$('#ask-dialog').open",10)
                     time.sleep(.3)
-                B="[document.querySelector('#comparison-workspace [data-context=\"sample\"]').value,document.querySelector('#comparison-workspace [data-field=\"mass\"]').value]"
+                B="JSON.stringify([document.querySelector('#comparison-workspace [data-context=\"sample\"]').value,document.querySelector('#comparison-workspace [data-field=\"mass\"]').value])"
                 js("go('compare');$('#cmp-demo-kind').value='mixed';document.querySelector('[data-action=\"demo\"]').click();true")
                 time.sleep(.5)
                 if js("!!$('#ask-dialog')?.open"):
@@ -685,7 +685,7 @@ class Acceptance(unittest.TestCase):
                 time.sleep(.3)
                 js("for(const [sel,v] of [['[data-context=\"sample\"]','UNSAVED_B'],['[data-field=\"mass\"]','76.25']]){const el=document.querySelector('#comparison-workspace '+sel);"
                    "el.value=v;el.dispatchEvent(new Event('input',{bubbles:true}));}true")
-                self.assertEqual(js(B),['UNSAVED_B','76.25'])
+                self.assertEqual(json.loads(js(B)),['UNSAVED_B','76.25'])
                 js("document.querySelector('[data-cmp-action=\"history-refresh\"]')?.click();true")
                 wait("!!document.querySelector('#cmp-history-list [data-cmp-action=\"history-open\"]')")
                 js("document.querySelector('#cmp-history-list [data-cmp-action=\"history-open\"]').click();true")
@@ -694,10 +694,10 @@ class Acceptance(unittest.TestCase):
                 time.sleep(.5)
                 js("document.querySelector('[data-cmp-action=\"edit\"]').click();true")
                 answer(False)                                                   # 입력 수정: 아니요 → B stays
-                self.assertEqual(js(B),['UNSAVED_B','76.25'])
+                self.assertEqual(json.loads(js(B)),['UNSAVED_B','76.25'])
                 js("go('compare');document.querySelector('[data-action=\"clear\"]').click();true")
                 answer(False)                                                   # 전체 초기화: 아니요 → B stays
-                self.assertEqual(js(B),['UNSAVED_B','76.25'])
+                self.assertEqual(json.loads(js(B)),['UNSAVED_B','76.25'])
             finally:
                 with patch('tkinter.messagebox.askyesno',return_value=True):
                     hub.request_close()
@@ -738,10 +738,11 @@ class Acceptance(unittest.TestCase):
                 wait("$('#history-count')?.textContent==='1건'",20)
                 js("document.querySelector('[data-cmp-action=\"export\"][data-format=\"html\"]').click();true")
                 wait("!$('#saved-bar').hidden")
-                js("$('#saved-folder').click();true")
-                wait("!!$('#folder-dialog')?.open",10)
-                js("$('#folder-path').value="+json.dumps(str(target))+";$('#folder-apply').click();true")
-                wait("$('#saved-path').textContent==="+json.dumps(str(target.resolve())),20)
+                # in a case (the hub) reports go to the case's own folder, so the folder dialog is not offered there:
+                # the bar's own update is checked with a folder handed to it, as the dialog does after [적용]
+                self.assertNotEqual(js("$('#saved-path').textContent"),str(target))
+                js("showFolder({folder:"+json.dumps(str(target))+"});true")
+                self.assertEqual(js("$('#saved-path').textContent"),str(target))
             finally:
                 with patch('tkinter.messagebox.askyesno',return_value=True):
                     hub.request_close()
