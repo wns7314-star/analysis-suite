@@ -499,7 +499,10 @@ class MeasurementPanel(unittest.TestCase):
             root.update()
 
             def select(tool):
-                hub.tool_tree.selection_set(tool)
+                if hub.tool_tree.exists(tool):
+                    hub.tool_tree.selection_set(tool)
+                else:   # 도구 재편 단계 1: 측정 데이터 분석은 메뉴에서 빠짐 — 같은 세션을 직접 열어 확인
+                    hub.choose_tool(next(t for t in hub.tools if t.id == tool))
                 root.update()
                 self.assertEqual(hub.active.tool.id, tool)
                 return hub.active.app

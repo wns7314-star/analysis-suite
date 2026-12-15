@@ -308,10 +308,11 @@ class HubFlow(unittest.TestCase):
                 hub.reload_projects(case.id)
                 root.update()
                 groups = [hub.tool_tree.item(i, "text") for i in hub.tool_tree.get_children()]
-                self.assertEqual([g.split()[-1] for g in groups], ["정리", "측정", "성분", "비교·판단"])
+                # 도구 재편 단계 1 (2026-12-16): 비교(두 장 겹쳐 비교)가 맨 앞, 측정 데이터 분석 메뉴 없음
+                self.assertEqual([g.split()[-1] for g in groups], ["비교", "측정", "성분", "정리"])
                 self.assertTrue(hub.tool_tree.item("ocr", "text").startswith("✓"))
                 self.assertFalse(hub.tool_tree.item("image", "text").startswith("✓"))
-                self.assertEqual(hub.metrics[2].get(), "2/6")
+                self.assertEqual(hub.metrics[2].get(), "2/5")   # 단계 수 6 → 5 (측정 데이터 분석 메뉴 제외)
                 self.assertEqual(str(hub.report_button.cget("state")), "normal")
                 # Group rows are labels, not tools.
                 hub.tool_tree.selection_set("group:정리")

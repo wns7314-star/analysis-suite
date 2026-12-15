@@ -96,20 +96,19 @@ class PairDefaults(unittest.TestCase):
         return record, rows, excel, slides
 
     def test_p0_1_roles_set_after_the_tool_opened(self):
-        """입력 순서 N1·N2·D1, 비교 화면을 먼저 연 뒤 여러 장 탭에서 N1/N2=정상, D1=불량 → 겹쳐 비교를 처음 열면 N1/D1.
-        화면·CSV·JSON·통합 Excel·PPT 모두 정상 A N1 / 불량 B D1, 차이 = 불량 B − 정상 A."""
+        """입력 순서 N1·N2·D1, 비교 화면을 연 뒤 화면에서 B=D1을 고르고 A·B 옆 [정상]/[불량]을 누름 → 정상 A N1 / 불량 B D1.
+        화면·CSV·JSON·통합 Excel·PPT 모두 정상 A N1 / 불량 B D1, 차이 = 불량 B − 정상 A.
+        (도구 재편 단계 1, 2026-12-16: 역할은 여러 장 탭 대신 두 장 겹쳐 비교 화면에서 정함 — 뮤즈 결정 (A).
+        누르기 전에는 A·B 역할 미확인으로 비교.)"""
         from unittest.mock import patch as _patch
         with tempfile.TemporaryDirectory() as t:
             t, project, (n1, n2, d1) = self.case(t, ['N1', 'N2', 'D1'])
             root, hub, app = self.open_tool(t, project)
             try:
-                g = app.group
-                with _patch.object(g, 'start_reading', lambda *a, **k: None):
-                    g.add('normal', [str(n1), str(n2)])
-                    g.add('defect', [str(d1)])
-                root.update()
-                app.tabs.select(1); root.update()
                 p = app.pair
+                self.assertEqual((p.titles['a'].cget('text'), p.titles['b'].cget('text')), ('A (역할 미확인)', 'B (역할 미확인)'))
+                p.pickers['b'].current(2); p.choose('b'); root.update()
+                p.set_role('a', 'normal'); p.set_role('b', 'defect'); root.update()
                 self.assertEqual((p.a.path.name, p.b.path.name), ('N1.png', 'D1.png'))
                 self.assertEqual((p.pickers['a'].get(), p.pickers['b'].get()), ('[정상] 1. N1.png', '[불량] 3. D1.png'))
                 self.assertEqual((p.titles['a'].cget('text'), p.titles['b'].cget('text')), ('정상 A', '불량 B'))
@@ -732,7 +731,7 @@ class OneClickAnalysis(unittest.TestCase):
             hub.reload_projects(case.id)
             root.update()
             try:
-                hub.tool_tree.selection_set('statistics_tool'); root.update()
+                hub.choose_tool(next(t for t in hub.tools if t.id == 'statistics_tool'))  # 도구 재편 단계 1: 메뉴에서 빠짐, 직접 열기; root.update()
                 app = hub.active.app
                 self.assertIsNone(app.table)
                 app.runbutton.invoke()
@@ -770,7 +769,7 @@ class PairedOnlyWhenConfirmed(unittest.TestCase):
         self.hub = Hub(self.root, path)
         self.hub.reload_projects(case.id)
         self.root.update()
-        self.hub.tool_tree.selection_set('statistics_tool')
+        self.hub.choose_tool(next(t for t in self.hub.tools if t.id == 'statistics_tool'))  # 도구 재편 단계 1: 메뉴에서 빠짐, 직접 열기
         self.root.update()
         self.app = self.hub.active.app
 
@@ -913,7 +912,7 @@ class StatisticsCheckboxes(unittest.TestCase):
                     hub = Hub(root, path)
                     root.geometry(f'{width}x{height}+0+0')
                     hub.reload_projects(case.id)
-                    hub.tool_tree.selection_set('statistics_tool')
+                    hub.choose_tool(next(t for t in hub.tools if t.id == 'statistics_tool'))  # 도구 재편 단계 1: 메뉴에서 빠짐, 직접 열기
                     root.update()
                     app = hub.active.app
                     app.panel_shown()
@@ -968,7 +967,7 @@ class PairEvidence(unittest.TestCase):
         self.hub = Hub(self.root, path)
         self.hub.reload_projects(self.case.id)
         self.root.update()
-        self.hub.tool_tree.selection_set('statistics_tool')
+        self.hub.choose_tool(next(t for t in self.hub.tools if t.id == 'statistics_tool'))  # 도구 재편 단계 1: 메뉴에서 빠짐, 직접 열기
         self.root.update()
         self.app = self.hub.active.app
 

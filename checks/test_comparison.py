@@ -981,15 +981,16 @@ class GroupComparisonScreen(unittest.TestCase):
                 files['normal'].append(Path(t)/f'정상_{i}.png');self.picture(files['normal'][-1],cd,depth,angle,i*8)
             for i,(cd,depth,angle) in enumerate([(150.8,341.2,87.9),(149.7,338.5,88.3),(151.1,345.9,87.7)]):
                 files['defect'].append(Path(t)/f'불량_{i}.png');self.picture(files['defect'][-1],cd,depth,angle,-i*6)
-            root=tk.Tk();root.geometry('1400x900');hub=Hub(root,t)
+            # 도구 재편 단계 1 (2026-12-16): 여러 장 비교는 메뉴(비교 도구 탭)에서 빠짐 — 단계 8에서 코드가 정리될 때까지
+            # 화면 자체(GroupPanel)를 직접 열어 같은 동작을 지킴. 허브 세션·초기화 확인은 이 화면이 허브를 떠나 해당 없음.
+            from group_panel import GroupPanel
+            root=tk.Tk();root.geometry('1400x900');frame=tk.Frame(root);frame.pack(fill='both',expand=True)
             try:
-                hub.tool_tree.selection_set('comparison');root.update()
-                app=hub.active.app;g=app.group
-                self.assertEqual(app.tabs.index('current'),0)          # the many-image comparison opens first
+                g=GroupPanel(frame,project);root.update()
                 self.assertIn('여러 장씩 추가',g.status.get())
                 g.add('normal',files['normal'])
                 g.add('defect',files['defect'])                        # added while the first ones are read
-                self.assertTrue(hub.sessions[(project.folder,'comparison')].busy())
+                self.assertTrue(g.busy())
                 deadline=time.monotonic()+400
                 while g.busy() or any(e['status']!='read' for e in g.entries()):
                     root.update();time.sleep(.05)
@@ -1067,16 +1068,15 @@ class GroupComparisonScreen(unittest.TestCase):
                 self.assertEqual(record['conclusion']['glossed'],g.headline.get())          # the same sentence, terms explained
                 self.assertEqual(f"{record['conclusion']['plain']} — {record['conclusion']['why']}",g.plain.get())
                 self.assertIn(340.0,next(r for r in record['results'] if r['name']=='Depth')['defect_values'])
-                hub.show_overview();root.update()
-                self.assertIn('Depth',hub.case_status['comparison']['summary'] if hasattr(hub,'case_status') else 'Depth')
-                # Reopening keeps the work; 작업 화면 초기화 starts over.
-                hub.tool_tree.selection_set('comparison');root.update()
-                self.assertEqual(len(hub.active.app.group.entries()),6)
-                with patch('tkinter.messagebox.askyesno',return_value=True):hub.reset_button.invoke()
-                hub.tool_tree.selection_set('comparison');root.update()
-                self.assertEqual(hub.active.app.group.entries(),[])
+                from suite import case_results
+                self.assertIn('Depth',case_results.case_status(project)['comparison']['summary'])
+                # Reopening keeps the work.
+                g.close();frame.destroy();frame=tk.Frame(root);frame.pack(fill='both',expand=True)
+                again=GroupPanel(frame,project);root.update()
+                self.assertEqual(len(again.entries()),6)
+                again.close()
             finally:
-                with patch('tkinter.messagebox.askyesno',return_value=True):hub.request_close()
+                root.destroy()
 
 
 class GroupScreenLayout(unittest.TestCase):

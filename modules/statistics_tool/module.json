@@ -7,5 +7,6 @@
   "description": "측정 표에서 차이·관계·규격 이탈을 분석하고 판단 요약을 보여 줍니다.",
   "entry": "panel.py",
   "panel_entry": "panel.py",
-  "runtime": "python"
+  "runtime": "python",
+  "hidden": true
 }

@@ -21,13 +21,13 @@ from .core import BASE, IMAGE_TYPES
 from .safe_output import check_output
 
 STEPS = [
-    # (group label, tool id) - the order a structure analysis usually follows.
-    ("정리", "image"),
+    # (group label, tool id) - 도구 재편 2026-12-16: 두 장 겹쳐 비교가 맨 앞, 측정값 자동 읽기가 둘째.
+    # 측정 데이터 분석(statistics_tool)은 메뉴에서 빠짐 — 옛 기록은 case_status·결론에서 계속 읽음.
+    ("비교", "comparison"),
     ("측정", "ocr"),
-    ("측정", "metrology"),
     ("성분", "eds"),
-    ("비교·판단", "comparison"),
-    ("비교·판단", "statistics_tool"),
+    ("측정", "metrology"),
+    ("정리", "image"),
 ]
 REPORT_TOOL = "report"
 OCR_SHEET = "측정 데이터"

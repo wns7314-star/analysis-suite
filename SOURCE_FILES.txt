@@ -28,6 +28,7 @@ checks/test_metrology.py
 checks/test_mutation_harness.py
 checks/test_packaging.py
 checks/test_pc_bugfixes.py
+checks/test_tool_restructure.py
 checks/test_user_flow.py
 checks/test_ux_p0.py
 modules/comparison/comparison_data.py

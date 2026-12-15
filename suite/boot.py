@@ -30,7 +30,9 @@ def check_examples(root,out):
             case=Project.create(scratch,name)
             hub.reload_projects(case.id)
             root.update()
-            hub.tool_tree.selection_set('statistics_tool')
+            # 도구 재편(2026-12-16) 단계 1~7: 측정 데이터 분석은 메뉴에서 빠졌지만 패키지에는 남아 있음 —
+            # 같은 예제(24×5)를 메뉴 없이 직접 열어 패키지 확인을 이어 감(단계 8에서 비교표 예제로 바뀜)
+            hub.choose_tool(next(t for t in hub.tools if t.id=='statistics_tool'))
             root.update()
             app=hub.active.app
             app.try_example()

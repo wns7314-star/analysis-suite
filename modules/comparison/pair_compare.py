@@ -449,7 +449,7 @@ ROLE_WORD = {'normal': '정상', 'defect': '불량'}
 
 def role_model(roles):
     """The one description of what A and B are, used by the screen, the CSV, the JSON record, the case Excel and the
-    slides.  roles: {'a': 'normal'|'defect'|None, 'b': …} — each image's real role (from ‘여러 장 비교’'s lists);
+    slides.  roles: {'a': 'normal'|'defect'|None, 'b': …} — each image's real role (what the user said: the [정상]/[불량] buttons or earlier lists);
     None = not known.  Only A normal and B defect make a normal-vs-defect comparison ('불량 B − 정상 A');
     anything else is the neutral 'B − A', with each image named by its real role."""
     roles = roles or {}
@@ -516,7 +516,7 @@ def save_pair(project, a: Picture, b: Picture, ratio, offset, rows, threshold, n
                       difference=dict(threshold=threshold, changed_percent=percent,
                                       definition='밝기 차이가 기준보다 큰 면적(하단 정보 영역 제외)'),
                       measurements=table, note=note, difference_definition=model['difference'],
-                      roles=dict(model, source='여러 장 비교의 정상부·불량부 목록'))
+                      roles=dict(model, source='사용자가 정한 정상·불량 ([정상]/[불량] 버튼 또는 이전 정상부·불량부 목록)'))
         (temp / RECORD).write_text(json.dumps(record, ensure_ascii=False, indent=2, allow_nan=False), 'utf-8')
         temp.rename(target)
     finally:

@@ -1,6 +1,7 @@
 """Screen: two images of the same place — line up, overlay, difference, measure the same features."""
 from __future__ import annotations
 
+import json
 import os
 import threading
 import tkinter as tk
@@ -82,7 +83,8 @@ class PairPanel:
         # Who owns each slot's image: 'auto' (picked by the program, replaced while no work is done on it) or
         # 'user' (picked by the user — never replaced automatically).  All choosing goes through select().
         self.owner = {'a': 'auto', 'b': 'auto'}
-        self.roles = {'a': None, 'b': None}        # the real role of the image in each slot, from ‘여러 장 비교’
+        self.roles = {'a': None, 'b': None}        # the real role of the image in each slot (user-confirmed)
+        self.role_vars = {}
         self.model = pc.role_model(None)
         self.note_roles = ''
         for side, title in (('a', '정상부 A'), ('b', '불량부 B')):
@@ -92,6 +94,12 @@ class PairPanel:
             box.pack(side='left')
             box.bind('<<ComboboxSelected>>', lambda _e, s=side: self.choose(s))
             self.pickers[side] = box
+            # 도구 재편 단계 1: the user says what each image is, right here (optional — without it A/B is compared)
+            for role, word in (('normal', '정상'), ('defect', '불량')):
+                var = tk.BooleanVar(parent, value=False)
+                ttk.Checkbutton(top, text=word, variable=var, style='Toolbutton',
+                                command=lambda s=side, r=role: self.set_role(s, r)).pack(side='left', padx=(4 if role == 'normal' else 1, 0))
+                self.role_vars[(side, role)] = var
         ttk.Button(top, text='이미지 추가', command=self.add).pack(side='left', padx=8)
         self.save_button = ttk.Button(top, text='비교 저장', style='Primary.TButton', command=self.save)
         self.save_button.pack(side='right')
@@ -182,8 +190,8 @@ class PairPanel:
         self.load(side, self.files[index], align=side == 'b' and self.a is not None)
 
     def auto_choose(self, sides):
-        """The images the program picks for A and B, worked out again each time the tab is shown (the roles may
-        have been set in ‘여러 장 비교’ meanwhile).  A slot the user picked stays as picked.  With both roles known:
+        """The images the program picks for A and B, worked out again each time the screen is shown (roles may
+        have been set meanwhile).  A slot the user picked stays as picked.  With both roles known:
         A = the first normal image, B = the first defect image.  Otherwise two different images, and their
         roles stay ‘미확인’."""
         index = {side: (self.files.index(getattr(self, side).path)
@@ -210,7 +218,7 @@ class PairPanel:
             names = ' · '.join(f"{side.upper()} {self.files[index[side]].name} → {self.files[want[side]].name}"
                                for side in change)
             if not messagebox.askyesno('정상·불량 이미지 바꾸기',
-                                       f"‘여러 장 비교’의 정상·불량 지정에 맞춰 이미지를 바꿀까요?\n{names}\n"
+                                       f"정상·불량 지정에 맞춰 이미지를 바꿀까요?\n{names}\n"
                                        f"바꾸면 바뀐 쪽에 찍은 측정점이 지워집니다. ‘아니요’를 누르면 지금 이미지와 측정이 그대로 남습니다.",
                                        parent=self.frame):
                 for side in change:
@@ -220,8 +228,9 @@ class PairPanel:
             self.select(side, want[side], 'auto')
 
     def show_roles(self, sides):
-        """Name each slot by the role its image really has (pc.role_model): ‘정상 A’ / ‘불량 B’ only when ‘여러 장
-        비교’ says so; the difference is ‘불량 B − 정상 A’ only for A normal and B defect, otherwise ‘B − A’."""
+        """Name each slot by the role its image really has (pc.role_model): ‘정상 A’ / ‘불량 B’ only when the user
+        said so (the [정상]/[불량] buttons, or an earlier normal/defect list); the difference is ‘불량 B − 정상 A’
+        only for A normal and B defect, otherwise ‘B − A’."""
         for side in ('a', 'b'):
             picture = getattr(self, side)
             self.roles[side] = (sides[self.files.index(picture.path)]
@@ -229,18 +238,51 @@ class PairPanel:
         self.model = m = pc.role_model(self.roles)
         for side in ('a', 'b'):
             self.titles[side].configure(text=m[side + '_label'])
+            for role in ('normal', 'defect'):
+                self.role_vars[(side, role)].set(self.roles[side] == role)
         self.table.heading('a', text=m['a_label'])
         self.table.heading('b', text=m['b_label'])
         self.table.heading('diff', text=f"차이 {m['difference'].replace(' ', '')}")
         self.measure_box.configure(text=f"같은 위치 측정 · {m['a_label']} vs {m['b_label']}")
         if self.a and self.b and not (self.roles['a'] == 'normal' and self.roles['b'] == 'defect'):
-            self.note_roles = ('A·B의 정상/불량 역할이 확인되지 않았습니다 — ‘여러 장 측정값 비교’ 탭에서 정상부·불량부를 '
-                               '지정하거나 확인한 뒤 저장하세요.')
+            self.note_roles = ('정상/불량을 정하지 않아 A·B로 비교합니다 — A·B 옆 [정상]/[불량]을 누르면 '
+                               '정상·불량 비교로 저장됩니다.')
         else:
             self.note_roles = ''
 
+    ROLE_FILE = '두장_역할.json'
+
+    def user_roles(self):
+        """{image path (normcase): 'normal' | 'defect' | ''} — what the user said on this screen ('' = cleared)."""
+        try:
+            data = json.loads((self.project.output_dir('comparison') / self.ROLE_FILE).read_text('utf-8'))
+            return dict(data.get('roles', {})) if data.get('schema') == 1 else {}
+        except (OSError, ValueError, AttributeError):
+            return {}
+
+    def set_role(self, side, role):
+        """[정상]/[불량] beside a slot: the image in it becomes that — pressed again, not known.  Only the user
+        decides; nothing is set for them."""
+        picture = getattr(self, side)
+        if picture is None:
+            self.status.set('먼저 이미지를 고르세요.')
+            self.show_roles(self.file_sides())
+            return
+        key = os.path.normcase(str(Path(picture.path).resolve()))
+        roles = self.user_roles()
+        roles[key] = '' if self.roles[side] == role else role
+        path = self.project.output_dir('comparison') / self.ROLE_FILE
+        path.parent.mkdir(parents=True, exist_ok=True)
+        temp = path.with_name(path.name + '.tmp')
+        temp.write_text(json.dumps({'schema': 1, 'roles': roles}, ensure_ascii=False), 'utf-8')
+        os.replace(temp, path)
+        self.owner[side] = 'user'                     # what the user marked stays where it is
+        self.panel_shown()
+
     def file_sides(self):
-        """'normal' / 'defect' / None for each image, from the normal/defect lists of ‘여러 장 비교’."""
+        """'normal' / 'defect' / None for each image: what the user said on this screen, else the normal/defect lists
+        the user made earlier in the many-image comparison (old cases)."""
+        mine = self.user_roles()
         try:
             import group_compare as gc
             entries = gc.load_state(self.project).get('entries', [])
@@ -252,7 +294,11 @@ class PairPanel:
                 known.setdefault(os.path.normcase(str(Path(e['path']).resolve())), e['side'])
             except (KeyError, OSError, TypeError):
                 continue
-        return [known.get(os.path.normcase(str(p.resolve()))) for p in self.files]
+        out = []
+        for p in self.files:
+            key = os.path.normcase(str(p.resolve()))
+            out.append((mine[key] or None) if key in mine else known.get(key))
+        return out
 
     def add(self):
         files = filedialog.askopenfilenames(filetypes=[('현미경 이미지', ' '.join('*' + s for s in sorted(FORMATS))), ('모든 파일', '*')])
