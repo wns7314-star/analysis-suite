@@ -588,10 +588,13 @@ class ReadingStates(unittest.TestCase):
             export_excel(rs, d / "모호.xlsx")
             book, by, avg, cols = table(d / "모호.xlsx")
             self.assertTrue(all(det.review_required for det in rs[1].included_detections))
-            held = [avg[c] for c in cols if any(by["B.png"][c] == v for v in (11, 101))]
-            self.assertTrue(held and all(isinstance(x, str) for x in held), (avg, by))
-            states = [r[5] for r in book["판독 상태"].iter_rows(min_row=2, values_only=True) if "B.png" in r[2]]
-            self.assertEqual(states, ["재확인", "재확인"])
+            # 2026-12-14 rule (1(a)): a placement that fits two ways is weak — B's values go in no column
+            # (열 미배정 값, review list) instead of a best guess held there; the averages are A's own values
+            self.assertFalse(any(by["B.png"][c] in (11, 101) for c in cols), (avg, by))
+            self.assertEqual(sorted(avg[c] for c in cols), [10, 50, 100], (avg, by))
+            states = [(r[5], r[6]) for r in book["판독 상태"].iter_rows(min_row=2, values_only=True) if "B.png" in r[2]]
+            self.assertEqual([st for st, _ in states], ["미매칭", "미매칭"])
+            self.assertTrue(all("열 미배정 값" in why for _, why in states), states)
 
     def test_exact_names_win_over_a_position_shift(self):
         from measurement_ocr_v2 import export_excel, MeasurementTemplate, TemplatePoint
@@ -659,6 +662,7 @@ class ReadingStates(unittest.TestCase):
             self.assertAlmostEqual(average[second], (100.0 + 100.2 + 100.3) / 3)    # not 100.625
             moved = rows["단면_3.png"][0]
             self.assertIn(cr.RECHECK, moved["값 연결"])
+            self.assertIn("열 미배정 값 2개", moved["값 연결"])      # 2026-12-14: kept in no column, still to check
             self.assertFalse(any(isinstance(moved[h], (int, float)) for h in (first, second)))
             ocr = book["측정값 (OCR)"]
             avg_row = next(r for r in ocr.iter_rows(min_row=3, values_only=True) if r[1] == "평균")
@@ -893,12 +897,14 @@ class GroupReadingsAccounted(unittest.TestCase):
                                             (102, "nm", 800, 500)], t)]
             items, values, _ = gc.align(es, 0)
             got = sorted(c["value"] for c in values[2].values())
-            self.assertEqual(got, [100, 101, 102, 103])               # nobody dropped
+            # 2026-12-14 rule (1(a)): the reading displaced by the shift (103 where A's first mark is) is a weak
+            # placement — in no item (열 미배정 값), never a guessed item; the three moved together are placed
+            self.assertEqual(got, [100, 101, 102])
             ledger = gc.account(es, items, values, {})
-            self.assertEqual(len(ledger), 10)                         # every included reading, once
+            self.assertEqual(len(ledger), 10)                         # every included reading, once — nobody dropped
             x = {rid: st for rid, st in ledger.items() if "X.png" in rid}
-            self.assertEqual(sorted(st for st, _ in x.values()), ["재확인"] * 4)   # moved or displaced: asked
-            self.assertEqual(len({k for _, k in x.values()}), 4)                  # four different items
+            self.assertEqual(sorted(st for st, _ in x.values()), ["미매칭"] + ["재확인"] * 3)   # asked, every one
+            self.assertEqual(len({k for st, k in x.values() if st == "재확인"}), 3)          # three different items
 
 
 class PlacementBoundaries(unittest.TestCase):

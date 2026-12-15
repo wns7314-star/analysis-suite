@@ -1,6 +1,7 @@
 """Offline loopback GUI. Python standard library only; no external service."""
 from __future__ import annotations
-import argparse, json, os, secrets, sys, time, uuid, webbrowser
+import argparse, hashlib, json, os, secrets, sys, time, uuid, webbrowser
+from datetime import datetime, timezone
 from pathlib import Path
 from http.server import HTTPServer, BaseHTTPRequestHandler
 from urllib.parse import urlsplit
@@ -44,9 +45,52 @@ class Bridge:
 BRIDGE=Bridge()
 def data_directory():
  return Path(os.environ.get('EDS_DATA_DIR') or (Path(os.environ.get('LOCALAPPDATA',Path.home()/'.local/share'))/'EDS_Material_Assistant'))
+def default_export_folder():
+ docs=Path.home()/'Documents'
+ return (docs if docs.is_dir() else Path.home())/'EDS_보고서'
+def open_in_file_manager(folder):
+ if sys.platform.startswith('win'): os.startfile(str(folder))  # noqa: the PC's own Explorer window
+ else:
+  import subprocess
+  subprocess.Popen(['open' if sys.platform=='darwin' else 'xdg-open',str(folder)])
 class Application:
+ # Where reports and inputs go: one server path for every save (report HTML/CSV/JSON and the input file), the
+ # full path shown, the folder chosen by the user and remembered (settings.json beside the database).
+ fixed_folder=None            # a host that keeps the files in its own place (the analysis case) sets this
  def __init__(self,directory):
   self.store=Store(directory);self.results={};self.comparisons={};self.running=True;self.last_seen=time.monotonic()
+  self.written=set();self.open_folder_command=open_in_file_manager
+ def db_basis(self):
+  """The database a comparison is computed with: built-in DB version and the user's own references."""
+  refs=sorted((m['id'],json.dumps(m.get('composition'),sort_keys=True)) for m in self.store.refs())
+  return dict(db_version=DB_VERSION,user_refs=len(refs),refs_digest=hashlib.sha256(json.dumps(refs).encode()).hexdigest()[:16],
+              at=datetime.now(timezone.utc).isoformat())
+ def settings(self):
+  try: return json.loads((self.store.path/'settings.json').read_text('utf-8'))
+  except (OSError,ValueError): return {}
+ def export_folder(self):
+  if self.fixed_folder: return Path(self.fixed_folder)
+  return Path(self.settings().get('export_dir') or default_export_folder())
+ def set_export_folder(self,folder):
+  if self.fixed_folder: raise InputError('이 화면의 결과는 분석 건 결과 폴더에 저장됩니다. 폴더를 바꿀 수 없습니다.')
+  path=Path(str(folder or '').strip()).expanduser()
+  if not str(folder or '').strip() or not path.is_absolute(): raise InputError('저장 폴더는 전체 경로로 입력하세요 (예: C:\\Users\\이름\\Documents\\EDS_보고서).')
+  try: path.mkdir(parents=True,exist_ok=True)
+  except OSError as exc: raise InputError(f'이 폴더에 저장할 수 없습니다: {exc}')
+  data=self.settings();data['export_dir']=str(path.resolve())
+  (self.store.path/'settings.json').write_text(json.dumps(data,ensure_ascii=False),encoding='utf-8')
+ def write_out(self,content,filename):
+  """The file written by this server (never a browser download): {'path','folder','filename'}."""
+  folder=self.export_folder();folder.mkdir(parents=True,exist_ok=True)
+  name=Path(filename);stamp=time.strftime('%Y%m%d_%H%M%S')
+  dest=folder/f'{name.stem}_{stamp}_{uuid.uuid4().hex[:6]}{name.suffix}'
+  temp=folder/('.'+uuid.uuid4().hex+'.tmp')
+  try:
+   temp.write_bytes(content.lstrip('\ufeff').encode('utf-8-sig') if name.suffix=='.csv' else content.encode('utf-8'))
+   temp.replace(dest)
+  finally: temp.unlink(missing_ok=True)
+  self.written.add(str(folder.resolve()))
+  return dict(path=str(dest.resolve()),folder=str(folder.resolve()),filename=dest.name)
  def route(self,action,p):
   self.last_seen=time.monotonic()
   if action=='init': return dict(version=VERSION,db_version=DB_VERSION,elements=ELEMENTS,stages=STAGES,sources=SOURCES,materials=builtins()+self.store.refs(),data_dir=str(self.store.path))
@@ -61,20 +105,51 @@ class Application:
   if action=='comparison_validate': return validate_project(p.get('project'))
   if action=='compare':
    r=compare(p.get('project'),self.store.refs());self.comparisons[r['result_id']]=r
+   r['db_basis']=self.db_basis()   # which database the result was computed with (shown when it is opened again)
+   r['history_state']='미검증';self.store.save_comparison(r)   # every comparison is kept; 확정 once the user saves it
    while len(self.comparisons)>20: self.comparisons.pop(next(iter(self.comparisons)))
    return r
   if action=='comparison_history': return self.store.comparison_history()
+  if action=='comparison_open':
+   r=self.store.comparison_load(str(p.get('id','')))
+   self.comparisons[r['result_id']]=r
+   while len(self.comparisons)>20: self.comparisons.pop(next(iter(self.comparisons)))
+   # shown as it was saved: say on which database, and whether today's database is the same
+   now=self.db_basis();basis=r.get('db_basis')
+   changed=not basis or (basis.get('db_version'),basis.get('refs_digest'))!=(now['db_version'],now['refs_digest'])
+   return dict(r,from_history=True,db_basis=basis,db_now=now,db_changed=changed)
+  if action=='comparison_rerun':
+   # the saved input, compared again on today's database: a new result (미검증); the saved one stays as it was
+   old=self.store.comparison_load(str(p.get('id','')))
+   r=compare(old['project'],self.store.refs());r['rerun_of']=old['result_id'];r['db_basis']=self.db_basis()
+   r['history_state']='미검증';self.store.save_comparison(r);self.comparisons[r['result_id']]=r
+   while len(self.comparisons)>20: self.comparisons.pop(next(iter(self.comparisons)))
+   return r
+  if action=='export_folder':
+   if 'folder' in p: self.set_export_folder(p.get('folder'))
+   return dict(folder=str(self.export_folder()),fixed=bool(self.fixed_folder))
+  if action=='open_folder':
+   target=Path(str(p.get('path') or ''));folder=target if target.is_dir() else target.parent
+   known={*self.written,str(self.export_folder().resolve())}
+   if not str(p.get('path') or '') or str(folder.resolve()) not in known: raise InputError('이 도구가 저장한 폴더만 열 수 있습니다.')
+   self.open_folder_command(folder.resolve());return {'ok':True,'folder':str(folder.resolve())}
+  if action=='save_input':
+   name=Path(str(p.get('filename') or 'EDS_input.json')).name
+   if Path(name).suffix.lower()!='.json': raise InputError('입력 파일은 JSON으로 저장합니다.')
+   return self.write_out(str(p.get('content') or ''),name)
   if action=='comparison_load': return self.store.comparison_load(str(p.get('id','')))['project']
   if action=='comparison_delete': self.store.comparison_delete(str(p.get('id','')));return {'ok':True}
   if action in ('comparison_save','comparison_export'):
    r=self.comparisons.get(p.get('id'))
    if not r: raise InputError('비교 결과가 만료되었습니다. 다시 비교 분석해 주세요.')
-   if action=='comparison_save': return {'id':self.store.save_comparison(r)}
+   if action=='comparison_save':
+    r['history_state']='확정';return {'id':self.store.save_comparison(r),'state':'확정'}
    fmt=p.get('format')
-   if fmt=='html': return {'content':export_comparison_html(r),'mime':'text/html','filename':'EDS_comparison_report.html'}
-   if fmt=='csv': return {'content':export_comparison_csv(r),'mime':'text/csv','filename':'EDS_comparison_report.csv'}
-   if fmt=='json': return {'content':json.dumps(r,ensure_ascii=False,indent=2),'mime':'application/json','filename':'EDS_comparison_result.json'}
-   raise InputError('내보내기 형식을 확인하세요.')
+   if fmt=='html': out={'content':export_comparison_html(r),'mime':'text/html','filename':'EDS_comparison_report.html'}
+   elif fmt=='csv': out={'content':export_comparison_csv(r),'mime':'text/csv','filename':'EDS_comparison_report.csv'}
+   elif fmt=='json': out={'content':json.dumps(r,ensure_ascii=False,indent=2),'mime':'application/json','filename':'EDS_comparison_result.json'}
+   else: raise InputError('내보내기 형식을 확인하세요.')
+   return dict(out,**self.write_out(out['content'],out['filename']))
   if action=='analyze':
    r=analyze(p.get('rows'),p.get('context',{}),p.get('basis','auto'),p.get('mode','simple'),self.store.refs())
    self.results[r['result_id']]=r
@@ -91,10 +166,11 @@ class Application:
    if action=='save': return {'id':self.store.save(r)}
    if action=='reference': return self.store.reference(r,p.get('name',''),p.get('provenance',''))
    fmt=p.get('format')
-   if fmt=='html': return {'content':export_html(r),'mime':'text/html','filename':'EDS_report.html'}
-   if fmt=='csv': return {'content':export_csv(r),'mime':'text/csv','filename':'EDS_report.csv'}
-   if fmt=='json': return {'content':json.dumps(r,ensure_ascii=False,indent=2),'mime':'application/json','filename':'EDS_result.json'}
-   raise InputError('내보내기 형식을 확인하세요.')
+   if fmt=='html': out={'content':export_html(r),'mime':'text/html','filename':'EDS_report.html'}
+   elif fmt=='csv': out={'content':export_csv(r),'mime':'text/csv','filename':'EDS_report.csv'}
+   elif fmt=='json': out={'content':json.dumps(r,ensure_ascii=False,indent=2),'mime':'application/json','filename':'EDS_result.json'}
+   else: raise InputError('내보내기 형식을 확인하세요.')
+   return dict(out,**self.write_out(out['content'],out['filename']))
   raise InputError('지원하지 않는 요청입니다.')
 
 def main(argv=None, application_class=Application):

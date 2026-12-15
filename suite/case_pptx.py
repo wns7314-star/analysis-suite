@@ -286,7 +286,8 @@ def build_pptx(project, titles=None, purpose=None):
                                           (cr.RECHECK if h in r.get("review", {}) else "")
                                           for h in ocr_headers]]
                 for r in ocr_rows]
-        waiting = sum(len(r.get("review", {})) for r in ocr_rows)
+        # read but not approved: waiting for a check in a column, or kept in no column (열 미배정 값)
+        waiting = sum(len(r.get("review", {})) + len(r.get("unassigned") or ()) for r in ocr_rows)
         key = " · ".join(f"평균 {_header_unit(h)[0]} {a} {_header_unit(h)[1]}" for h, a in zip(ocr_headers, avg) if a)
         pages = (len(body) - 1) // TABLE_ROWS + 1
         for page, rows in _chunks(body, TABLE_ROWS):

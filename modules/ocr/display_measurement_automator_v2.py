@@ -23,6 +23,11 @@ from measurement_ocr_v2 import (
     complete_group_order,
     create_template_from_result,
     derive_group_order,
+    excel_columns,
+    column_choices,
+    unassigned_counts,
+    UNASSIGNED,
+    NEW_COLUMN,
     export_excel,
     identity_warnings,
     infer_identities,
@@ -49,6 +54,26 @@ def open_path(path: Path) -> None:
         subprocess.Popen(["xdg-open", str(path)])
 
 
+DETECTION_WIDTHS = {   # the review screen's value list (px); ‘Excel 열’ fits ‘열 미배정 값’ whole
+    "order": 48,
+    "use": 48,
+    "point": 105,
+    "group": 62,
+    "value": 90,
+    "unit": 55,
+    "conf": 70,
+    "status": 100,
+    "excel": 150,
+    "raw": 180,
+}
+
+
+def excel_column_width(font) -> int:
+    """‘Excel 열’ width in px: never narrower than ‘열 미배정 값’ in the list's own font (large fonts and DPI scaling
+    made a fixed width cut it to ‘열 미…’)."""
+    return max(DETECTION_WIDTHS["excel"], font.measure(UNASSIGNED) + 30)
+
+
 class MeasurementEditDialog:
     def __init__(
         self,
@@ -59,9 +84,12 @@ class MeasurementEditDialog:
         value: str = "",
         unit: str = "",
         allow_blank: bool = False,
+        columns=(),
+        column: str = "",
     ) -> None:
         self.result: tuple[str, str, str] | None = None
         self.allow_blank = allow_blank
+        self.column = column   # the Excel column chosen (a label or UNASSIGNED); shown only when columns are given
         window = self.window = tk.Toplevel(parent)
         window.title(title)
         window.transient(parent.winfo_toplevel())
@@ -91,13 +119,19 @@ class MeasurementEditDialog:
             width=8,
         )
         unit_combo.grid(row=3, column=1, pady=(4, 12), sticky="ew")
+        self.column_var = tk.StringVar(value=column or UNASSIGNED)
+        if columns:
+            # where this value goes in the Excel: the user's choice is kept on every save
+            ttk.Label(body, text="Excel 열 (고르면 저장할 때 그대로 유지)").grid(row=6, column=0, columnspan=2, sticky="w")
+            ttk.Combobox(body, textvariable=self.column_var, values=(*columns, UNASSIGNED), state="readonly",
+                         width=24).grid(row=7, column=0, columnspan=2, pady=(4, 12), sticky="ew")
 
         note = "빈 값으로 두면 검토 필요 상태로 저장됩니다." if allow_blank else "예: 428.0 또는 56.85"
         ttk.Label(body, text=note, foreground="#666666").grid(
             row=4, column=0, columnspan=2, sticky="w", pady=(0, 12)
         )
         buttons = ttk.Frame(body)
-        buttons.grid(row=5, column=0, columnspan=2, sticky="e")
+        buttons.grid(row=8, column=0, columnspan=2, sticky="e")
         ttk.Button(buttons, text="취소", command=window.destroy).pack(side="right")
         ttk.Button(buttons, text="적용", command=self._accept).pack(
             side="right", padx=(0, 8)
@@ -114,6 +148,7 @@ class MeasurementEditDialog:
         parent.wait_window(window)
 
     def _accept(self) -> None:
+        self.column = self.column_var.get()
         point_name = self.point_var.get().strip()
         value = self.value_var.get().strip()
         unit = self.unit_var.get().strip()
@@ -234,6 +269,7 @@ class ReviewDialog:
             "unit",
             "conf",
             "status",
+            "excel",
             "raw",
         )
         self.detection_tree = ttk.Treeview(
@@ -252,19 +288,17 @@ class ReviewDialog:
             "unit": "단위",
             "conf": "신뢰도",
             "status": "상태",
+            "excel": "Excel 열",
             "raw": "OCR 원문",
         }
-        detection_widths = {
-            "order": 48,
-            "use": 48,
-            "point": 105,
-            "group": 62,
-            "value": 90,
-            "unit": 55,
-            "conf": 70,
-            "status": 100,
-            "raw": 180,
-        }
+        detection_widths = dict(DETECTION_WIDTHS)
+        try:
+            import tkinter.font as tkfont
+            listfont = ttk.Style().lookup("Treeview", "font") or "TkDefaultFont"
+            detection_widths["excel"] = excel_column_width(tkfont.nametofont(listfont) if isinstance(listfont, str)
+                                                           and listfont.startswith("Tk") else tkfont.Font(font=listfont))
+        except Exception:
+            pass
         for column in detection_columns:
             self.detection_tree.heading(column, text=detection_headings[column])
             self.detection_tree.column(column, width=detection_widths[column], stretch=column == "raw")
@@ -353,10 +387,22 @@ class ReviewDialog:
             return None
         return result.detections[self.current_detection_index]
 
+    def _image_state(self, index: int, unplaced: dict | None = None) -> str:
+        """The image list's state: values that go in no Excel column are named, never shown as ‘정상’."""
+        if unplaced is None:
+            unplaced = unassigned_counts(self.results, self.template)
+        result = self.results[index]
+        n = unplaced.get(index, 0) if result.selected else 0
+        return f"{UNASSIGNED[:-2]} {n}개" if n else result.status
+
     def _refresh_image_tree(self) -> None:
         selected_iids = self.image_tree.selection()
         for item in self.image_tree.get_children():
             self.image_tree.delete(item)
+        try:
+            unplaced = unassigned_counts(self.results, self.template)
+        except Exception:
+            unplaced = {}
         for index, result in enumerate(self.results):
             self.image_tree.insert(
                 "",
@@ -364,7 +410,7 @@ class ReviewDialog:
                 iid=str(index),
                 values=(
                     "예" if result.selected else "아니오",
-                    result.status,
+                    self._image_state(index, unplaced),
                     result.sample_id,
                     result.image_index,
                     len(result.detections),
@@ -381,6 +427,11 @@ class ReviewDialog:
         result = self._current_result()
         if result is None:
             return
+        # where each value goes in the Excel (the export's own rule) — a value in no column says so
+        try:
+            where = excel_columns(self.results, self.template)
+        except Exception:
+            where = {}
         for index, detection in enumerate(result.detections):
             self.detection_tree.insert(
                 "",
@@ -395,6 +446,7 @@ class ReviewDialog:
                     detection.unit,
                     f"{detection.confidence:.2f}",
                     detection.status,
+                    where.get((self.current_result_index, index), ""),
                     detection.raw_text,
                 ),
             )
@@ -499,6 +551,8 @@ class ReviewDialog:
         if detection is None:
             messagebox.showinfo("선택 필요", "수정할 측정값을 선택하세요.", parent=self.window)
             return
+        choices, current = column_choices(self.results, self.template, self.current_result_index,
+                                          self.current_detection_index)
         dialog = MeasurementEditDialog(
             self.window,
             title="측정값 수정",
@@ -506,10 +560,15 @@ class ReviewDialog:
             value=detection.value_text,
             unit=detection.unit or "nm",
             allow_blank=True,
+            columns=[label for _key, label in choices],
+            column=current,
         )
         if dialog.result is None:
             return
         point_name, value, unit = dialog.result
+        # confirming keeps the value in the column the user saw or chose — later saves do not place it again
+        chosen = getattr(dialog, "column", current)
+        detection.user_column = next((key for key, label in choices if label == chosen), "")
         detection.point_name = point_name
         detection.value_text = value
         detection.unit = unit if value else ""
@@ -692,13 +751,22 @@ class ReviewDialog:
     def _update_summary(self) -> None:
         selected = [result for result in self.results if result.selected]
         values = [d for result in selected for d in result.detections if d.included]
-        unresolved = sum(d.status != "정상" for d in values)
+        try:
+            where = excel_columns(self.results, self.template)
+        except Exception:
+            where = {}
+        placed_nowhere = [(i, j) for (i, j), w in where.items() if w == UNASSIGNED]
+        unplaced = len(placed_nowhere)
+        # a value in no Excel column waits for a check as well (not counted twice when it is unsure anyway)
+        unresolved = sum(d.status != "정상" for d in values) + sum(
+            1 for i, j in placed_nowhere if self.results[i].detections[j].status == "정상")
         group_text = " → ".join(
             measurement_group_label(key) for key in self.group_order
         )
         self.summary_var.set(
             f"선택 이미지 {len(selected)}장 · 사용 값 {len(values)}개 · "
-            f"확인 필요 {unresolved}개 · 그룹 {group_text or '없음'}"
+            f"확인 필요 {unresolved}개" + (f" (열 미배정 {unplaced}개)" if unplaced else "")
+            + f" · 그룹 {group_text or '없음'}"
         )
 
     def _accept(self) -> None:
@@ -1084,7 +1152,9 @@ class MeasurementAutomatorApp:
             if result.selected
             for detection in result.included_detections
         )
-        self.status_var.set(f"검토 반영 완료 · 남은 확인 필요 {unresolved}개")
+        unplaced = sum(unassigned_counts(self.results, self.template).values())
+        self.status_var.set(f"검토 반영 완료 · 남은 확인 필요 {unresolved}개"
+                            + (f" · 열 미배정 {unplaced}개" if unplaced else ""))
 
     def _load_template(self) -> None:
         selected = filedialog.askopenfilename(
@@ -1137,11 +1207,15 @@ class MeasurementAutomatorApp:
             if result.selected
             for detection in result.included_detections
         )
-        if unresolved:
+        unplaced = sum(unassigned_counts(self.results, self.template).values())
+        if unresolved or unplaced:
             proceed = messagebox.askyesno(
                 "확인 필요 값 존재",
-                f"아직 확인 필요 값이 {unresolved}개 있습니다.\n"
-                "Excel에는 빈 셀 또는 노란색 셀로 표시됩니다. 그대로 저장할까요?",
+                (f"아직 확인 필요 값이 {unresolved}개 있습니다.\n" if unresolved else "")
+                + (f"어느 열인지 정하지 못한 값(열 미배정 {unplaced}개)은 값 칸에 쓰지 않고 "
+                   "‘열 미배정 값’ 열과 ‘열 배정 검토’ 시트에 따로 남깁니다.\n" if unplaced else "")
+                + "Excel에는 빈 셀 또는 노란색 셀로 표시됩니다. 그대로 저장할까요?\n"
+                "(아니요: 검토 화면에서 [수정] → ‘Excel 열’을 고를 수 있습니다)",
                 parent=self.root,
             )
             if not proceed:

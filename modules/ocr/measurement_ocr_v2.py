@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import copy
 import hashlib
 import io
 import json
@@ -112,6 +113,7 @@ class ParsedMeasurement:
     label: str = ""          # the words written right before this number in its line (its own label)
     start: int = -1          # where this number (with its unit) sits in the normalised text: its token position
     end: int = -1
+    trace: str = ""          # ‘2 494’: digits split by a space where a decimal point likely was (kept, never fixed)
 
 
 @dataclass
@@ -124,6 +126,7 @@ class OCRAttempt:
     point_name: str = ""
     item_index: int = 0
     label: str | None = None  # this number's own label from parsing (None: not parsed from text)
+    trace: str = ""           # see ParsedMeasurement.trace
 
     @property
     def valid(self) -> bool:
@@ -149,6 +152,7 @@ class MeasurementDetection:
     note: str = ""
     column_key: str = ""
     alternatives: list[OCRAttempt] = field(default_factory=list)
+    user_column: str = ""   # the export column the user chose for this reading (review screen): kept as it is
     label: str | None = None  # the label of the reading shown (its parsed own label), None when not known
 
     @property
@@ -529,8 +533,21 @@ def parse_measurement_items(text: str) -> list[ParsedMeasurement]:
             normalize_point_name(point_match.group("point")) if point_match else ""
         )
         # A bare digit group separated by whitespace usually means OCR lost a
-        # decimal point ("2 35 µm").  A valid alphanumeric point such as H1 is
-        # allowed because it is explicitly captured above.
+        # decimal point ("2 494 µm").  The reading is kept as it was read — never fixed by guessing where the
+        # point goes — and carries its trace so it is shown for a check (decimal_checks).
+        split = re.search(r"(\d+)(\s+)$", prefix) if not point_name else None
+        if split and re.fullmatch(r"\d+", match.group("value")):
+            before = prefix[: split.start()]
+            point_match = POINT_BEFORE_VALUE_RE.search(before)
+            unit = normalize_unit(match.group("unit"))
+            if unit:
+                parsed.append(ParsedMeasurement(
+                    normalize_point_name(point_match.group("point")) if point_match else "",
+                    canonical_decimal(split.group(1) + match.group("value")), unit, item_index=len(parsed),
+                    label=before.strip(" =:\t"), start=previous_end + split.start(), end=match.end(),
+                    trace=f"{split.group(1)} {match.group('value')}"))
+            previous_end = match.end()
+            continue
         if not point_name and re.search(r"\d\s+$", prefix):
             previous_end = match.end()
             continue
@@ -550,7 +567,9 @@ def parse_measurement_items(text: str) -> list[ParsedMeasurement]:
 
 
 def parse_measurement_text(text: str) -> tuple[str, str] | None:
-    parsed = parse_measurement_items(text)
+    # a reading split where a point likely was (‘2 35 µm’) is never taken as one plain value: OCR keeps it only
+    # as a reading to check (decimal_checks)
+    parsed = [p for p in parse_measurement_items(text) if not p.trace]
     if not parsed:
         return None
     return parsed[0].value_text, parsed[0].unit
@@ -1207,9 +1226,37 @@ class RapidOCREngine:
                         point_name=parsed.point_name,
                         item_index=parsed.item_index,
                         label=parsed.label,
+                        trace=parsed.trace,
                     )
                 )
         return attempts
+
+    def reread_zoomed(self, rgb: np.ndarray, box: Box, height: int = 64) -> list[str]:
+        """The text in ``box`` read again with its letters enlarged to about ``height`` px and the contrast
+        stretched: a faint or one-pixel decimal point that the first reading missed becomes visible."""
+        pad = max(3, box.h // 3)
+        y0, y1 = max(0, box.y - pad), min(rgb.shape[0], box.y2 + pad)
+        x0, x1 = max(0, box.x - pad), min(rgb.shape[1], box.x2 + pad)
+        crop = rgb[y0:y1, x0:x1]
+        if crop.size == 0:
+            return []
+        scale = max(1.0, height / max(1, box.h))
+        big = cv2.resize(crop, None, fx=scale, fy=scale, interpolation=cv2.INTER_CUBIC)
+        gray = cv2.normalize(cv2.cvtColor(big, cv2.COLOR_RGB2GRAY), None, 0, 255, cv2.NORM_MINMAX)
+        # every mark clearly off the background made solid (a faint point too), dark text on white
+        level = cv2.cvtColor(big, cv2.COLOR_RGB2GRAY).astype(np.int16)
+        edge = np.concatenate([level[0], level[-1], level[:, 0], level[:, -1]])
+        off = np.abs(level - int(np.median(edge)))
+        solid = np.where(off > max(12, 0.12 * float(off.max() or 1)), 0, 255).astype(np.uint8)
+        texts = []
+        for variant in (cv2.cvtColor(big, cv2.COLOR_RGB2BGR), cv2.cvtColor(gray, cv2.COLOR_GRAY2BGR),
+                        cv2.cvtColor(solid, cv2.COLOR_GRAY2BGR)):
+            try:
+                output = self._engine(variant, use_det=False, use_cls=False, use_rec=True)
+            except Exception:
+                continue
+            texts.extend(str(t) for t in (output.txts or ()))
+        return texts
 
     def detect_full_image(
         self, rgb: np.ndarray, *, deep_verify: bool = False,
@@ -1298,6 +1345,7 @@ class RapidOCREngine:
                             point_name=parsed.point_name,
                             item_index=parsed.item_index,
                             label=parsed.label,
+                            trace=parsed.trace,
                         ),
                     )
                 )
@@ -1804,6 +1852,7 @@ def scan_image(
         exclude_bottom_info_bar(result, rgb)
         exclude_line_readings(result, rgb, line_mask, bent_mask)
         exclude_instrument_labels(result)
+        decimal_checks(result, rgb, engine)
 
         mark_duplicate_point_names(result)
         order_result_by_groups(result, derive_group_order(result.detections))
@@ -1824,6 +1873,70 @@ def scan_image(
             identity_inferred=identity.inferred,
             error=str(exc),
         )
+
+
+DECIMAL_TRACE = "소수점 자리로 보이는 띄어쓰기"
+
+
+def _digits(text: str) -> str:
+    """The digits of a number without leading zeros: 0.835, 835 and 0835 are the same digits read apart."""
+    return re.sub(r"\D", "", text or "").lstrip("0") or "0"
+
+
+def decimal_checks(result: ImageScanResult, rgb: np.ndarray | None = None, engine=None) -> None:
+    """A number that may have lost its decimal point is shown for a check — never corrected by a guess:
+      - read with a space where the point was (‘2 494’): kept as read, its trace in the note;
+      - readings of it that differ only by the separator (2.494 / 2494);
+      - a whole number that, re-read with its letters enlarged and with faint marks made solid, shows a point or
+        a gap where one was;
+      - 자릿수 일관성: a whole number of 3+ digits beside a number of the same unit whose point was seen (in its
+        value or by any of the evidence above) with an integer part 2+ digits shorter (2494 µm next to 0.835 µm)."""
+    readings = [d for d in result.detections if d.numeric_value is not None and d.unit]
+    point_seen: dict[int, int] = {}          # id(detection) -> length of the integer part where a point was seen
+
+    def seen(d, text):
+        point_seen[id(d)] = len(text.replace(",", ".").split(".")[0].split(" ")[0])
+
+    for d in readings:
+        if decimal_places(d.value_text):
+            seen(d, d.value_text)
+        trace = next((a.trace for a in d.alternatives if a.trace), "")
+        if trace:
+            d.review_required = True
+            seen(d, trace)
+            _append_note(d, f"{DECIMAL_TRACE} ‘{trace}’ — 소수점 확인 필요 (자동 수정 안 함)")
+        others = {a.value_text for a in d.alternatives if a.valid and normalize_unit(a.unit) == normalize_unit(d.unit)
+                  and _digits(a.value_text) == _digits(d.value_text) and a.value_text != d.value_text}
+        if others:
+            d.review_required = True
+            seen(d, next((o for o in sorted(others) if decimal_places(o)), d.value_text))
+            _append_note(d, f"소수점 판독이 서로 다름 ({' / '.join(sorted(others | {d.value_text}))}) — 확인 필요")
+        if (engine is not None and rgb is not None and "." not in d.value_text and "," not in d.value_text
+                and len(_digits(d.value_text)) >= 2 and not trace and not others):
+            for text in engine.reread_zoomed(rgb, d.box):
+                found = [p for p in parse_measurement_items(text)
+                         if normalize_unit(p.unit) == normalize_unit(d.unit)
+                         and ("." in p.value_text or p.trace) and _digits(p.value_text) == _digits(d.value_text)]
+                if found:
+                    d.review_required = True
+                    shown = found[0].trace and f"‘{found[0].trace}’" or found[0].value_text
+                    seen(d, found[0].trace or found[0].value_text)
+                    _append_note(d, f"확대 판독에 소수점 자리가 보임 ({shown}) — 값 확인 필요 (자동 수정 안 함)")
+                    break
+    by_unit: dict[str, list[MeasurementDetection]] = {}
+    for d in readings:
+        if d.included:
+            by_unit.setdefault(normalize_unit(d.unit), []).append(d)
+    for unit, members in by_unit.items():
+        with_point = [point_seen[id(d)] for d in members if id(d) in point_seen]
+        if not with_point:
+            continue
+        for d in members:
+            whole = _digits(d.value_text)
+            if (id(d) not in point_seen and not decimal_places(d.value_text) and len(whole) >= 3
+                    and len(whole) >= min(with_point) + 2):
+                d.review_required = True
+                _append_note(d, "같은 단위의 다른 값에는 소수점이 있음 · 소수점이 빠졌을 수 있음 — 확인 필요")
 
 
 def scan_images(
@@ -1997,10 +2110,10 @@ def _match_to_template(
                          group_key=p.group_key or measurement_group(p.expected_unit), points=[])
             for p in points if not point_name_key(p.point_name) and p.slot_id not in used]
     rest = [d for n, d in enumerate(detections) if n not in taken and not point_name_key(d.point_name)]
-    plan = place_unnamed(rest, pool)
-    if not plan.problem:
+    plans, weak = place_by_group(rest, pool)       # the Excel rule: each kind on its own, weak ones unplaced
+    if True:
         for d in rest:
-            column = plan.mapping.get(d.detection_id)
+            column = None if d.detection_id in weak else plans[d.group_key].mapping.get(d.detection_id)
             if column is not None:
                 d.column_key = column.key
                 assignments[column.key] = d
@@ -2066,6 +2179,45 @@ class Placement:
     displaced: set = field(default_factory=set)   # left out by the shift, yet sitting on a column where it stands
 
 
+UNASSIGNED = "열 미배정 값"
+NEW_COLUMN = "새 열로 보내기"
+USER_COLUMN_CHANGED = "사용자가 정한 열을 이번 저장에서 같은 뜻으로 찾지 못함"   # the user's choice on the review screen: this reading opens a column of its own
+
+
+def same_group(column: "ExportColumn", detection: MeasurementDetection) -> bool:
+    """A column takes only its own kind of measurement (height with height, angle with angle) — exactly."""
+    return (column.group_key or measurement_group(column.expected_unit)) == detection.group_key
+
+
+def place_by_group(detections: Sequence[MeasurementDetection], columns: Sequence[ExportColumn]):
+    """Columns for one image's unnamed points, each kind of measurement on its own (a shift that fits the heights
+    says nothing about the angles).  Returns (placement per group, weak reason per detection id).
+
+    A placement is weak — its points get no column at all, never a guess — when place_unnamed found a problem,
+    or when some points of the group find no column while columns of that group are still free for this image
+    (the points then would slide into new columns beside the empty right ones).  Points displaced by a shift are
+    left without a column too."""
+    plans, weak = {}, {}
+    groups: dict[str, list[MeasurementDetection]] = {}
+    for d in detections:
+        groups.setdefault(d.group_key, []).append(d)
+    for group, members in groups.items():
+        pool = [c for c in columns if (c.group_key or measurement_group(c.expected_unit)) == group]
+        plan = place_unnamed(members, pool)
+        plans[group] = plan
+        unplaced = [d for d in members if d.detection_id not in plan.mapping]
+        used = {c.key for c in plan.mapping.values()}
+        free = [c for c in pool if c.key not in used]
+        reason = plan.problem or (
+            "같은 종류의 빈 열이 남았는데 맞는 자리가 없음 · 어느 열인지 확인 필요" if unplaced and free else "")
+        for d in members:
+            if reason:
+                weak[d.detection_id] = reason
+            elif d.detection_id in plan.displaced:
+                weak[d.detection_id] = "이동 보정 뒤 제자리 칸과 겹침 · 어느 열인지 확인 필요"
+    return plans, weak
+
+
 def place_unnamed(detections: Sequence[MeasurementDetection], columns: Sequence[ExportColumn]) -> Placement:
     """Columns for one image's unnamed points.
 
@@ -2089,7 +2241,7 @@ def place_unnamed(detections: Sequence[MeasurementDetection], columns: Sequence[
         for d in detections:
             cx, cy = d.center_normalized
             for column in columns:
-                if (column.group_key or "unknown") not in ("unknown", d.group_key):
+                if not same_group(column, d):
                     continue
                 ax, ay = centre(column)
                 dist = math.hypot(cx - dx - ax, cy - dy - ay)
@@ -2106,7 +2258,7 @@ def place_unnamed(detections: Sequence[MeasurementDetection], columns: Sequence[
     for d in detections:
         cx, cy = d.center_normalized
         for column in columns:
-            if (column.group_key or "unknown") in ("unknown", d.group_key):
+            if same_group(column, d):
                 ax, ay = centre(column)
                 shifts.add((round(cx - ax, 6), round(cy - ay, 6)))
     tried = []
@@ -2131,6 +2283,11 @@ def place_unnamed(detections: Sequence[MeasurementDetection], columns: Sequence[
     if out.moved:
         still, _ = try_shift(0.0, 0.0)
         out.displaced = {k for k in still if k not in mapping}
+    if not out.moved:
+        # Points sitting where they were (no shift) are not made doubtful by a placement that needs a real move —
+        # an image with one value fewer always fits one column further down as well.  Two placements that are
+        # both without a move still are (columns too close to tell apart).
+        rivals = [t for t in rivals if math.hypot(*t[2]) <= PLACE_TOLERANCE]
     if rivals:
         out.problem = "위치 매칭이 둘 이상 가능 · 순서 확인 필요"
     elif order_broken:
@@ -2144,9 +2301,10 @@ def assign_export_columns(
     results: Sequence[ImageScanResult],
     template: MeasurementTemplate | None,
     *,
-    moved_review: bool = False,
+    moved_review: bool = True,
 ) -> list[ExportColumn]:
-    """moved_review: a placement that needed a shift is also sent for a check (the comparison tool's rule)."""
+    """moved_review: a placement that needed a shift is also sent for a check — the rule of every tool (the
+    measurement reader and the comparison tool alike)."""
     selected = [result for result in results if result.selected and not result.error]
     columns: list[ExportColumn] = []
     template_points = (
@@ -2174,11 +2332,47 @@ def assign_export_columns(
     #      the template's unnamed points first, then the columns earlier images opened;
     #   3) a point without a column opens a new one; one column never takes two points of one image.
     extra_columns: list[ExportColumn] = []
+    user_checks: list[MeasurementDetection] = []
     for result in selected:
         detections = result.included_detections
         for detection in detections:
             detection.column_key = ""
+            undo_export_marks(detection)   # every save decides afresh (images left out, put back, reordered)
         used_keys: set[str] = set()
+        # 0) a column the user chose on the review screen is kept as it is — no rule moves it again.  The choice is
+        #    held by what the column means (template slot, or kind + place in the reference frame) and by the name
+        #    the user saw, never by the E-number, which is given out again on every save.
+        locked = set()
+        for detection in detections:
+            if detection.user_column and detection.user_column != NEW_COLUMN:
+                column, why = locate_user_column(detection.user_column, columns + extra_columns, used_keys,
+                                                 detection.group_key)
+                if column is None and why is None:      # no column of this kind yet: it opens at the chosen place
+                    _kind, x, y, _label = parse_user_column(detection.user_column)
+                    column = ExportColumn(key=f"E{len(extra_columns) + 1}", display_order=0, x_norm=x, y_norm=y,
+                                          label="", expected_unit=detection.unit, point_name="",
+                                          group_key=detection.group_key, points=[])
+                    extra_columns.append(column)
+                if column is None:
+                    unplace_user_choice(detection, why)
+                else:
+                    column.points.append(detection.center_normalized)
+                    detection.column_key = column.key
+                    used_keys.add(column.key)
+                    user_checks.append(detection)
+                locked.add(id(detection))
+                continue
+            if detection.user_column == NEW_COLUMN:
+                point = detection.center_normalized
+                column = ExportColumn(key=f"E{len(extra_columns) + 1}", display_order=0, x_norm=point[0], y_norm=point[1],
+                                      label="", expected_unit=detection.unit, point_name="",
+                                      group_key=detection.group_key, points=[point])
+                extra_columns.append(column)
+                detection.column_key = column.key
+                used_keys.add(column.key)
+                locked.add(id(detection))
+                continue
+        detections = [d for d in detections if id(d) not in locked]
         named, clashing = unique_names(detections)
         unnamed = [d for d in detections if not point_name_key(d.point_name)]
         for detection in named:
@@ -2198,8 +2392,14 @@ def assign_export_columns(
             detection.column_key = column.key
             used_keys.add(column.key)
         pool = [c for c in columns + extra_columns if not c.point_name and c.key not in used_keys]
-        plan = place_unnamed(unnamed, pool)
+        plans, weak = place_by_group(unnamed, pool)
         for detection in unnamed:
+            plan = plans[detection.group_key]
+            if detection.detection_id in weak:
+                # weak evidence: the value stays (review list, every sheet), but in no column and no average
+                detection.column_key = ""
+                mark_for_export(detection, f"{UNASSIGNED} — {weak[detection.detection_id]} · 평균 제외")
+                continue
             point = detection.center_normalized
             here = (point[0] - plan.shift[0], point[1] - plan.shift[1])   # in the reference frame
             column = plan.mapping.get(detection.detection_id)
@@ -2211,18 +2411,9 @@ def assign_export_columns(
             column.points.append(here)
             detection.column_key = column.key
             used_keys.add(column.key)
-            if plan.problem:
-                detection.review_required = True
-                detection.note = (detection.note + "; " if detection.note else "") + plan.problem
-            elif detection.detection_id in plan.displaced:
-                detection.review_required = True
-                detection.note = ((detection.note + "; " if detection.note else "")
-                                  + "이동 보정 뒤 제자리 칸과 겹침 · 순서 확인 필요 (값은 남김)")
-            elif plan.moved and detection.detection_id in plan.mapping:
-                detection.review_required = detection.review_required or moved_review
-                detection.note = ((detection.note + "; " if detection.note else "")
-                                  + f"치수선 위치가 함께 이동 · 잔차 {plan.residual:.3f} · 순서 "
-                                  + ("확인 필요" if moved_review else "유지 확인"))
+            if plan.moved and detection.detection_id in plan.mapping:
+                mark_for_export(detection, f"치수선 위치가 함께 이동 · 잔차 {plan.residual:.3f} · 순서 "
+                                + ("확인 필요" if moved_review else "유지 확인"), review=moved_review)
 
     columns.extend(extra_columns)
     if template and template.group_order:
@@ -2257,7 +2448,126 @@ def assign_export_columns(
             f"{measurement_group_label(column.group_key)} "
             f"{counters[column.group_key]}"
         )
+    # a choice whose column is now called by another name (images left out, order changed): asked again, not moved
+    labels = {column.key: column.label for column in columns}
+    for detection in user_checks:
+        chosen = parse_user_column(detection.user_column)[3]
+        if chosen and labels.get(detection.column_key) != chosen:
+            unplace_user_choice(detection, f"‘{chosen}’이 이번 저장에서는 ‘{labels.get(detection.column_key)}’")
     return columns
+
+
+def user_column_token(column: ExportColumn) -> str:
+    """What the user's column choice is kept as: template slot, or kind + place (reference frame) — and the name."""
+    if not column.key.startswith("E"):
+        return f"#{column.key}|{column.label}"
+    return f"@{column.group_key}|{column.x_norm:.5f}|{column.y_norm:.5f}|{column.label}"
+
+
+def parse_user_column(token: str):
+    """(kind, x, y, label) — kind is a slot key ('#…') or a measurement kind ('@…'); old E-numbers are not kept."""
+    if token.startswith("#"):
+        key, _, label = token[1:].partition("|")
+        return "#" + key, None, None, label
+    if token.startswith("@"):
+        parts = token[1:].split("|", 3)
+        if len(parts) == 4:
+            try:
+                return "@" + parts[0], float(parts[1]), float(parts[2]), parts[3]
+            except ValueError:
+                pass
+    return None, None, None, ""
+
+
+def locate_user_column(token, columns, used_keys, group_key):
+    """(column, None) found · (None, None) no column of that kind yet · (None, reason) not found as chosen."""
+    kind, x, y, _label = parse_user_column(token)
+    if kind is None:
+        return None, "예전 방식으로 정한 열"
+    if kind.startswith("#"):
+        column = next((c for c in columns if c.key == kind[1:]), None)
+        if column is None:
+            return None, "정한 템플릿 열이 없음"
+    else:
+        group = kind[1:]
+        same = [c for c in columns if not c.point_name and (c.group_key or measurement_group(c.expected_unit)) == group]
+        if not same:
+            return None, None
+        column = min(same, key=lambda c: math.dist((c.x_norm, c.y_norm), (x, y)))
+        if math.dist((column.x_norm, column.y_norm), (x, y)) > PLACE_TOLERANCE:
+            return None, "정한 열 자리에 이번 저장의 열이 없음"
+    if column.key in used_keys:
+        return None, "같은 이미지의 다른 값이 그 열을 차지함"
+    return column, None
+
+
+def unplace_user_choice(detection: MeasurementDetection, why: str) -> None:
+    detection.column_key = ""
+    mark_for_export(detection, f"{UNASSIGNED} — {USER_COLUMN_CHANGED}({why}) · 다시 확인 필요 · 평균 제외")
+
+
+def mark_for_export(detection: MeasurementDetection, text: str, review: bool = True) -> None:
+    """A note (and check) the column rule adds on a save — remembered, so the next save can take it back."""
+    added = ("; " if detection.note else "") + text
+    detection.note = detection.note + added
+    raised = review and not detection.review_required
+    detection.review_required = detection.review_required or review
+    marks = getattr(detection, "_export_marks", None) or []
+    marks.append((added, raised))
+    detection._export_marks = marks
+
+
+def undo_export_marks(detection: MeasurementDetection) -> None:
+    """Take back what the previous save added — only while the user has not edited the reading since."""
+    for added, raised in reversed(getattr(detection, "_export_marks", None) or []):
+        if added and detection.note.endswith(added):
+            detection.note = detection.note[: -len(added)]
+            if raised:
+                detection.review_required = False
+    detection._export_marks = []
+
+
+def column_choices(results: Sequence[ImageScanResult], template: MeasurementTemplate | None, i: int, j: int):
+    """For the review screen's edit window: ([(key, label)] of the columns of this reading's kind, current label —
+    a label, UNASSIGNED or '')."""
+    copies = copy.deepcopy(list(results))
+    columns = assign_export_columns(copies, template)
+    detection = copies[i].detections[j]
+    same = [(user_column_token(c), c.label) for c in columns
+            if (c.group_key or measurement_group(c.expected_unit)) in (detection.group_key, "unknown")]
+    same.append((NEW_COLUMN, NEW_COLUMN))
+    labels = {c.key: c.label for c in columns}
+    if not copies[i].selected or copies[i].error or not detection.included:
+        current = ""
+    else:
+        current = labels.get(detection.column_key, "") if detection.column_key else UNASSIGNED
+    return same, current
+
+
+def unassigned_counts(results: Sequence[ImageScanResult], template: MeasurementTemplate | None = None) -> dict:
+    """{image index: number of readings that will go in no Excel column} — only images that have any."""
+    out: dict[int, int] = {}
+    for (i, _j), where in excel_columns(results, template).items():
+        if where == UNASSIGNED:
+            out[i] = out.get(i, 0) + 1
+    return out
+
+
+def excel_columns(results: Sequence[ImageScanResult], template: MeasurementTemplate | None = None) -> dict:
+    """Where each reading will go in the Excel, by the export's own rule (worked on copies, nothing changes):
+    {(image index, detection index): column label · UNASSIGNED · '' (not exported)} — for the review screen."""
+    copies = copy.deepcopy(list(results))
+    labels = {column.key: column.label for column in assign_export_columns(copies, template)}
+    out = {}
+    for i, result in enumerate(copies):
+        for j, detection in enumerate(result.detections):
+            if not result.selected or result.error or not detection.included:
+                out[(i, j)] = ""
+            elif detection.column_key:
+                out[(i, j)] = labels.get(detection.column_key, "")
+            else:
+                out[(i, j)] = UNASSIGNED
+    return out
 
 
 def _column_units(
@@ -2335,6 +2645,7 @@ def _fit_images_to_cells(path: Path, row_height: float) -> None:
 
 
 READING_SHEET = "판독 상태"
+COLUMN_CHECK_SHEET = "열 배정 검토"   # readings kept out of every column, one per line (only when there are any)
 ROW_ID = "행 ID"   # one per row of 측정 데이터, in the row itself: it moves with the row when the sheet is sorted
 READING_HEADERS = ["측정 데이터 행", "열 머리글", "판독 ID", "수치", "단위", "상태", "사유", ROW_ID]   # 승인 · 재확인 · 미매칭
 
@@ -2457,17 +2768,22 @@ def _write_workbook_cells(
             for column in columns
         ]
         tail = ([] if compact else ["판독상태", "검토 필요 수", "소요시간(초)", "원본 경로"]) + [ROW_ID]
+        # readings kept out of every column (weak placement): shown in their own row, right after the values, so a
+        # row that looks short says why — only when there are any (the usual layout stays as it was)
+        unplaced_of = [[d for d in sorted(r.included_detections, key=lambda item: item.order) if not d.column_key]
+                       for r in selected]
+        extra = [UNASSIGNED] if any(unplaced_of) else []
         row_ids = [row_id(i, r) for i, r in enumerate(selected)]   # moves with its row when the sheet is sorted
         if image_cell:
             # Image first, its values right beside it, then the file details.
             data_start = 1
-            fixed_start = 1 + len(columns)
-            headings = ["측정 이미지"] + measurement_headers + fixed + tail
+            fixed_start = 1 + len(columns) + len(extra)
+            headings = ["측정 이미지"] + measurement_headers + extra + fixed + tail
         else:
             data_start = len(fixed)
             fixed_start = 0
-            headings = fixed + measurement_headers + tail
-        tail_start = (fixed_start + len(fixed)) if image_cell else data_start + len(columns)
+            headings = fixed + measurement_headers + extra + tail
+        tail_start = (fixed_start + len(fixed)) if image_cell else data_start + len(columns) + len(extra)
         for col, heading in enumerate(headings):
             sheet.write_string(0, col, heading, header)
         thumbs = tempfile.TemporaryDirectory(prefix="ocr_excel_images_") if image_cell else None
@@ -2529,6 +2845,15 @@ def _write_workbook_cells(
                         None,
                         warning if detection else measurement_number_format("0"),
                     )
+            if extra:
+                unplaced = unplaced_of[row - 1]
+                if unplaced:
+                    text = f"{len(unplaced)}개: " + "; ".join(
+                        f"{measurement_group_label(d.group_key)} {d.value_text or '?'} {d.unit}".rstrip()
+                        for d in unplaced) + " — 어느 열인지 확인 필요 (‘열 배정 검토’ 시트)"
+                    sheet.write_string(row, data_start + len(columns), text, warning)
+                else:
+                    sheet.write_blank(row, data_start + len(columns), None, normal)
             if not compact:
                 result_review = sum(d.status != "정상" for d in result.included_detections)
                 status_fmt = warning if result.status != "정상" else center
@@ -2585,6 +2910,8 @@ def _write_workbook_cells(
                 sheet.set_column(1, 1, 12)
         if columns:
             sheet.set_column(data_start, data_start + len(columns) - 1, 19)
+        if extra:
+            sheet.set_column(data_start + len(columns), data_start + len(columns), 48)
         if not compact:
             sheet.set_column(tail_start, tail_start + 2, 15)
             sheet.set_column(tail_start + 3, tail_start + 3, 60)
@@ -2593,6 +2920,35 @@ def _write_workbook_cells(
         sheet.hide_gridlines(2)
         sheet.set_landscape()
         sheet.fit_to_pages(1, 0)
+
+        if extra:
+            # one line per reading left out of the columns: which row, what was read, why — to place it by hand
+            check = workbook.add_worksheet(COLUMN_CHECK_SHEET)
+            check_headers = ["측정 데이터 행", "시료번호", "파일명", "측정 순서", "측정 그룹", "수치", "단위", "사유",
+                             "할 일", ROW_ID]
+            for col, heading in enumerate(check_headers):
+                check.write_string(0, col, heading, header)
+            line = 1
+            for k, item in enumerate(selected):
+                for d in unplaced_of[k]:
+                    check.write_number(line, 0, k + 2, center)
+                    check.write_string(line, 1, item.sample_id, center)
+                    check.write_string(line, 2, item.path.name, normal)
+                    check.write_number(line, 3, d.order, center)
+                    check.write_string(line, 4, measurement_group_label(d.group_key), center)
+                    if d.numeric_value is not None:
+                        check.write_number(line, 5, d.numeric_value, normal)
+                    else:
+                        check.write_blank(line, 5, None, normal)
+                    check.write_string(line, 6, d.unit, center)
+                    check.write_string(line, 7, d.note or "어느 열인지 확인 필요", normal)
+                    check.write_string(line, 8, "측정값 자동 읽기 검토 화면에서 [수정] → ‘Excel 열’을 골라 다시 저장", normal)
+                    check.write_string(line, 9, row_ids[k], normal)
+                    line += 1
+            check.set_column(0, 1, 14)
+            check.set_column(2, 2, 30)
+            check.set_column(7, 8, 60)
+            check.freeze_panes(1, 0)
 
         def write_identity():
             # Which original each row was read from (the suite links values to images by this, not by file name).
@@ -2867,7 +3223,9 @@ def verify_xlsx(path: str | os.PathLike[str]) -> None:
             tag = "{http://schemas.openxmlformats.org/spreadsheetml/2006/main}sheet"
             names = [node.attrib.get("name", "") for node in workbook.iter(tag)]
             full = ["측정 데이터", READING_SHEET, "전체 검출 목록", "검토 필요", "설정 정보", "원본 식별"]
-            if names not in (full, [n for n in full if n != "설정 정보"]):
+            allowed = (full, [n for n in full if n != "설정 정보"])
+            allowed += tuple([x[0], COLUMN_CHECK_SHEET, *x[1:]] for x in allowed)
+            if names not in allowed:
                 raise MeasurementError(f"시트 검증 실패: {names}")
     except zipfile.BadZipFile as exc:
         raise MeasurementError("올바른 XLSX 파일이 아닙니다.") from exc

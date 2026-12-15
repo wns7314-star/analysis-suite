@@ -573,12 +573,17 @@ class Acceptance(unittest.TestCase):
                     self.assertEqual(json.loads(js("JSON.stringify(__toasts)")),[])
                     js("$('#error').hidden=true;true")
                 # Files the app itself saves open again: empty rows, values not filled in, an unfinished project.
-                js("window.__saved=null;download=(text)=>{window.__saved=text};true")
+                # 2026-12-14: the input is saved by the server (save_input, full path shown) — the same text is caught
+                # on its way there, and the server really writes it
+                js("window.__saved=null;window.__api0=window.__api0||api;"
+                   "api=async(a,p={})=>{if(a==='save_input')window.__saved=p.content;return window.__api0(a,p)};true")
                 for setup_js,expect in (
                         ("populate([{element:'Si',mass:'46.74'},{element:'O',mass:''},{}],'simple',{sample:'작성 중'});",('simple','작성 중')),
                         ("populate([{element:'Fe',mass:'',norm_mass:'70',norm_atomic:''},{}],'advanced',{sample:'고급',note:''});$('#basis').value='norm_mass';",('advanced','고급')),
                         ("populate([],'simple',{});",('simple',''))):
-                    js(setup_js+"$('#project-save').click();true")
+                    js(setup_js+"window.__saved=null;$('#project-save').click();true")
+                    wait("!!window.__saved && !$('#saved-bar').hidden", 10)
+                    self.assertIn(".json", js("$('#saved-path').textContent"))        # where it went, in full
                     saved=js("window.__saved")
                     self.assertTrue(saved)
                     before=json.loads(js("__state()"))
@@ -590,6 +595,154 @@ class Acceptance(unittest.TestCase):
                     self.assertEqual((after['rows'],after['mode'],after['basis'],after['ctx']['sample']),
                                      (before['rows'],before['mode'],before['basis'],expect[1]))
                     self.assertEqual(json.loads(js("JSON.stringify(__toasts)")),['입력 파일을 불러왔습니다.'])
+            finally:
+                with patch('tkinter.messagebox.askyesno',return_value=True):
+                    hub.request_close()
+
+    def test_eds_history_result_shows_its_db_and_reruns(self):
+        """보완 ② (2026-12-15): 이력에서 연 비교 결과에 ‘저장 당시 DB 기준’ 배지와 [현재 DB로 다시 분석] — 누르면 새 결과
+        (배지 없음)가 열리고 이력이 하나 늘어남. 새로 비교한 결과에는 배지가 없음."""
+        import tkinter as tk
+        import uuid
+        from suite.ui import Hub
+        prefs=self.root/'rerun-prefs'
+        prefs.mkdir()
+        root=tk.Tk()
+        with patch.dict(os.environ,{'EDS_VIEW_TEST':'1','EDS_VIEW_ENGINE':'qt'}),patch('suite.core.user_dir',return_value=prefs):
+            hub=Hub(root,self.root)
+            try:
+                root.update()
+                hub.tool_tree.selection_set('eds')
+                until(lambda:hub.active and hub.active.tool.id=='eds',10,root.update)
+                eds=hub.active.app
+                until(lambda:eds.loaded,120,root.update)
+                def js(expr):
+                    ident=uuid.uuid4().hex
+                    answer=eds.context.with_suffix(f'.test-{ident}.json')
+                    eds.send({'test_js':expr,'id':ident})
+                    until(answer.exists,20,root.update)
+                    return json.loads(answer.read_text('utf-8'))['value']
+                def wait(expr,timeout=60):
+                    until(lambda:js(expr),timeout,root.update)
+                js("go('compare');$('#cmp-demo-kind').value='mixed';document.querySelector('[data-action=\"demo\"]').click();true")
+                time.sleep(.5)
+                if js("!!$('#ask-dialog')?.open"):
+                    js("$('#ask-dialog .ask-yes').click();true")
+                js("$('#cmp-run').click();true")
+                wait("!!document.querySelector('[data-cmp-action=\"export\"][data-format=\"html\"]')")
+                self.assertFalse(js("!!$('#cmp-db-basis')"))                                  # a new comparison: no badge
+                wait("!!document.querySelector('#cmp-result-history-list [data-cmp-action=\"history-open\"]')")
+                js("document.querySelector('#cmp-result-history-list [data-cmp-action=\"history-open\"]').click();true")
+                wait("!!$('#cmp-db-basis')")
+                badge=js("$('#cmp-db-basis').textContent")
+                self.assertIn('저장 당시 DB 기준',badge)
+                self.assertIn('지금 DB와 같음',badge)
+                self.assertEqual(js("$('#cmp-rerun').textContent"),'현재 DB로 다시 분석')
+                js("$('#cmp-rerun').click();true")
+                wait("!$('#cmp-db-basis') && document.querySelectorAll('#cmp-result-history-list [data-cmp-action=\"history-open\"]').length===2")
+            finally:
+                with patch('tkinter.messagebox.askyesno',return_value=True):
+                    hub.request_close()
+
+    def test_eds_confirming_a_history_result_keeps_the_unsaved_input(self):
+        """다츠 블로커 (2026-12-15): 이력 A를 열어 확정 저장해도 편집 중인 미저장 입력 B(UNSAVED_B · 76.25)는 그대로 보호 —
+        [입력 수정]·[전체 초기화] 전에 확인창, 취소하면 B 유지. [입력 수정]의 ‘예’는 A의 입력을 엶."""
+        import tkinter as tk
+        import uuid
+        from suite.ui import Hub
+        prefs=self.root/'unsaved-prefs'
+        prefs.mkdir()
+        root=tk.Tk()
+        with patch.dict(os.environ,{'EDS_VIEW_TEST':'1','EDS_VIEW_ENGINE':'qt'}),patch('suite.core.user_dir',return_value=prefs):
+            hub=Hub(root,self.root)
+            try:
+                root.update()
+                hub.tool_tree.selection_set('eds')
+                until(lambda:hub.active and hub.active.tool.id=='eds',10,root.update)
+                eds=hub.active.app
+                until(lambda:eds.loaded,120,root.update)
+                def js(expr):
+                    ident=uuid.uuid4().hex
+                    answer=eds.context.with_suffix(f'.test-{ident}.json')
+                    eds.send({'test_js':expr,'id':ident})
+                    until(answer.exists,20,root.update)
+                    return json.loads(answer.read_text('utf-8'))['value']
+                def wait(expr,timeout=60):
+                    until(lambda:js(expr),timeout,root.update)
+                def answer(yes):
+                    wait("!!$('#ask-dialog')?.open",10)
+                    js("$('#ask-dialog "+('.ask-yes' if yes else '.ask-no')+"').click();true")
+                    wait("!$('#ask-dialog').open",10)
+                    time.sleep(.3)
+                B="JSON.stringify([document.querySelector('#comparison-workspace [data-context=\"sample\"]').value,document.querySelector('#comparison-workspace [data-field=\"mass\"]').value])"
+                js("go('compare');$('#cmp-demo-kind').value='mixed';document.querySelector('[data-action=\"demo\"]').click();true")
+                time.sleep(.5)
+                if js("!!$('#ask-dialog')?.open"):
+                    answer(True)
+                js("$('#cmp-run').click();true")
+                wait("!!document.querySelector('[data-cmp-action=\"edit\"]')")
+                js("document.querySelector('[data-cmp-action=\"edit\"]').click();true")
+                time.sleep(.3)
+                js("for(const [sel,v] of [['[data-context=\"sample\"]','UNSAVED_B'],['[data-field=\"mass\"]','76.25']]){const el=document.querySelector('#comparison-workspace '+sel);"
+                   "el.value=v;el.dispatchEvent(new Event('input',{bubbles:true}));}true")
+                self.assertEqual(json.loads(js(B)),['UNSAVED_B','76.25'])
+                js("document.querySelector('[data-cmp-action=\"history-refresh\"]')?.click();true")
+                wait("!!document.querySelector('#cmp-history-list [data-cmp-action=\"history-open\"]')")
+                js("document.querySelector('#cmp-history-list [data-cmp-action=\"history-open\"]').click();true")
+                wait("!!document.querySelector('[data-cmp-action=\"save-history\"]')")
+                js("document.querySelector('[data-cmp-action=\"save-history\"]').click();true")
+                time.sleep(.5)
+                js("document.querySelector('[data-cmp-action=\"edit\"]').click();true")
+                answer(False)                                                   # 입력 수정: 아니요 → B stays
+                self.assertEqual(json.loads(js(B)),['UNSAVED_B','76.25'])
+                js("go('compare');document.querySelector('[data-action=\"clear\"]').click();true")
+                answer(False)                                                   # 전체 초기화: 아니요 → B stays
+                self.assertEqual(json.loads(js(B)),['UNSAVED_B','76.25'])
+            finally:
+                with patch('tkinter.messagebox.askyesno',return_value=True):
+                    hub.request_close()
+
+    def test_eds_history_open_count_and_folder_bar(self):
+        """피클 UX (2026-12-15): 비교 이력이 펼친 채 시작, 좌측 ‘분석 이력’ 건수에 비교도 셈(비교 1건 → 1건),
+        저장 폴더를 바꾸면 띠가 곧바로 새 폴더를 보여 줌."""
+        import tkinter as tk
+        import uuid
+        from suite.ui import Hub
+        prefs=self.root/'navcount-prefs'
+        prefs.mkdir()
+        target=self.root/'바꾼 폴더'
+        root=tk.Tk()
+        with patch.dict(os.environ,{'EDS_VIEW_TEST':'1','EDS_VIEW_ENGINE':'qt'}),patch('suite.core.user_dir',return_value=prefs):
+            hub=Hub(root,self.root)
+            try:
+                root.update()
+                hub.tool_tree.selection_set('eds')
+                until(lambda:hub.active and hub.active.tool.id=='eds',10,root.update)
+                eds=hub.active.app
+                until(lambda:eds.loaded,120,root.update)
+                def js(expr):
+                    ident=uuid.uuid4().hex
+                    answer=eds.context.with_suffix(f'.test-{ident}.json')
+                    eds.send({'test_js':expr,'id':ident})
+                    until(answer.exists,20,root.update)
+                    return json.loads(answer.read_text('utf-8'))['value']
+                def wait(expr,timeout=60):
+                    until(lambda:js(expr),timeout,root.update)
+                self.assertTrue(js("!!$('#cmp-history')?.open"))
+                js("go('compare');$('#cmp-demo-kind').value='mixed';document.querySelector('[data-action=\"demo\"]').click();true")
+                time.sleep(.5)
+                if js("!!$('#ask-dialog')?.open"):
+                    js("$('#ask-dialog .ask-yes').click();true")
+                js("$('#cmp-run').click();true")
+                wait("!!document.querySelector('[data-cmp-action=\"export\"][data-format=\"html\"]')")
+                wait("$('#history-count')?.textContent==='1건'",20)
+                js("document.querySelector('[data-cmp-action=\"export\"][data-format=\"html\"]').click();true")
+                wait("!$('#saved-bar').hidden")
+                # in a case (the hub) reports go to the case's own folder, so the folder dialog is not offered there:
+                # the bar's own update is checked with a folder handed to it, as the dialog does after [적용]
+                self.assertNotEqual(js("$('#saved-path').textContent"),str(target))
+                js("showFolder({folder:"+json.dumps(str(target))+"});true")
+                self.assertEqual(js("$('#saved-path').textContent"),str(target))
             finally:
                 with patch('tkinter.messagebox.askyesno',return_value=True):
                     hub.request_close()
@@ -1153,6 +1306,8 @@ from test_data_accuracy import (SameNameImages, GroupReadings, EDSColumnsAndRepo
                                 ReadingStates, PlacementBoundaries)
 from test_judgement import Rules, ComparisonTool, AnalysisTool, Round2, Round3, Round4, Round5, Round6
 from test_ux_p0 import PairDefaults, InstrumentLabels, ExternalResults, GroupScreen, OneClickAnalysis, PairedOnlyWhenConfirmed, PairEvidence, StatisticsCheckboxes, OcrTableLayouts  # noqa: E402
+# 2026-12-14 회사 PC 테스트 후기 버그 수정: Excel 열 · 소수점 · EDS 저장/이력 · 도움말
+from test_pc_bugfixes import ExcelColumns, DecimalPoint, SaveWhere, HistoryOpens, GuideWording  # noqa: E402
 from test_user_flow import Verdicts, CaseResults, HubFlow, NoReferenceCycles, Warmup
 
 if __name__=='__main__':

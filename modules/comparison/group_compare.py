@@ -62,8 +62,9 @@ def file_digest(path):
 def num(v, digits=3):
     if v is None or not isinstance(v, (int, float)) or not math.isfinite(v):
         return '-'
-    if v != 0 and (abs(v) >= 1e5 or abs(v) < 1e-3):
+    if v != 0 and abs(v) < 1e-3:
         return f'{v:.3g}'
+    # large values (µm written as nm: 2494000) stay plain numbers — no ‘2.49e+06’, and they read back as typed
     text = f'{v:.{digits}f}'.rstrip('0').rstrip('.')
     return '0' if text in ('-0', '') else text
 
@@ -122,6 +123,11 @@ def reference_index(entries):
     return None if best is None else best[1]
 
 
+def _digits_of(value):
+    text = f'{value:.6f}'.rstrip('0').rstrip('.')
+    return text.replace('.', '').strip('0')     # the digits, wherever the point and the unit's zeros sit
+
+
 def align(entries, reference=None):
     """Ordered items and the value of each item in each image.
 
@@ -157,8 +163,25 @@ def align(entries, reference=None):
             j = int(d.detection_id.split('-')[1])   # this reading in its image: the measurement's own identity
             values[i][d.column_key] = dict(value=value, review=d.review_required, unit=unit,
                                            moved='순서 확인' in (d.note or ''),
+                                           decimal=next((part.strip() for part in (d.note or '').split(';')
+                                                         if '소수점' in part), ''),
                                            box=[d.box.x, d.box.y, d.box.w, d.box.h], det=j,
                                            id=reading_id(entries[i], j))
+    # A value that is another image's value of the same item with the decimal point moved (2494 beside 2.494):
+    # the same digits, 10^k apart — shown for a check (the comparison's confirmation step), never corrected
+    for item in items:
+        cells = [(i, values[i][item['key']]) for i in range(len(entries)) if item['key'] in values[i]]
+        for i, cell in cells:
+            digits = _digits_of(cell['value'])
+            for j, other in cells:
+                if j == i or not other['value'] or not cell['value']:
+                    continue
+                ratio = cell['value'] / other['value']
+                k = round(math.log10(ratio)) if ratio > 0 else 0
+                if k >= 1 and abs(ratio / 10 ** k - 1) < 1e-6 and digits == _digits_of(other['value']):
+                    cell['review'] = True
+                    cell['decimal'] = f'다른 이미지 값({num(other["value"], 4)})과 숫자는 같고 소수점 자리만 다름 — 확인 필요'
+                    break
     # Each item is named after a reading, not after its place in the order (T1, T2 change with the reference
     # image): the reference image's reading in it, else the first image's.  members: every reading it holds.
     order = [reference] + [i for i in range(len(entries)) if i != reference]
@@ -288,8 +311,11 @@ def conclude(results, notes=(), design=None):
         return (f"{item_t(r)} · {r['method']}{rank} {inf.ptext(r['p'])}{adj} · Δ ±{inf.fmt(r['delta'])} {r['unit']} 기준 "
                 f"{LEVEL_LABEL[r['level']]}")
     whole = inf.summarize([r for r in ranked if r['level'] not in ('design', 'observed')], name=slot, what='항목')
+    # values only waiting for a check are not ‘missing’: say how many, so the check step is the way on
+    waiting = sum(1 for r in results for x in (r.get('excluded') or []) if x.get('value') is not None)
     if not ranked:
-        headline = '정상부와 불량부에 같은 순번의 측정값이 없어 비교할 수 없습니다.'
+        headline = (f'확인 전 값 {waiting}개가 비교에서 빠져 있어 아직 비교할 수 없습니다 — [값 확인]으로 확인하면 비교합니다.'
+                    if waiting else '정상부와 불량부에 같은 순번의 측정값이 없어 비교할 수 없습니다.')
         level = 'na'
     elif design.get('blocked') == 'observed':
         r = max(ranked, key=weight)
@@ -388,7 +414,9 @@ def conclude(results, notes=(), design=None):
         else:
             easy, why = inf.explain('hold', cause='few')
     elif level == 'na':
-        easy, why = '비교할 수 없습니다', '왜냐하면 정상부와 불량부에 같은 순번의 측정값이 없기 때문입니다.'
+        easy, why = '비교할 수 없습니다', (
+            f'왜냐하면 확인 전 값 {waiting}개가 비교에서 빠져 있기 때문입니다. [값 확인]으로 확인하면 비교합니다.' if waiting
+            else '왜냐하면 정상부와 불량부에 같은 순번의 측정값이 없기 때문입니다.')
     else:
         lead = (by['diff'] or by['equiv'] or by['unclear'] or by['pending'] or by['nodelta'] or [None])[0]
         label = whole['label']
@@ -716,6 +744,8 @@ def usable_value(values, edits, i, item, entry):
             return v, '재확인 필요 (확인한 뒤 항목 배치가 바뀜)'
         if (values[i].get(item['key']) or {}).get('moved'):
             return v, '치수선 위치가 함께 이동 · 순서 확인 필요'
+        if (values[i].get(item['key']) or {}).get('decimal'):
+            return v, values[i][item['key']]['decimal']
         return v, '판독 확인 전'
     return v, ''
 

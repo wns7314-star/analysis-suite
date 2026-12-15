@@ -14,6 +14,7 @@ class ProjectEDS(Application):
         super().__init__(directory)
         self.context=load_context()
         self.output=Path(self.context['output_dir'])
+        self.fixed_folder=self.output      # reports and inputs stay in the analysis case's result folder
         self.tables=[Path(p) for p in self.context['inputs'] if Path(p).suffix.lower() in {'.csv','.tsv','.txt'}]
 
     def project_tables(self):
@@ -48,20 +49,9 @@ class ProjectEDS(Application):
         if action=='init':
             result['analysis_project']=self.context['name']
             result['project_tables']=self.project_tables()
-        if action in ('export','comparison_export'):
-            now=datetime.now().strftime('%Y%m%d_%H%M%S')
-            name=Path(result['filename'])
-            dest=self.output/f'{name.stem}_{now}_{uuid.uuid4().hex[:8]}{name.suffix}'
-            temp=self.output/('.'+uuid.uuid4().hex+'.tmp')
-            try:
-                content=result['content']
-                data=(content.lstrip('\ufeff').encode('utf-8-sig') if name.suffix=='.csv'
-                      else content.encode('utf-8'))
-                temp.write_bytes(data)
-                temp.replace(dest)
-            finally:
-                temp.unlink(missing_ok=True)
-            return {'project_file':dest.name}
+        if action in ('export','comparison_export','save_input'):
+            # written by the one server path (Application.write_out) into the case's result folder
+            return dict(result,project_file=Path(result['path']).name)
         return result
 
 
