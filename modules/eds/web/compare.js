@@ -106,7 +106,8 @@
  async function loadCmpHistory(){const rs=await api('comparison_history');
   // every comparison is kept by itself (미검증); ‘확정으로 저장’ marks the one the user stands by (확정)
   const rows=full=>rs.length?rs.map(r=>`<div class="cmp-history-row"><div><span class="pill ${r.state==='확정'?'':'muted'}">${esc(r.state)}</span> <b>${esc(r.normal)}</b> vs 불량부 ${r.defects.length}건<small>${esc(new Date(r.created_at).toLocaleString('ko-KR'))} · ${esc(r.defects.join(', '))}</small></div><button data-action="history-open" data-cmp-action="history-open" data-id="${esc(r.id)}" class="primary">결과 열기</button>${full?`<button data-action="history-load" data-id="${esc(r.id)}">입력 복원</button><button data-action="history-delete" data-id="${esc(r.id)}">삭제</button>`:''}</div>`).join(''):'<p class="muted">비교 이력이 없습니다. 비교 분석을 하면 자동으로 남습니다.</p>';
-  const work=$('#cmp-history-list'),shown=$('#cmp-result-history-list');if(work)work.innerHTML=rows(true);if(shown)shown.innerHTML=rows(false);}
+  const work=$('#cmp-history-list'),shown=$('#cmp-result-history-list');if(work)work.innerHTML=rows(true);if(shown)shown.innerHTML=rows(false);
+  window.edsComparisonCount=rs.length;window.showHistoryCount?.();}   // the side menu counts comparisons as well
  async function openHistory(id){const r=await api('comparison_open',{id});C.result=r;C.selected=r.comparisons[0].sample_id;C.basis='mass';C.query='';C.changed=false;renderComparison();go('comparison');toast('저장된 비교 결과를 그대로 열었습니다 ('+(r.history_state||'확정')+').');}
  function demoProject(kind){
   const p=makeProject();const context={stage:config.stages[1],kv:'10',substrate:'유리',coating:'없음',process:'DEMO-LINE',demo:true,note:'가상 비교 예제 · 실제 시료가 아닙니다.'};
@@ -170,7 +171,7 @@
    <div class="studio-defect-group"><div class="cmp-sample-strip"><div><b>비교할 불량부</b> <span id="cmp-count" class="muted"></span><button id="cmp-add" data-action="add">＋ 불량부 추가</button></div><div id="cmp-tabs" role="tablist" aria-label="불량부 목록"></div></div><article id="cmp-defect" class="cmp-editor"></article></div></div>
    <div class="cmp-actionbar"><div><button data-action="save-project">비교 입력 저장</button><button data-action="open-project">비교 입력 불러오기</button><button data-action="clear" class="text-button">전체 초기화</button><small id="cmp-save-status">모든 시료를 하나의 파일로 보관합니다.</small></div><button id="cmp-run" data-action="run" class="primary">정상·불량 비교 분석 →</button></div>
    <p class="footnote">불량부 1건은 분석 위치 또는 시료 1건의 EDS 정량표입니다. 혼합물의 성분을 자동 분리하는 기능이 아닙니다.</p>
-   <details class="card" id="cmp-history"><summary>저장된 정상·불량 비교 이력</summary><button data-action="history-refresh">새로고침</button><p class="muted">최근 100건 표시 · 예전 이력도 자동 삭제하지 않습니다.</p><div id="cmp-history-list"></div></details>`;
+   <details class="card" id="cmp-history" open><summary>저장된 정상·불량 비교 이력</summary><button data-action="history-refresh">새로고침</button><p class="muted">최근 100건 표시 · 예전 이력도 자동 삭제하지 않습니다.</p><div id="cmp-history-list"></div></details>`;
   on('#studio-home','click',ev=>{ev.preventDefault();go('compare');});
   on('#studio-projects','click',()=>{go('compare');$('#cmp-history').open=true;$('#cmp-history').scrollIntoView({behavior:'smooth',block:'start'});});
   document.body.dataset.page='compare';

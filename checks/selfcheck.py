@@ -702,6 +702,50 @@ class Acceptance(unittest.TestCase):
                 with patch('tkinter.messagebox.askyesno',return_value=True):
                     hub.request_close()
 
+    def test_eds_history_open_count_and_folder_bar(self):
+        """피클 UX (2026-12-15): 비교 이력이 펼친 채 시작, 좌측 ‘분석 이력’ 건수에 비교도 셈(비교 1건 → 1건),
+        저장 폴더를 바꾸면 띠가 곧바로 새 폴더를 보여 줌."""
+        import tkinter as tk
+        import uuid
+        from suite.ui import Hub
+        prefs=self.root/'navcount-prefs'
+        prefs.mkdir()
+        target=self.root/'바꾼 폴더'
+        root=tk.Tk()
+        with patch.dict(os.environ,{'EDS_VIEW_TEST':'1','EDS_VIEW_ENGINE':'qt'}),patch('suite.core.user_dir',return_value=prefs):
+            hub=Hub(root,self.root)
+            try:
+                root.update()
+                hub.tool_tree.selection_set('eds')
+                until(lambda:hub.active and hub.active.tool.id=='eds',10,root.update)
+                eds=hub.active.app
+                until(lambda:eds.loaded,120,root.update)
+                def js(expr):
+                    ident=uuid.uuid4().hex
+                    answer=eds.context.with_suffix(f'.test-{ident}.json')
+                    eds.send({'test_js':expr,'id':ident})
+                    until(answer.exists,20,root.update)
+                    return json.loads(answer.read_text('utf-8'))['value']
+                def wait(expr,timeout=60):
+                    until(lambda:js(expr),timeout,root.update)
+                self.assertTrue(js("!!$('#cmp-history')?.open"))
+                js("go('compare');$('#cmp-demo-kind').value='mixed';document.querySelector('[data-action=\"demo\"]').click();true")
+                time.sleep(.5)
+                if js("!!$('#ask-dialog')?.open"):
+                    js("$('#ask-dialog .ask-yes').click();true")
+                js("$('#cmp-run').click();true")
+                wait("!!document.querySelector('[data-cmp-action=\"export\"][data-format=\"html\"]')")
+                wait("$('#history-count')?.textContent==='1건'",20)
+                js("document.querySelector('[data-cmp-action=\"export\"][data-format=\"html\"]').click();true")
+                wait("!$('#saved-bar').hidden")
+                js("$('#saved-folder').click();true")
+                wait("!!$('#folder-dialog')?.open",10)
+                js("$('#folder-path').value="+json.dumps(str(target))+";$('#folder-apply').click();true")
+                wait("$('#saved-path').textContent==="+json.dumps(str(target.resolve())),20)
+            finally:
+                with patch('tkinter.messagebox.askyesno',return_value=True):
+                    hub.request_close()
+
     def test_eds_paste_of_excel_table_and_refused_picture(self):
         """Ctrl+V of an Excel table (text + cell picture) goes in as text; a picture alone is refused with a message."""
         import tkinter as tk
