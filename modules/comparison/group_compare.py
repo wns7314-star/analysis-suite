@@ -62,8 +62,9 @@ def file_digest(path):
 def num(v, digits=3):
     if v is None or not isinstance(v, (int, float)) or not math.isfinite(v):
         return '-'
-    if v != 0 and (abs(v) >= 1e5 or abs(v) < 1e-3):
+    if v != 0 and abs(v) < 1e-3:
         return f'{v:.3g}'
+    # large values (µm written as nm: 2494000) stay plain numbers — no ‘2.49e+06’, and they read back as typed
     text = f'{v:.{digits}f}'.rstrip('0').rstrip('.')
     return '0' if text in ('-0', '') else text
 
@@ -310,8 +311,11 @@ def conclude(results, notes=(), design=None):
         return (f"{item_t(r)} · {r['method']}{rank} {inf.ptext(r['p'])}{adj} · Δ ±{inf.fmt(r['delta'])} {r['unit']} 기준 "
                 f"{LEVEL_LABEL[r['level']]}")
     whole = inf.summarize([r for r in ranked if r['level'] not in ('design', 'observed')], name=slot, what='항목')
+    # values only waiting for a check are not ‘missing’: say how many, so the check step is the way on
+    waiting = sum(1 for r in results for x in (r.get('excluded') or []) if x.get('value') is not None)
     if not ranked:
-        headline = '정상부와 불량부에 같은 순번의 측정값이 없어 비교할 수 없습니다.'
+        headline = (f'확인 전 값 {waiting}개가 비교에서 빠져 있어 아직 비교할 수 없습니다 — [값 확인]으로 확인하면 비교합니다.'
+                    if waiting else '정상부와 불량부에 같은 순번의 측정값이 없어 비교할 수 없습니다.')
         level = 'na'
     elif design.get('blocked') == 'observed':
         r = max(ranked, key=weight)
@@ -410,7 +414,9 @@ def conclude(results, notes=(), design=None):
         else:
             easy, why = inf.explain('hold', cause='few')
     elif level == 'na':
-        easy, why = '비교할 수 없습니다', '왜냐하면 정상부와 불량부에 같은 순번의 측정값이 없기 때문입니다.'
+        easy, why = '비교할 수 없습니다', (
+            f'왜냐하면 확인 전 값 {waiting}개가 비교에서 빠져 있기 때문입니다. [값 확인]으로 확인하면 비교합니다.' if waiting
+            else '왜냐하면 정상부와 불량부에 같은 순번의 측정값이 없기 때문입니다.')
     else:
         lead = (by['diff'] or by['equiv'] or by['unclear'] or by['pending'] or by['nodelta'] or [None])[0]
         label = whole['label']

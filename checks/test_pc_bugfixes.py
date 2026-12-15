@@ -457,6 +457,52 @@ class DecimalPoint(unittest.TestCase):
             finally:
                 root.destroy()
 
+    def test_not_comparable_because_values_wait_for_a_check_says_so(self):
+        """피클 UX: 확인 전 값 때문에 비교가 안 될 때 결론 사유가 ‘같은 순번의 측정값이 없음’이 아니라 ‘확인 전 값 n개’ —
+        [값 확인]으로 이어짐. (수정 전: 같은 순번 값이 없다고 잘못 설명)"""
+        import group_compare as gc
+        sys.path.insert(0, str(ROOT / "checks"))
+        from test_comparison import entry
+        with tempfile.TemporaryDirectory() as t:
+            es = [entry("normal", "N1.png", [(2.494, "µm", 300, 200)], t),
+                  entry("defect", "D1.png", [(2494, "µm", 300, 200)], t)]
+            for e in es:
+                e["detections"][0]["review"] = True
+            items, values, _ref = gc.align(es)
+            for design in ("unconfirmed", "image"):
+                _results, concl = gc.analyze(es, items, values, design=design)
+                text = " ".join(str(v) for k, v in concl.items() if isinstance(v, str))
+                self.assertNotIn("같은 순번", text, concl)
+                self.assertIn("확인 전 값 2개", text, concl)
+
+    def test_item_table_scrolls_sideways_instead_of_being_cut(self):
+        """피클 UX: 1320×850 화면에서 ‘측정 항목’ 표 오른쪽(정상·불량 평균, 단위, 뺀 값)이 잘려 보이지 않던 것 — 가로
+        스크롤바로 끝까지 볼 수 있음. (수정 전: 가로 스크롤 없음)"""
+        import tkinter as tk
+        import group_panel
+        from suite.core import Project
+        with tempfile.TemporaryDirectory() as t:
+            project = Project.create(Path(t) / "case", "표")
+            root = tk.Tk()
+            root.geometry("1320x850")
+            try:
+                frame = tk.Frame(root)
+                frame.pack(fill="both", expand=True)
+                g = group_panel.GroupPanel(frame, project)
+                root.update()
+                self.assertTrue(str(g.item_tree.cget("xscrollcommand")))
+                self.assertTrue(g.item_xscroll.winfo_ismapped())
+            finally:
+                root.destroy()
+
+    def test_large_numbers_are_written_without_exponents(self):
+        """피클 UX: µm→nm 환산한 큰 값이 ‘2.49e+06’ 같은 지수로 보이지 않음 — 2494000 그대로(편집 창에서도 다시 읽힘)."""
+        import group_compare as gc
+        self.assertEqual(gc.num(2494000.0), "2494000")
+        self.assertEqual(gc.num(123456.7, 2), "123456.7")
+        self.assertEqual(float(gc.num(2494000.0, 6).replace(",", ".")), 2494000.0)
+        self.assertEqual(gc.num(0.0004), "0.0004")
+
     def test_golden_set_no_decimal_lost_without_a_warning(self):
         """골든 세트(합성, 실제 RapidOCR): 흐린 1·2 px 소수점 + JPEG. 측정값 자동 읽기·비교 도구 모두 — 소수점이 빠진
         값이 경고 없이 포함되는 경우 0건, 판독을 통째로 잃는 경우 0건. (수정 전: 이 세트에서 누락 29·무경고 오판 7)"""

@@ -151,6 +151,10 @@ class GroupPanel:
                            ('left', '뺀 값', 36)):
             self.item_tree.heading(c, text=text)
             self.item_tree.column(c, width=w, anchor='w' if c in ('name', 'verdict') else 'center', stretch=c == 'name')
+        # the table is wider than its pane on a 1320 px screen: scroll sideways rather than cut the right columns
+        self.item_xscroll = ttk.Scrollbar(items, orient='horizontal', command=self.item_tree.xview)
+        self.item_tree.configure(xscrollcommand=self.item_xscroll.set)
+        self.item_xscroll.pack(side='bottom', fill='x')
         self.item_tree.pack(fill='both', expand=True)
         self.item_tree.bind('<Double-1>', self.item_double)
         self.item_tree.tag_configure('diff', foreground=theme.RED, background=theme.RED_SOFT, font=(family, 9, 'bold'))
