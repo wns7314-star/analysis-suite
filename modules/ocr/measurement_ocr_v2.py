@@ -2180,7 +2180,8 @@ class Placement:
 
 
 UNASSIGNED = "열 미배정 값"
-NEW_COLUMN = "새 열로 보내기"   # the user's choice on the review screen: this reading opens a column of its own
+NEW_COLUMN = "새 열로 보내기"
+USER_COLUMN_CHANGED = "사용자가 정한 열을 이번 저장에서 같은 뜻으로 찾지 못함"   # the user's choice on the review screen: this reading opens a column of its own
 
 
 def same_group(column: "ExportColumn", detection: MeasurementDetection) -> bool:
@@ -2331,14 +2332,36 @@ def assign_export_columns(
     #      the template's unnamed points first, then the columns earlier images opened;
     #   3) a point without a column opens a new one; one column never takes two points of one image.
     extra_columns: list[ExportColumn] = []
+    user_checks: list[MeasurementDetection] = []
     for result in selected:
         detections = result.included_detections
         for detection in detections:
             detection.column_key = ""
+            undo_export_marks(detection)   # every save decides afresh (images left out, put back, reordered)
         used_keys: set[str] = set()
-        # 0) a column the user chose on the review screen is kept as it is — no rule moves it again
+        # 0) a column the user chose on the review screen is kept as it is — no rule moves it again.  The choice is
+        #    held by what the column means (template slot, or kind + place in the reference frame) and by the name
+        #    the user saw, never by the E-number, which is given out again on every save.
         locked = set()
         for detection in detections:
+            if detection.user_column and detection.user_column != NEW_COLUMN:
+                column, why = locate_user_column(detection.user_column, columns + extra_columns, used_keys,
+                                                 detection.group_key)
+                if column is None and why is None:      # no column of this kind yet: it opens at the chosen place
+                    _kind, x, y, _label = parse_user_column(detection.user_column)
+                    column = ExportColumn(key=f"E{len(extra_columns) + 1}", display_order=0, x_norm=x, y_norm=y,
+                                          label="", expected_unit=detection.unit, point_name="",
+                                          group_key=detection.group_key, points=[])
+                    extra_columns.append(column)
+                if column is None:
+                    unplace_user_choice(detection, why)
+                else:
+                    column.points.append(detection.center_normalized)
+                    detection.column_key = column.key
+                    used_keys.add(column.key)
+                    user_checks.append(detection)
+                locked.add(id(detection))
+                continue
             if detection.user_column == NEW_COLUMN:
                 point = detection.center_normalized
                 column = ExportColumn(key=f"E{len(extra_columns) + 1}", display_order=0, x_norm=point[0], y_norm=point[1],
@@ -2349,14 +2372,6 @@ def assign_export_columns(
                 used_keys.add(column.key)
                 locked.add(id(detection))
                 continue
-            column = next((c for c in columns + extra_columns
-                           if detection.user_column and c.key == detection.user_column and c.key not in used_keys), None)
-            if column is None:
-                continue
-            column.points.append(detection.center_normalized)
-            detection.column_key = column.key
-            used_keys.add(column.key)
-            locked.add(id(detection))
         detections = [d for d in detections if id(d) not in locked]
         named, clashing = unique_names(detections)
         unnamed = [d for d in detections if not point_name_key(d.point_name)]
@@ -2383,9 +2398,7 @@ def assign_export_columns(
             if detection.detection_id in weak:
                 # weak evidence: the value stays (review list, every sheet), but in no column and no average
                 detection.column_key = ""
-                detection.review_required = True
-                detection.note = ((detection.note + "; " if detection.note else "")
-                                  + f"{UNASSIGNED} — {weak[detection.detection_id]} · 평균 제외")
+                mark_for_export(detection, f"{UNASSIGNED} — {weak[detection.detection_id]} · 평균 제외")
                 continue
             point = detection.center_normalized
             here = (point[0] - plan.shift[0], point[1] - plan.shift[1])   # in the reference frame
@@ -2399,10 +2412,8 @@ def assign_export_columns(
             detection.column_key = column.key
             used_keys.add(column.key)
             if plan.moved and detection.detection_id in plan.mapping:
-                detection.review_required = detection.review_required or moved_review
-                detection.note = ((detection.note + "; " if detection.note else "")
-                                  + f"치수선 위치가 함께 이동 · 잔차 {plan.residual:.3f} · 순서 "
-                                  + ("확인 필요" if moved_review else "유지 확인"))
+                mark_for_export(detection, f"치수선 위치가 함께 이동 · 잔차 {plan.residual:.3f} · 순서 "
+                                + ("확인 필요" if moved_review else "유지 확인"), review=moved_review)
 
     columns.extend(extra_columns)
     if template and template.group_order:
@@ -2437,7 +2448,83 @@ def assign_export_columns(
             f"{measurement_group_label(column.group_key)} "
             f"{counters[column.group_key]}"
         )
+    # a choice whose column is now called by another name (images left out, order changed): asked again, not moved
+    labels = {column.key: column.label for column in columns}
+    for detection in user_checks:
+        chosen = parse_user_column(detection.user_column)[3]
+        if chosen and labels.get(detection.column_key) != chosen:
+            unplace_user_choice(detection, f"‘{chosen}’이 이번 저장에서는 ‘{labels.get(detection.column_key)}’")
     return columns
+
+
+def user_column_token(column: ExportColumn) -> str:
+    """What the user's column choice is kept as: template slot, or kind + place (reference frame) — and the name."""
+    if not column.key.startswith("E"):
+        return f"#{column.key}|{column.label}"
+    return f"@{column.group_key}|{column.x_norm:.5f}|{column.y_norm:.5f}|{column.label}"
+
+
+def parse_user_column(token: str):
+    """(kind, x, y, label) — kind is a slot key ('#…') or a measurement kind ('@…'); old E-numbers are not kept."""
+    if token.startswith("#"):
+        key, _, label = token[1:].partition("|")
+        return "#" + key, None, None, label
+    if token.startswith("@"):
+        parts = token[1:].split("|", 3)
+        if len(parts) == 4:
+            try:
+                return "@" + parts[0], float(parts[1]), float(parts[2]), parts[3]
+            except ValueError:
+                pass
+    return None, None, None, ""
+
+
+def locate_user_column(token, columns, used_keys, group_key):
+    """(column, None) found · (None, None) no column of that kind yet · (None, reason) not found as chosen."""
+    kind, x, y, _label = parse_user_column(token)
+    if kind is None:
+        return None, "예전 방식으로 정한 열"
+    if kind.startswith("#"):
+        column = next((c for c in columns if c.key == kind[1:]), None)
+        if column is None:
+            return None, "정한 템플릿 열이 없음"
+    else:
+        group = kind[1:]
+        same = [c for c in columns if not c.point_name and (c.group_key or measurement_group(c.expected_unit)) == group]
+        if not same:
+            return None, None
+        column = min(same, key=lambda c: math.dist((c.x_norm, c.y_norm), (x, y)))
+        if math.dist((column.x_norm, column.y_norm), (x, y)) > PLACE_TOLERANCE:
+            return None, "정한 열 자리에 이번 저장의 열이 없음"
+    if column.key in used_keys:
+        return None, "같은 이미지의 다른 값이 그 열을 차지함"
+    return column, None
+
+
+def unplace_user_choice(detection: MeasurementDetection, why: str) -> None:
+    detection.column_key = ""
+    mark_for_export(detection, f"{UNASSIGNED} — {USER_COLUMN_CHANGED}({why}) · 다시 확인 필요 · 평균 제외")
+
+
+def mark_for_export(detection: MeasurementDetection, text: str, review: bool = True) -> None:
+    """A note (and check) the column rule adds on a save — remembered, so the next save can take it back."""
+    added = ("; " if detection.note else "") + text
+    detection.note = detection.note + added
+    raised = review and not detection.review_required
+    detection.review_required = detection.review_required or review
+    marks = getattr(detection, "_export_marks", None) or []
+    marks.append((added, raised))
+    detection._export_marks = marks
+
+
+def undo_export_marks(detection: MeasurementDetection) -> None:
+    """Take back what the previous save added — only while the user has not edited the reading since."""
+    for added, raised in reversed(getattr(detection, "_export_marks", None) or []):
+        if added and detection.note.endswith(added):
+            detection.note = detection.note[: -len(added)]
+            if raised:
+                detection.review_required = False
+    detection._export_marks = []
 
 
 def column_choices(results: Sequence[ImageScanResult], template: MeasurementTemplate | None, i: int, j: int):
@@ -2446,7 +2533,7 @@ def column_choices(results: Sequence[ImageScanResult], template: MeasurementTemp
     copies = copy.deepcopy(list(results))
     columns = assign_export_columns(copies, template)
     detection = copies[i].detections[j]
-    same = [(c.key, c.label) for c in columns
+    same = [(user_column_token(c), c.label) for c in columns
             if (c.group_key or measurement_group(c.expected_unit)) in (detection.group_key, "unknown")]
     same.append((NEW_COLUMN, NEW_COLUMN))
     labels = {c.key: c.label for c in columns}

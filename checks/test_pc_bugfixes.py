@@ -251,6 +251,87 @@ class ExcelColumns(unittest.TestCase):
                 root.destroy()
 
 
+    def test_a_confirmed_column_stays_with_its_meaning_when_another_image_is_left_out(self):
+        """다츠 블로커 (8f38431): A/C/B 순서 — A 높이 1=101·높이 2=202, C 222·111(검출 순서 반대), B 123(높이 1 자리).
+        검토 화면 [수정]으로 B를 ‘높이 1’로 확정 → A 제외 → 저장·재개봉 → 통합 보고서. 확정값은 C의 202 자리 값(222)과 같은 열에
+        들어가면 안 됨: 같은 자리 열에 그대로 있거나, 열 이름이 바뀌었으면 미배정·재확인. A를 다시 넣거나 순서를 바꿔도 같음.
+        (수정 전: 확정을 매번 다시 매기는 번호 E1로 보관 → A를 빼면 C의 다른 자리 열을 따라가 222와 같은 열에 ‘승인’으로 저장)"""
+        import tkinter as tk
+        import display_measurement_automator_v2 as ui
+        from measurement_ocr_v2 import export_excel, UNASSIGNED
+        from openpyxl import load_workbook
+        from suite import case_results as cr
+        from suite.core import Project
+        with tempfile.TemporaryDirectory() as d:
+            d = Path(d)
+            case = Project.create(d, "확정 열")
+            shots = [picture(d / f"{n}.png", 40 + 10 * i) for i, n in enumerate("ACB")]
+            case.add_inputs(shots)
+            a = result(shots[0], [(101, "nm", 500, 200), (202, "nm", 500, 400)])
+            c = result(shots[1], [(222, "nm", 500, 400), (111, "nm", 500, 200)])
+            b = result(shots[2], [(123, "nm", 500, 200)])
+            root = tk.Tk()
+            root.withdraw()
+            real = ui.MeasurementEditDialog
+            try:
+                app = ui.ReviewDialog.__new__(ui.ReviewDialog)
+                for name in ("_apply_group_order", "_refresh_detection_tree", "_refresh_image_tree", "_draw_preview",
+                             "_update_summary"):
+                    setattr(app, name, lambda *x, **k: None)
+                app.window, app.results, app.template = root, [a, c, b], None
+                app.current_result_index, app.current_detection_index = 2, 0
+
+                class Dialog:
+                    def __init__(self, parent, **kw):
+                        self.result = (kw["point_name"], kw["value"], kw["unit"])
+                        self.column = "높이 1"
+
+                ui.MeasurementEditDialog = Dialog
+                app._edit_detection()
+            finally:
+                ui.MeasurementEditDialog = real
+                root.destroy()
+
+            def saved(results, name):
+                out = case.output_dir("ocr") / name
+                export_excel(results, out)
+                heads, rows, states = sheet_rows(out)
+                return heads, rows, {st["수치"]: st for st in states}
+
+            def column_of(rows, file, value):
+                return next((h for h, v in rows[file].items() if v == value and h and "(nm)" in h), None)
+
+            # A included: B sits with A's 101 in 높이 1, approved
+            heads, rows, by_value = saved([a, c, b], "포함.xlsx")
+            self.assertEqual(column_of(rows, "B.png", 123), column_of(rows, "A.png", 101))
+            self.assertEqual(by_value[123]["상태"], "승인")
+            for label, results in (("A 제외", [a, c, b]), ("순서 바꿈", [c, a, b])):
+                a.selected = label != "A 제외"
+                heads, rows, by_value = saved(results, f"{label}.xlsx")
+                where = column_of(rows, "B.png", 123)
+                self.assertNotEqual(where, column_of(rows, "C.png", 222), label)          # never with the other place's value
+                if where is None:                                                      # or: asked to check again
+                    self.assertIn("123", rows["B.png"][UNASSIGNED] or "", label)
+                    self.assertNotEqual(by_value[123]["상태"], "승인", label)
+                else:
+                    self.assertEqual(where, column_of(rows, "C.png", 111), label)
+            # A put back (same session, same readings): B is back with A's 101 and approved — a save decides afresh
+            a.selected = True
+            heads, rows, by_value = saved([a, c, b], "다시 포함.xlsx")
+            self.assertEqual(column_of(rows, "B.png", 123), column_of(rows, "A.png", 101))
+            self.assertEqual(by_value[123]["상태"], "승인")
+            self.assertNotIn(UNASSIGNED, by_value[123]["사유"] or "")
+            # the integrated report never averages 123 with 222
+            a.selected = False
+            export_excel([a, c, b], case.output_dir("ocr") / "측정값.xlsx")
+            sheet = load_workbook(cr.build_report(case), data_only=True)["측정값 (OCR)"]
+            table = list(sheet.iter_rows(min_row=1, values_only=True))
+            head = next(r for r in table if r and r[1] == "파일명") if any(r and r[1] == "파일명" for r in table) else table[1]
+            average = next(r for r in table if r and r[1] == "평균")
+            averages = sorted(v for v in average[2:] if isinstance(v, (int, float)))
+            self.assertNotIn(172.5, averages)
+            self.assertEqual(averages, [111, 222], (head, average))
+
 
 class ReviewUX(unittest.TestCase):
     """피클 UX 재검증(2026-12-15, 05646c1) 보완 — 측정값 자동 읽기 검토 화면·저장. 처음 쓰는 사람 기준."""
