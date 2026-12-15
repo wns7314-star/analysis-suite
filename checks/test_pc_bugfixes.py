@@ -252,6 +252,98 @@ class ExcelColumns(unittest.TestCase):
 
 
 
+class ReviewUX(unittest.TestCase):
+    """피클 UX 재검증(2026-12-15, 05646c1) 보완 — 측정값 자동 읽기 검토 화면·저장. 처음 쓰는 사람 기준."""
+
+    def t1(self, d):
+        a = result(picture(d / "A.png", 40), [(101, "nm", 500, 200), (202, "nm", 500, 400), (303, "nm", 500, 600)])
+        b = result(picture(d / "B.png", 60), [(101, "nm", 500, 600), (202, "nm", 500, 750), (303, "nm", 500, 900)])
+        return a, b
+
+    def review(self, root, results):
+        import tkinter as tk
+        import display_measurement_automator_v2 as ui
+        app = ui.ReviewDialog.__new__(ui.ReviewDialog)
+        app.window, app.results, app.template, app.group_order = root, results, None, ["length"]
+        app.summary_var = tk.StringVar(root)
+        app.current_result_index, app.current_detection_index = 1, None
+        return app
+
+    def test_excel_column_is_wide_enough_for_its_longest_text(self):
+        """‘Excel 열’ 칸이 ‘열 미배정 값’을 자르지 않음 (수정 전: 110 px라 ‘열 미…’로 잘림)."""
+        import tkinter as tk
+        import tkinter.font as tkfont
+        import display_measurement_automator_v2 as ui
+        from measurement_ocr_v2 import UNASSIGNED
+        root = tk.Tk()
+        root.withdraw()
+        try:
+            for size in (10, 14, 22):          # the list's font, also enlarged (DPI scaling, larger system font)
+                font = tkfont.Font(root, family="TkDefaultFont", size=size)
+                self.assertGreaterEqual(ui.excel_column_width(font), font.measure(UNASSIGNED) + 24, size)
+            self.assertGreaterEqual(ui.DETECTION_WIDTHS["excel"], 150)
+        finally:
+            root.destroy()
+
+    def test_summary_and_image_list_count_unassigned_values(self):
+        """요약에 ‘열 미배정 N개’, 확인 필요에도 포함, 이미지 목록 상태도 ‘열 미배정’ — 수정 전: ‘확인 필요 0개’·‘정상’."""
+        import tkinter as tk
+        with tempfile.TemporaryDirectory() as d:
+            a, b = self.t1(Path(d))
+            root = tk.Tk()
+            root.withdraw()
+            try:
+                app = self.review(root, [a, b])
+                app._update_summary()
+                text = app.summary_var.get()
+                self.assertIn("열 미배정 3개", text)
+                self.assertIn("확인 필요 3개", text)
+                self.assertEqual(app._image_state(0), a.status)
+                self.assertEqual(app._image_state(1), "열 미배정 3개")
+            finally:
+                root.destroy()
+
+    def test_saving_with_only_unassigned_values_asks_first(self):
+        """미배정 값만 있어도 저장 전에 묻고, 문구에 ‘열 미배정 3개’ — 수정 전: 묻지 않고 바로 저장 창."""
+        import display_measurement_automator_v2 as ui
+        from unittest import mock
+        with tempfile.TemporaryDirectory() as d:
+            a, b = self.t1(Path(d))
+            app = ui.MeasurementAutomatorApp.__new__(ui.MeasurementAutomatorApp)
+            app.results, app.template, app.root, app.output_dir = [a, b], None, None, d
+            app.excel_image_cell = lambda: None
+            reviewed = []
+            app._review = lambda: reviewed.append(1)
+            with mock.patch.object(ui.messagebox, "askyesno", return_value=False) as ask, \
+                    mock.patch.object(ui.filedialog, "asksaveasfilename", return_value="") as save, \
+                    mock.patch.object(ui.messagebox, "showerror"):
+                app._export()
+            self.assertEqual(ask.call_count, 1)
+            self.assertIn("열 미배정 3개", ask.call_args[0][1])
+            save.assert_not_called()
+            self.assertEqual(reviewed, [1])
+
+    def test_a_value_can_be_sent_to_a_new_column(self):
+        """[수정] 창 ‘Excel 열’에 ‘새 열로 보내기’: 고른 값은 새 열(높이 4·5·6)에 그대로 저장 — 수정 전: 그런 선택이 없어
+        같은 종류의 빈 열이 남으면 미배정에서 벗어날 수 없음."""
+        from measurement_ocr_v2 import export_excel, column_choices, NEW_COLUMN
+        with tempfile.TemporaryDirectory() as d:
+            d = Path(d)
+            a, b = self.t1(d)
+            choices, current = column_choices([a, b], None, 1, 0)
+            self.assertIn(NEW_COLUMN, [label for _key, label in choices])
+            for det in b.detections:
+                det.user_column = NEW_COLUMN
+            export_excel([a, b], d / "측정.xlsx")
+            heads, rows, states = sheet_rows(d / "측정.xlsx")
+            heights = [h for h in heads if h and h.startswith("높이")]
+            self.assertEqual(len(heights), 6, heads)
+            self.assertEqual([rows["B.png"][h] for h in heights], [None, None, None, 101, 202, 303])
+            self.assertEqual([rows["A.png"][h] for h in heights], [101, 202, 303, None, None, None])
+            self.assertNotIn("열 미배정 값", heads)
+
+
+
 def faint_point_image(path, values, size, dot, shade, quality):
     """Gray picture with ‘Hn = value unit’ lines whose decimal point is a faint 1–2 px dot (JPEG): the way the
     company pictures lose it.  Synthetic only."""

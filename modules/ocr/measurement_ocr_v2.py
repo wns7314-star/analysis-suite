@@ -2180,6 +2180,7 @@ class Placement:
 
 
 UNASSIGNED = "열 미배정 값"
+NEW_COLUMN = "새 열로 보내기"   # the user's choice on the review screen: this reading opens a column of its own
 
 
 def same_group(column: "ExportColumn", detection: MeasurementDetection) -> bool:
@@ -2338,6 +2339,16 @@ def assign_export_columns(
         # 0) a column the user chose on the review screen is kept as it is — no rule moves it again
         locked = set()
         for detection in detections:
+            if detection.user_column == NEW_COLUMN:
+                point = detection.center_normalized
+                column = ExportColumn(key=f"E{len(extra_columns) + 1}", display_order=0, x_norm=point[0], y_norm=point[1],
+                                      label="", expected_unit=detection.unit, point_name="",
+                                      group_key=detection.group_key, points=[point])
+                extra_columns.append(column)
+                detection.column_key = column.key
+                used_keys.add(column.key)
+                locked.add(id(detection))
+                continue
             column = next((c for c in columns + extra_columns
                            if detection.user_column and c.key == detection.user_column and c.key not in used_keys), None)
             if column is None:
@@ -2437,12 +2448,22 @@ def column_choices(results: Sequence[ImageScanResult], template: MeasurementTemp
     detection = copies[i].detections[j]
     same = [(c.key, c.label) for c in columns
             if (c.group_key or measurement_group(c.expected_unit)) in (detection.group_key, "unknown")]
+    same.append((NEW_COLUMN, NEW_COLUMN))
     labels = {c.key: c.label for c in columns}
     if not copies[i].selected or copies[i].error or not detection.included:
         current = ""
     else:
         current = labels.get(detection.column_key, "") if detection.column_key else UNASSIGNED
     return same, current
+
+
+def unassigned_counts(results: Sequence[ImageScanResult], template: MeasurementTemplate | None = None) -> dict:
+    """{image index: number of readings that will go in no Excel column} — only images that have any."""
+    out: dict[int, int] = {}
+    for (i, _j), where in excel_columns(results, template).items():
+        if where == UNASSIGNED:
+            out[i] = out.get(i, 0) + 1
+    return out
 
 
 def excel_columns(results: Sequence[ImageScanResult], template: MeasurementTemplate | None = None) -> dict:
