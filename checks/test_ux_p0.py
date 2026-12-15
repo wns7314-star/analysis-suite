@@ -130,6 +130,31 @@ class PairDefaults(unittest.TestCase):
                 except tk.TclError:
                     pass
 
+    def test_p0_1_roles_known_after_the_tool_opened_pick_n1_d1(self):
+        """입력 순서 N1·N2·D1, 비교 화면을 먼저 연 뒤(역할 없음: A N1 · B N2) 정상/불량이 정해지면(이전 정상부·불량부
+        목록 — 단계 2 이후에는 측정값 자동 읽기 태그) 다시 보일 때 사용자가 고르지 않은 칸은 N1/D1로 바뀜."""
+        from unittest.mock import patch as _patch
+        with tempfile.TemporaryDirectory() as t:
+            t, project, (n1, n2, d1) = self.case(t, ['N1', 'N2', 'D1'])
+            root, hub, app = self.open_tool(t, project)
+            try:
+                p = app.pair
+                self.assertEqual((p.a.path.name, p.b.path.name), ('N1.png', 'N2.png'))
+                state = gc.load_state(project)
+                state['entries'] = [dict(side=s, path=str(f), status='pending') for s, f in
+                                    (('normal', n1), ('normal', n2), ('defect', d1))]
+                gc.save_state(project, state)
+                app.show_pair(); root.update()
+                self.assertEqual((p.a.path.name, p.b.path.name), ('N1.png', 'D1.png'))
+                self.assertEqual((p.titles['a'].cget('text'), p.titles['b'].cget('text')), ('정상 A', '불량 B'))
+            finally:
+                with _patch('tkinter.messagebox.askyesno', return_value=True):
+                    hub.request_close()
+                try:
+                    root.destroy()
+                except tk.TclError:
+                    pass
+
     def test_p0_1_two_normals_are_never_a_defect_comparison(self):
         """정상 N1/N2를 직접 골라 100/120 px를 저장: +20 px는 ‘B − A’ (정상 A, 정상 B)이고 어디에도 불량 비교로 나가지 않음."""
         import pair_panel

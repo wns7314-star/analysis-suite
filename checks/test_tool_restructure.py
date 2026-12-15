@@ -88,7 +88,7 @@ class MenuRestructure(unittest.TestCase):
         """비교 도구는 탭 없이 두 장 겹쳐 비교 한 화면 (수정 전: 여러 장 측정값 비교가 첫 탭)."""
         import tkinter as tk
         from tkinter import ttk
-        sys.path.insert(0, str(ROOT / "modules" / "comparison"))
+        sys.path[:0] = [str(ROOT / "modules" / "comparison"), str(ROOT / "modules" / "metrology")]
         import panel as comparison_panel
         from suite.core import Project
         with tempfile.TemporaryDirectory() as t:
@@ -117,7 +117,7 @@ class MenuRestructure(unittest.TestCase):
         다시 열어도 남음. 정상끼리면 정상·불량 비교가 아님."""
         import tkinter as tk
         from PIL import Image
-        sys.path.insert(0, str(ROOT / "modules" / "comparison"))
+        sys.path[:0] = [str(ROOT / "modules" / "comparison"), str(ROOT / "modules" / "metrology")]
         import pair_panel
         from suite.core import Project
         with tempfile.TemporaryDirectory() as t:
