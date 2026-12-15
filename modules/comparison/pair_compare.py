@@ -206,6 +206,8 @@ def compare_row(row: PairRow, a: Picture, b: Picture):
         reason = f'단위가 달라 비교할 수 없음 (A {a.unit} · B {b.unit}: 축척이 없는 쪽을 확인하세요)'
     else:
         diff = vb - va
+        if abs(diff) <= 1e-9 * max(abs(va), abs(vb), 1.0):
+            diff = 0.0      # float residue of the scale/alignment arithmetic (e.g. +7.1e-15 on Windows) is no difference
         pct = diff / va * 100 if va else None
     return dict(a_value=va, b_value=vb, unit_a=a.unit, unit_b=b.unit, axis_a=row.axis_a, axis_b=row.b_axis,
                 kind_a=row.kind_a, kind_b=row.b_kind, difference=diff, percent=pct,

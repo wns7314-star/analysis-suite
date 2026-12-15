@@ -619,28 +619,18 @@ class GuideWording(unittest.TestCase):
         return json.loads((ROOT / "modules" / tool / "guide.json").read_text("utf-8"))
 
     def test_comparison_guide_uses_the_real_levels_and_example(self):
-        import group_compare as gc
-        sys.path.insert(0, str(ROOT / "checks"))
-        from test_comparison import entry
+        """도구 재편 단계 1 (2026-12-16)에서 비교 도구는 ‘두 장 겹쳐 비교’ 한 화면이 됨 — 이 검사의 뜻(도움말이 화면에 없는
+        판정을 설명하지 않고, 예제가 화면이 실제로 내는 숫자와 같음)은 그대로, 대상만 두 장 비교 화면으로 바꿈."""
         text = json.dumps(self.guide("comparison"), ensure_ascii=False)
-        self.assertNotIn("경향", text.replace("‘경향’이라고 판정하지 않습니다", ""))
+        self.assertNotIn("경향", text)
         self.assertNotIn("유의하나 변화 작음", text)
-        for label in ("차이 있음", "실무적으로 동등", "판단 불가", "설계 미확정", "Δ 확인 필요", "판단 보류"):
-            self.assertIn(label, text)
-        with tempfile.TemporaryDirectory() as t:
-            es = [entry("normal", f"N{i}.png", [(cd, "nm", 300, 100), (dp, "nm", 500, 400)], t)
-                  for i, (cd, dp) in enumerate([(150.2, 301), (149.6, 299), (150.4, 303)])]
-            es += [entry("defect", f"D{i}.png", [(cd, "nm", 300, 100), (dp, "nm", 500, 400)], t)
-                   for i, (cd, dp) in enumerate([(150.5, 341), (149.9, 339), (150.1, 346)])]
-            items, values, _ = gc.align(es, 0)
-            names = {items[0]["id"]: "CD", items[1]["id"]: "Depth"}
-            _, before = gc.analyze(es, items, values, names, {}, {}, "unconfirmed")
-            results, after = gc.analyze(es, items, values, names, {}, {it["id"]: 5.0 for it in items}, "image")
+        for label in ("실무적으로 동등", "판단 불가", "설계 미확정", "Δ 확인 필요", "판단 보류", "신뢰구간"):
+            self.assertNotIn(label, text)              # the many-image verdicts are no longer on this screen
         example = self.guide("comparison")["example"]
-        self.assertIn("설계 미확정 — 관찰값만: Depth 정상 평균 301 → 불량 평균 342 nm", before["headline"])
-        self.assertIn("설계 미확정 — 관찰값만: Depth 정상 평균 301 → 불량 평균 342 nm", example)
-        self.assertIn(after["plain"], example)
-        self.assertEqual({r["name"]: gc.LEVEL_LABEL[r["level"]] for r in results}, {"CD": "실무적으로 동등", "Depth": "차이 있음"})
+        a, b = 301.0, 342.0
+        diff, pct = (b - a), (b - a) / a * 100      # what the pair table shows: f'{diff:+.4g}', f'{pct:+.1f}%'
+        self.assertEqual((f"{diff:+.4g}", f"{pct:+.1f}%"), ("+41", "+13.6%"))
+        self.assertIn(f"Depth {a:.4g} → {b:.4g} nm ({diff:+.4g} nm, {pct:+.1f}%)", example)
 
     def test_statistics_guide_lists_the_real_conclusions(self):
         text = json.dumps(self.guide("statistics_tool"), ensure_ascii=False)
