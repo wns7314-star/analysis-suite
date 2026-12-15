@@ -644,6 +644,64 @@ class Acceptance(unittest.TestCase):
                 with patch('tkinter.messagebox.askyesno',return_value=True):
                     hub.request_close()
 
+    def test_eds_confirming_a_history_result_keeps_the_unsaved_input(self):
+        """다츠 블로커 (2026-12-15): 이력 A를 열어 확정 저장해도 편집 중인 미저장 입력 B(UNSAVED_B · 76.25)는 그대로 보호 —
+        [입력 수정]·[전체 초기화] 전에 확인창, 취소하면 B 유지. [입력 수정]의 ‘예’는 A의 입력을 엶."""
+        import tkinter as tk
+        import uuid
+        from suite.ui import Hub
+        prefs=self.root/'unsaved-prefs'
+        prefs.mkdir()
+        root=tk.Tk()
+        with patch.dict(os.environ,{'EDS_VIEW_TEST':'1','EDS_VIEW_ENGINE':'qt'}),patch('suite.core.user_dir',return_value=prefs):
+            hub=Hub(root,self.root)
+            try:
+                root.update()
+                hub.tool_tree.selection_set('eds')
+                until(lambda:hub.active and hub.active.tool.id=='eds',10,root.update)
+                eds=hub.active.app
+                until(lambda:eds.loaded,120,root.update)
+                def js(expr):
+                    ident=uuid.uuid4().hex
+                    answer=eds.context.with_suffix(f'.test-{ident}.json')
+                    eds.send({'test_js':expr,'id':ident})
+                    until(answer.exists,20,root.update)
+                    return json.loads(answer.read_text('utf-8'))['value']
+                def wait(expr,timeout=60):
+                    until(lambda:js(expr),timeout,root.update)
+                def answer(yes):
+                    wait("!!$('#ask-dialog')?.open",10)
+                    js("$('#ask-dialog "+('.ask-yes' if yes else '.ask-no')+"').click();true")
+                    wait("!$('#ask-dialog').open",10)
+                    time.sleep(.3)
+                B="[document.querySelector('#comparison-workspace [data-context=\"sample\"]').value,document.querySelector('#comparison-workspace [data-field=\"mass\"]').value]"
+                js("go('compare');$('#cmp-demo-kind').value='mixed';document.querySelector('[data-action=\"demo\"]').click();true")
+                time.sleep(.5)
+                if js("!!$('#ask-dialog')?.open"):
+                    answer(True)
+                js("$('#cmp-run').click();true")
+                wait("!!document.querySelector('[data-cmp-action=\"edit\"]')")
+                js("document.querySelector('[data-cmp-action=\"edit\"]').click();true")
+                time.sleep(.3)
+                js("for(const [sel,v] of [['[data-context=\"sample\"]','UNSAVED_B'],['[data-field=\"mass\"]','76.25']]){const el=document.querySelector('#comparison-workspace '+sel);"
+                   "el.value=v;el.dispatchEvent(new Event('input',{bubbles:true}));}true")
+                self.assertEqual(js(B),['UNSAVED_B','76.25'])
+                js("document.querySelector('[data-cmp-action=\"history-refresh\"]')?.click();true")
+                wait("!!document.querySelector('#cmp-history-list [data-cmp-action=\"history-open\"]')")
+                js("document.querySelector('#cmp-history-list [data-cmp-action=\"history-open\"]').click();true")
+                wait("!!document.querySelector('[data-cmp-action=\"save-history\"]')")
+                js("document.querySelector('[data-cmp-action=\"save-history\"]').click();true")
+                time.sleep(.5)
+                js("document.querySelector('[data-cmp-action=\"edit\"]').click();true")
+                answer(False)                                                   # 입력 수정: 아니요 → B stays
+                self.assertEqual(js(B),['UNSAVED_B','76.25'])
+                js("go('compare');document.querySelector('[data-action=\"clear\"]').click();true")
+                answer(False)                                                   # 전체 초기화: 아니요 → B stays
+                self.assertEqual(js(B),['UNSAVED_B','76.25'])
+            finally:
+                with patch('tkinter.messagebox.askyesno',return_value=True):
+                    hub.request_close()
+
     def test_eds_paste_of_excel_table_and_refused_picture(self):
         """Ctrl+V of an Excel table (text + cell picture) goes in as text; a picture alone is refused with a message."""
         import tkinter as tk

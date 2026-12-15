@@ -11,6 +11,8 @@
  const sample=id=>samples().find(s=>s.id===id);
  const label=s=>s.context.sample.trim()|| (s===C.project.normal?'정상부':'이름 미입력');
  const mark=()=>{C.revision++;C.dirty=true;C.result=null;$('#comparison-content').innerHTML='<div class="empty">입력값이 변경되었습니다. ‘정상·불량 비교 분석’을 다시 실행해 주세요.</div>';$('#cmp-save-status').textContent='저장 전 변경사항 있음';};
+ // the result on screen was computed from the input being edited now (not one opened from the history)
+ const ownResult=()=>!!C.result&&C.result.from_input===C.revision;
  const confirmReplace=async()=>!C.dirty||await ask('현재 비교 입력 전체를 바꿀까요? 필요한 입력은 먼저 저장하세요.','바꾸기');
  const roleLabel=s=>s===C.project.normal?'정상부':`불량부 ${C.project.defects.indexOf(s)+1}`;
  const inputFields=['sample','stage','process','kv','substrate','coating','note','exclude'];
@@ -50,7 +52,7 @@
  function snapshot(){const p=clone(C.project);[p.normal,...p.defects].forEach(s=>s.rows=rowData(s));return p;}
  async function runCompare(){
   const rev=C.revision,b=$('#cmp-run');b.disabled=true;b.textContent='비교 분석 중…';
-  try{const r=await api('compare',{project:snapshot()});if(rev!==C.revision)throw Error('분석 중 입력값이 변경되었습니다. 다시 비교 분석해 주세요.');C.result=r;C.selected=r.comparisons[0].sample_id;C.basis='mass';C.query='';C.changed=false;renderComparison();go('comparison');}
+  try{const r=await api('compare',{project:snapshot()});if(rev!==C.revision)throw Error('분석 중 입력값이 변경되었습니다. 다시 비교 분석해 주세요.');r.from_input=rev;C.result=r;C.selected=r.comparisons[0].sample_id;C.basis='mass';C.query='';C.changed=false;renderComparison();go('comparison');}
   finally{b.disabled=false;b.textContent='정상·불량 비교 분석 →';}
  }
  function numberCell(v,delta=false){if(v===null||v===undefined)return '<span class="cmp-missing">—</span>';const cls=delta?(v>1e-8?'cmp-up':v< -1e-8?'cmp-down':''):'';return `<span class="${cls}">${delta&&v>1e-8?'+':''}${fmt(v,3)}</span>`;}
@@ -143,10 +145,14 @@
  async function resultClick(ev){
   const b=ev.target.closest('[data-cmp-action]');if(!b||!C.result)return;
   const action=b.dataset.cmpAction;
-  if(action==='edit')go('compare');
+  if(action==='edit'){
+   // a result from the history: its own input is opened, after the question that protects the input being edited
+   if(!ownResult()){if(!(await confirmReplace()))return;setProject(clone(C.result.project));C.dirty=false;toast('이 결과의 입력을 열었습니다.');}
+   go('compare');}
   if(action==='select-result'){C.selected=b.dataset.id;renderComparison();}
   if(action==='basis'){C.basis=b.dataset.value;renderComparison();}
-  if(action==='save-history'){await api('comparison_save',{id:C.result.result_id});C.result.history_state='확정';C.dirty=false;$('#cmp-save-status').textContent='비교 이력 확정 저장 완료';renderComparison();toast('이 비교 결과를 확정으로 이력에 저장했습니다.');}
+  if(action==='save-history'){await api('comparison_save',{id:C.result.result_id});C.result.history_state='확정';if(ownResult())C.dirty=false;   // confirming another (history) result leaves the input being edited unsaved
+  $('#cmp-save-status').textContent='비교 이력 확정 저장 완료';renderComparison();toast('이 비교 결과를 확정으로 이력에 저장했습니다.');}
   if(action==='history-open')await openHistory(b.dataset.id);
   if(action==='rerun'){const r=await api('comparison_rerun',{id:C.result.result_id});C.result=r;C.selected=r.comparisons[0].sample_id;C.changed=false;renderComparison();await loadCmpHistory();toast('저장된 입력을 현재 DB로 다시 분석했습니다. 새 결과는 이력에 미검증으로 남고, 저장된 결과는 그대로입니다.');}
   if(action==='export'){const f=await api('comparison_export',{id:C.result.result_id,format:b.dataset.format});finishExport(f);}
