@@ -85,11 +85,13 @@ modules/ocr/DisplayMeasurementAutomator.spec
 modules/ocr/README_사용방법.md
 modules/ocr/THIRD_PARTY_NOTICE.md
 modules/ocr/adapter.py
+modules/ocr/compare_view.py
 modules/ocr/display_measurement_automator_v2.py
 modules/ocr/guide.json
 modules/ocr/image_tags.py
 modules/ocr/measurement_ocr_v2.py
 modules/ocr/module.json
+modules/ocr/tag_compare.py
 modules/ocr/tests/benchmark_120_points.py
 modules/ocr/tests/benchmark_batch.py
 modules/ocr/tests/benchmark_regressions.py

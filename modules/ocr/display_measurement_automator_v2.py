@@ -233,7 +233,8 @@ class ReviewDialog:
         self._build_tag_bar(left)
         list_area = ttk.Frame(left)
         list_area.pack(side="top", fill="both", expand=True)
-        image_columns = ("use", "status", "normal", "defect", "panel", "sample", "seq", "count", "file")
+        # the file name right after 사용, then the tags: which picture was tagged reads off the row (피클 V1)
+        image_columns = ("use", "file", "normal", "defect", "panel", "status", "sample", "seq", "count")
         self.image_tree = ttk.Treeview(
             list_area, columns=image_columns, show="headings", selectmode="extended"
         )
@@ -248,8 +249,16 @@ class ReviewDialog:
             "count": "검출",
             "file": "파일명",
         }
-        image_widths = {"use": 40, "status": 76, "normal": 60, "defect": 60, "panel": 88, "sample": 64,
-                        "seq": 40, "count": 40, "file": 110}
+        image_widths = {"use": 40, "status": 76, "normal": 60, "defect": 60, "panel": 100, "sample": 64,
+                        "seq": 40, "count": 40, "file": 150}
+        try:   # ‘패널 99 · 확인’ whole with the PC's own list font (피클 V2: ‘쌍’ showed as ‘상’)
+            import tkinter.font as tkfont
+            listfont = ttk.Style().lookup("Treeview", "font") or "TkDefaultFont"
+            font = (tkfont.nametofont(listfont) if isinstance(listfont, str) and listfont.startswith("Tk")
+                    else tkfont.Font(font=listfont))
+            image_widths["panel"] = max(image_widths["panel"], font.measure("패널 99 · 확인") + 18)
+        except Exception:
+            pass
         for column in image_columns:
             self.image_tree.heading(column, text=image_headings[column])
             self.image_tree.column(column, width=image_widths[column], stretch=column == "file",
@@ -257,9 +266,13 @@ class ReviewDialog:
         self.image_tree.tag_configure("tag_normal", background="#E6F0FB")
         self.image_tree.tag_configure("tag_defect", background="#FBE7E5")
         image_scroll = ttk.Scrollbar(list_area, orient="vertical", command=self.image_tree.yview)
-        self.image_tree.configure(yscrollcommand=image_scroll.set)
-        self.image_tree.pack(side="left", fill="both", expand=True)
-        image_scroll.pack(side="right", fill="y")
+        self.image_xscroll = ttk.Scrollbar(list_area, orient="horizontal", command=self.image_tree.xview)
+        self.image_tree.configure(yscrollcommand=image_scroll.set, xscrollcommand=self.image_xscroll.set)
+        list_area.columnconfigure(0, weight=1)
+        list_area.rowconfigure(0, weight=1)
+        self.image_tree.grid(row=0, column=0, sticky="nsew")
+        image_scroll.grid(row=0, column=1, sticky="ns")
+        self.image_xscroll.grid(row=1, column=0, sticky="ew")
         self.image_tree.bind("<<TreeviewSelect>>", self._on_image_select)
         self.image_tree.bind("<Button-1>", self._image_click)
         self.image_tree.bind("<Double-1>", self._image_double_click)
@@ -426,14 +439,14 @@ class ReviewDialog:
                 iid=str(index),
                 values=(
                     "예" if result.selected else "아니오",
-                    self._image_state(index, unplaced),
+                    result.path.name,
                     self._tag_cell(result, image_tags.NORMAL),
                     self._tag_cell(result, image_tags.DEFECT),
                     image_tags.panel_label(self.results, index),
+                    self._image_state(index, unplaced),
                     result.sample_id,
                     result.image_index,
                     len(result.detections),
-                    result.path.name,
                 ),
                 tags=("tag_normal",) if tag == image_tags.NORMAL else ("tag_defect",) if tag == image_tags.DEFECT else (),
             )
@@ -514,10 +527,17 @@ class ReviewDialog:
         self.panel_apply_button.grid(row=2, column=2, sticky="w", padx=(0, 4), pady=(4, 0))
         self.panel_clear_button = ttk.Button(bar, text="비우기", width=7, command=self.clear_panel)
         self.panel_clear_button.grid(row=2, column=3, sticky="w", pady=(4, 0))
-        ttk.Label(bar, textvariable=self.tag_warning_var, foreground="#B54708", wraplength=460).grid(
-            row=3, column=0, columnspan=6, sticky="w", pady=(4, 0))
-        ttk.Label(bar, textvariable=self.tag_hint_var, foreground="#555555", wraplength=460).grid(
-            row=4, column=0, columnspan=6, sticky="w")
+        self.tag_warning_label = ttk.Label(bar, textvariable=self.tag_warning_var, foreground="#B54708",
+                                           wraplength=360)
+        self.tag_warning_label.grid(row=3, column=0, columnspan=6, sticky="w", pady=(4, 0))
+        self.tag_hint_label = ttk.Label(bar, textvariable=self.tag_hint_var, foreground="#555555", wraplength=360)
+        self.tag_hint_label.grid(row=4, column=0, columnspan=6, sticky="w")
+
+        def fit(event):   # the text wraps inside the list's width, whatever it is (피클 V3: cut at ‘…풀립니’)
+            width = max(120, event.width - 8)
+            self.tag_warning_label.configure(wraplength=width)
+            self.tag_hint_label.configure(wraplength=width)
+        bar.bind("<Configure>", fit)
 
     def _tag_cell(self, result, tag) -> str:
         """‘● 정상’ (정해짐) · ‘○ 정상’ · ‘○ 정상?’ (파일명 제안 — 눌러야 정해짐)."""
@@ -1047,6 +1067,10 @@ class MeasurementAutomatorApp:
         self.review_button.pack(side="right")
         self.export_button = ttk.Button(bottom, text="Excel 저장", command=self._export, state="disabled")
         self.export_button.pack(side="right", padx=(0, 6))
+        # 도구 재편 단계 3: the normal/defect comparison of the tagged images (its own screen)
+        self.compare_button = ttk.Button(bottom, text="정상·불량 비교", command=self._open_compare, state="disabled")
+        self.compare_button.pack(side="right", padx=(0, 6))
+        self.compare_view = None
 
     # Same cell sizes as the image→Excel tool's "Excel 저장 설정".
     SIZE_PRESETS = {
@@ -1260,6 +1284,7 @@ class MeasurementAutomatorApp:
                 self.cancel_button.configure(state="disabled")
                 self.review_button.configure(state="normal")
                 self.export_button.configure(state="normal")
+                self.compare_button.configure(state="normal")
                 active = False
             elif kind == "error":
                 messagebox.showerror("검사 실패", str(event[1]), parent=self.root)
@@ -1324,7 +1349,25 @@ class MeasurementAutomatorApp:
             saved = f" · 태그 저장 실패({exc})"
         self.status_var.set(f"검토 반영 완료 · 남은 확인 필요 {unresolved}개"
                             + (f" · 열 미배정 {unplaced}개" if unplaced else "")
-                            + f" · {image_tags.summary(self.results)}" + saved)
+                            + f" · {image_tags.summary(self.results)}" + saved
+                            + (" · [정상·불량 비교]에서 비교표를 볼 수 있습니다"
+                               if any(r.selected and r.tag == image_tags.NORMAL for r in self.results)
+                               and any(r.selected and r.tag == image_tags.DEFECT for r in self.results) else ""))
+
+    def _open_compare(self) -> None:
+        """정상·불량 비교 화면 — 태그가 없으면 표시하는 법 한 줄만."""
+        from compare_view import ComparisonView
+        if not self.results:
+            return
+        if isinstance(self.root, (tk.Tk, tk.Toplevel)):
+            window = tk.Toplevel(self.root)
+            window.title("정상·불량 비교")
+            window.geometry("1000x820")
+            self.compare_view = ComparisonView(window, self.results, self.template, on_close=window.destroy)
+        else:
+            from suite.panels import detail_page
+            page = detail_page(self.root, "정상·불량 비교")
+            self.compare_view = ComparisonView(page, self.results, self.template, on_close=page.destroy)
 
     def _load_template(self) -> None:
         selected = filedialog.askopenfilename(

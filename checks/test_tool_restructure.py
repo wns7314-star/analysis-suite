@@ -4,6 +4,9 @@
 단계 2 태그·패널 번호: 이미지마다 1클릭으로 [정상]/[불량]이 찍히고(다시 누르면 해제, 반대를 누르면 교체, 여러 장 한 번에),
 같은 패널이면 패널 번호로 짝, 다르면 비움. 짝이 애매하면(같은 번호에 정상 또는 불량이 여럿) 경고. 파일명 제안은 표시만(자동 지정 없음).
 태그·패널 번호는 저장 파일에 남고 다시 열면 복원. Excel에 구분·패널 열, 태그 없는 기존 흐름의 Excel은 지금과 같음.
+단계 3 비교표: 태그 단 이미지로 평균(n)·차이(불량−정상)·변화율이 자동 계산(정상 2장·불량 1장 손계산과 같음), 확인 필요 값은
+제외 개수와 함께, 같은 패널 쌍 차이 평균 보조 줄, 주의 배지(표본 적음 등). 결과 화면은 결론 한 줄 → 박스플롯 → 대표 이미지
+→ 상세 표 → 주의 배지 순. 전문 용어(p·CI·Δ) 없이.
 """
 import json
 import os
@@ -506,6 +509,230 @@ class PairScreenTidy(unittest.TestCase):
         self.assertEqual(len(found), 4)
         for w in found:
             self.assertNotEqual(str(w.cget("style")), "Toolbutton")   # a flat word: read as a label, not a control
+
+
+
+# ---------------------------------------------------------------- 단계 3: 정상·불량 비교표
+
+def tagged(path, value, tag="", panel="", review=False, selected=True, unit="nm"):
+    r = scan_result(path, value)
+    r.tag, r.panel, r.selected = tag, panel, selected
+    d = r.detections[0]
+    d.unit = unit
+    if review:
+        d.review_required = True
+        d.note = "신뢰도 낮음 · 확인 필요"
+    return r
+
+
+class ComparisonTable(unittest.TestCase):
+    """단계 3: 비교표 계산 (손계산과 같아야 함). 합성 자료."""
+
+    def setUp(self):
+        ocr_paths()
+        import tag_compare
+        self.tc = tag_compare
+        self.temp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.temp.cleanup)
+        self.d = Path(self.temp.name)
+
+    def base(self):
+        d = self.d
+        return [tagged(d / "N1.png", 101, "정상"), tagged(d / "N2.png", 104, "정상"),
+                tagged(d / "D1.png", 130, "불량"),
+                tagged(d / "U.png", 999),                                   # no tag: not in the table
+                tagged(d / "X.png", 500, "정상", selected=False)]          # not used: not in the table
+
+    def test_two_normals_one_defect_match_the_hand_calculation(self):
+        out = self.tc.compare(self.base())
+        self.assertTrue(out.ready)
+        (item,) = out.items
+        self.assertEqual((item.label, item.unit), ("높이 1", "nm"))
+        self.assertEqual((item.normal.n, item.defect.n), (2, 1))
+        self.assertAlmostEqual(item.normal.mean, 102.5)                  # (101 + 104) / 2
+        self.assertAlmostEqual(item.defect.mean, 130.0)
+        self.assertAlmostEqual(item.diff, 27.5)                           # 130 − 102.5
+        self.assertAlmostEqual(item.pct, 27.5 / 102.5 * 100)              # +26.83 %
+        self.assertEqual(item.conclusion, "높이 1: 정상 102.5 → 불량 130 nm (+27.5, +26.8%)")
+        self.assertEqual((out.normal_images, out.defect_images), (2, 1))
+        self.assertIn("⚠ 표본 적음: 정상 2장 · 불량 1장 — 경향 참고용입니다", out.badges)
+        for word in ("p값", "p =", "CI", "신뢰구간", "Δ", "유의"):
+            self.assertNotIn(word, " ".join(out.badges + [i.conclusion for i in out.items]))
+
+    def test_values_to_check_are_left_out_and_counted(self):
+        rows = self.base() + [tagged(self.d / "N3.png", 200, "정상", review=True)]
+        out = self.tc.compare(rows)
+        (item,) = out.items
+        self.assertEqual(item.normal.n, 2)
+        self.assertAlmostEqual(item.normal.mean, 102.5)                  # 200 (확인 필요) not in the mean
+        self.assertEqual(item.normal.excluded, 1)
+        self.assertEqual(item.note, "확인 필요 1개 제외")
+        self.assertIn("⚠ 확인 필요 값 1개를 빼고 계산했습니다", out.badges)
+
+    def test_same_panel_pairs_get_their_own_line(self):
+        d = self.d
+        rows = [tagged(d / "N1.png", 101, "정상", "1"), tagged(d / "D1.png", 130, "불량", "1"),
+                tagged(d / "N2.png", 104, "정상", "2"), tagged(d / "D2.png", 135, "불량", "2"),
+                tagged(d / "N3.png", 102, "정상", "3"), tagged(d / "N4.png", 103, "정상", "3"),
+                tagged(d / "D3.png", 140, "불량", "3")]                     # panel 3 is ambiguous: no pair
+        out = self.tc.compare(rows)
+        (item,) = out.items
+        self.assertEqual(item.pairs, 2)
+        self.assertAlmostEqual(item.pair_diff, 30.0)                      # (29 + 31) / 2
+        self.assertEqual(item.pair_line, "같은 패널 쌍 차이 평균 +30 (2쌍)")
+        self.assertIn("⚠ 같은 패널 쌍 2쌍 포함 — 쌍 차이 평균도 함께 보세요", out.badges)
+        self.assertIn("⚠ 패널 3에 정상이 2장입니다 — 쌍 계산에서 뺐습니다", out.badges)
+
+    def test_spread_in_plain_words(self):
+        d = self.d
+
+        def phrase(normal, defect):
+            rows = [tagged(d / f"n{k}.png", v, "정상") for k, v in enumerate(normal)] + \
+                   [tagged(d / f"d{k}.png", v, "불량") for k, v in enumerate(defect)]
+            return self.tc.compare(rows).items[0].spread
+
+        self.assertEqual(phrase([100, 101, 102], [130, 131, 132]), "차이가 뚜렷해요")
+        self.assertEqual(phrase([100, 104, 108, 112], [106, 110, 114, 118]), "차이는 작아요")
+        self.assertEqual(phrase([100, 110, 120], [105, 115, 125]), "겹쳐서 뚜렷하지 않아요")
+        self.assertEqual(phrase([100], [130, 131]), "장수가 적어 퍼짐은 비교하지 않았어요")
+
+    def test_unbalanced_counts_and_no_tags(self):
+        d = self.d
+        rows = [tagged(d / f"n{k}.png", 100 + k, "정상") for k in range(6)] + [tagged(d / "d.png", 130, "불량")]
+        self.assertIn("⚠ 정상·불량 장수 차이가 큽니다 (정상 6장 · 불량 1장)", self.tc.compare(rows).badges)
+        empty = self.tc.compare([tagged(d / "a.png", 1), tagged(d / "b.png", 2, "정상")])
+        self.assertFalse(empty.ready)
+        self.assertEqual(empty.message, "이미지에 [정상]/[불량]을 표시하면 비교표가 자동으로 만들어집니다")
+        self.assertEqual(empty.items, [])
+
+    def test_mixed_units_are_not_averaged(self):
+        d = self.d
+        rows = [tagged(d / "n1.png", 101, "정상"), tagged(d / "n2.png", 0.104, "정상", unit="µm"),
+                tagged(d / "d1.png", 130, "불량")]
+        (item,) = self.tc.compare(rows).items
+        self.assertIsNone(item.diff)
+        self.assertIn("단위", item.conclusion)
+
+
+class ComparisonScreen(unittest.TestCase):
+    """단계 3: 결과 화면 — 결론 한 줄 → 박스플롯 → 대표 이미지 → 상세 표 → 주의 배지."""
+
+    def setUp(self):
+        import tkinter as tk
+        ocr_paths()
+        import compare_view
+        self.cv = compare_view
+        self.temp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.temp.cleanup)
+        d = Path(self.temp.name)
+        self.rows = [tagged(d / "N1.png", 101, "정상"), tagged(d / "N2.png", 104, "정상"),
+                     tagged(d / "D1.png", 130, "불량"), tagged(d / "N3.png", 200, "정상", review=True)]
+        self.root = tk_root()
+        self.addCleanup(self.root.destroy)
+        self.frame = tk.Frame(self.root)
+        self.frame.pack(fill="both", expand=True)
+
+    def test_order_numbers_plot_images_and_badges(self):
+        view = self.cv.ComparisonView(self.frame, self.rows)
+        self.root.update()
+        self.assertEqual(view.section_order(), ["결론", "그래프", "대표 이미지", "상세 표", "주의"])
+        self.assertEqual(view.conclusion_texts(), ["높이 1: 정상 102.5 → 불량 130 nm (+27.5, +26.8%)"])
+        canvas = view.plot
+        self.assertTrue(canvas.find_withtag("normal_point") and canvas.find_withtag("defect_point"))
+        self.assertEqual(len(canvas.find_withtag("normal_point")), 2)     # one dot per image (확인 필요 제외)
+        texts = [canvas.itemcget(i, "text") for i in canvas.find_all() if canvas.type(i) == "text"]
+        self.assertTrue(any("장수가 적어" in t or "뚜렷" in t or "작아요" in t for t in texts), texts)
+        self.assertEqual(len(view.thumbs), 2)                               # 정상 1장 · 불량 1장
+        rows = [view.table.item(i, "values") for i in view.table.get_children()]
+        self.assertIn(("높이 1", "nm", "102.5 (2)", "130 (1)", "+27.5", "+26.8%", "확인 필요 1개 제외"),
+                      [tuple(str(x) for x in r) for r in rows])
+        badges = view.badge_texts()
+        self.assertIn("⚠ 표본 적음: 정상 2장 · 불량 1장 — 경향 참고용입니다", badges)
+        self.assertIn("⚠ 확인 필요 값 1개를 빼고 계산했습니다", badges)
+        shown = " ".join(view.conclusion_texts() + badges + texts)
+        for word in ("p값", "CI", "신뢰구간", "Δ", "유의확률"):
+            self.assertNotIn(word, shown)
+
+    def test_details_fold_when_there_are_many_items(self):
+        view = self.cv.ComparisonView(self.frame, self.rows)
+        self.root.update()
+        self.assertTrue(view.details_open())                                # one item: shown
+        view.toggle_details(); self.root.update()
+        self.assertFalse(view.details_open())
+
+    def test_without_tags_only_the_one_line(self):
+        for r in self.rows:
+            r.tag = ""
+        view = self.cv.ComparisonView(self.frame, self.rows)
+        self.root.update()
+        self.assertEqual(view.conclusion_texts(), ["이미지에 [정상]/[불량]을 표시하면 비교표가 자동으로 만들어집니다"])
+        self.assertIsNone(view.plot)
+
+    def test_the_tool_opens_it(self):
+        import tkinter as tk
+        from unittest.mock import patch
+        import display_measurement_automator_v2 as gui
+        with patch.object(tk.Misc, "wait_window", return_value=None):
+            app = gui.MeasurementAutomatorApp(self.root)
+            self.assertEqual(str(app.compare_button.cget("state")), "disabled")
+            app.events.put(("done", self.rows))
+            app._poll_events()
+            self.assertEqual(str(app.compare_button.cget("state")), "normal")
+            app.compare_button.invoke()
+            self.root.update()
+            self.assertEqual(app.compare_view.conclusion_texts()[0],
+                             "높이 1: 정상 102.5 → 불량 130 nm (+27.5, +26.8%)")
+
+
+class ReviewListFits(unittest.TestCase):
+    """단계 3 (피클 단계 2 메모 V1·V2·V3): 검토 화면 왼쪽 목록."""
+
+    def setUp(self):
+        import tkinter as tk
+        from unittest.mock import patch
+        ocr_paths()
+        import display_measurement_automator_v2 as gui
+        self.temp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.temp.cleanup)
+        d = Path(self.temp.name)
+        rows = [tagged(d / "패널3_정상부_측정_긴파일이름_01.png", 101, "정상", "3"),
+                tagged(d / "패널3_불량부_측정_긴파일이름_02.png", 130, "불량", "3")]
+        self.root = tk.Tk()
+        self.root.geometry("1320x850+0+0")
+        self.addCleanup(self.root.destroy)
+        for target in (patch.object(tk.Misc, "wait_window", return_value=None),):
+            target.start()
+            self.addCleanup(target.stop)
+        self.dialog = gui.ReviewDialog(self.root, rows, None)
+        self.dialog.window.geometry("1280x820+0+0")
+        for _ in range(3):
+            self.root.update()
+
+    def test_v1_file_name_is_seen(self):
+        tree = self.dialog.image_tree
+        box = tree.bbox("0", "file")
+        self.assertTrue(box, "파일명 칸이 목록 밖")
+        x, _y, w, _h = box
+        self.assertLessEqual(x + min(w, 60), tree.winfo_width())             # at least the start of the name shows
+        self.assertTrue(self.dialog.image_xscroll.winfo_ismapped())          # and the rest can be scrolled to
+
+    def test_v2_pair_word_is_whole(self):
+        import tkinter.font as tkfont
+        tree = self.dialog.image_tree
+        font = tkfont.nametofont("TkDefaultFont")
+        try:
+            from tkinter import ttk
+            name = ttk.Style().lookup("Treeview", "font")
+            if name:
+                font = tkfont.nametofont(name) if str(name).startswith("Tk") else tkfont.Font(font=name)
+        except Exception:
+            pass
+        self.assertEqual(tree.set("0", "panel"), "패널 3 · 쌍")
+        self.assertLessEqual(font.measure("패널 99 · 확인") + 12, int(tree.column("panel", "width")))
+
+    def test_v3_help_text_wraps_inside_the_list(self):
+        label = self.dialog.tag_hint_label
+        self.assertLessEqual(int(float(str(label.cget("wraplength")))), label.master.winfo_width())
 
 
 if __name__ == "__main__":
