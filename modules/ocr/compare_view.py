@@ -156,7 +156,7 @@ class ComparisonView:
                 if v is not None and low <= v <= high:
                     canvas.create_line(left, y(v), w - right, y(v), fill=tag_compare.OVER_COLOR, dash=(4, 3),
                                        tags=("spec",))
-                    canvas.create_text(w - right, y(v) - 7, text=f"{word} {tag_compare.num(v)}", anchor="e",
+                    canvas.create_text(w - right, y(v) - 7, text=f"{word} {tag_compare.exact(v)}", anchor="e",
                                        fill=tag_compare.OVER_COLOR, tags=("spec",))
         canvas.create_text(w // 2, h - 18, text=item.spread, font=("맑은 고딕", 11, "bold"), fill="#222222")
 
@@ -292,11 +292,11 @@ class CriterionRow:
         saved = view.store.get(item.label, item.unit)
         if saved is not None:                          # the last criterion for this item on this PC — marked
             self.mode.set(saved.kind)
-            if saved.kind == tag_compare.TOLERANCE:
-                self.value.set(tag_compare.num(saved.tol))
+            if saved.kind == tag_compare.TOLERANCE:              # exactly as saved — never rounded
+                self.value.set(tag_compare.exact(saved.tol))
             else:
-                self.low.set("" if saved.low is None else tag_compare.num(saved.low))
-                self.high.set("" if saved.high is None else tag_compare.num(saved.high))
+                self.low.set("" if saved.low is None else tag_compare.exact(saved.low))
+                self.high.set("" if saved.high is None else tag_compare.exact(saved.high))
             self._recalled = self._snapshot()
         for var in (self.mode, self.value, self.low, self.high):
             var.trace_add("write", lambda *_a: self.apply())

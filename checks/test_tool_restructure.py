@@ -829,6 +829,29 @@ class CriteriaJudgement(unittest.TestCase):
         self.assertEqual(j.level, "none")
         self.assertIn("단위", j.text)
 
+    def test_no_usable_value_no_judgement(self):
+        """다츠 단계 4 검토(73번 ②): 정상 101·불량 130이 둘 다 ‘확인 필요’ — 규격 90~150에 ‘모두 규격 이내 — 정상 OK 0 ·
+        불량 OK 0’과 머리 ‘· 규격 90~150 이내’가 나왔음. 값이 없으면 판정 없음."""
+        d = Path(self.temp.name)
+        (item,) = self.tc.compare([tagged(d / "r1.png", 101, "정상", review=True),
+                                   tagged(d / "r2.png", 130, "불량", review=True)]).items
+        for crit in (self.tc.Criterion.range(90, 150), self.tc.Criterion.tolerance(5)):
+            j = self.tc.judge(item, crit)
+            self.assertEqual((j.level, j.text, j.color), ("none", "판정할 값 없음", self.tc.NONE_COLOR))
+            self.assertEqual(j.ng_rows, [])
+            self.assertNotIn("이내", self.tc.conclusion(item, crit))
+            self.assertNotIn("규격", self.tc.conclusion(item, crit))
+
+    def test_criterion_values_are_kept_exactly(self):
+        """다츠 단계 4 검토(73번 ①): 27.499가 표시·저장 복원에서 27.5로 바뀌면 판정이 뒤집힘."""
+        tc = self.tc
+        self.assertEqual(tc.Criterion.tolerance(27.499).describe(), "±27.499")
+        self.assertEqual(tc.Criterion.range(100.00001, 129.99999).describe(), "100.00001~129.99999")
+        self.assertEqual(tc.exact(20.0), "20")
+        self.assertEqual(tc.exact(27.499), "27.499")
+        self.assertEqual(tc.conclusion(self.item, tc.Criterion.tolerance(27.499)),
+                         "높이 1: 정상 102.5 → 불량 130 nm (+27.5, +26.8%) · 기준 ±27.499 초과")
+
     def test_what_the_user_types(self):
         tc = self.tc
         self.assertEqual(tc.parse_criterion("tolerance", "±0.05"), tc.Criterion.tolerance(0.05))
@@ -944,6 +967,42 @@ class CriteriaScreen(unittest.TestCase):
         _f2, third = self.open()
         self.assertEqual(third.criteria["높이 1"].value.get(), "")             # cleared: none next time
         self.assertEqual(third.criteria["높이 1"].judgement_text(), "기준 없음 — 숫자만 표시")
+
+    def test_reopened_criterion_keeps_its_exact_value(self):
+        """다츠 단계 4 검토(73번 ①): 허용 차이 27.499 → ‘기준 초과 (+0.001 넘음)’. 다시 열면 칸이 27.5가 되어 ‘기준 이내’로
+        뒤집혔음. 두 방식 모두 경계값이 다시 열어도 그대로여야 함."""
+        frame, view = self.open()
+        row = view.criteria["높이 1"]
+        row.mode.set("tolerance"); row.value.set("27.499"); self.root.update()
+        self.assertEqual(row.judgement_text(), "기준 초과 (+0.001 넘음)")
+        frame.destroy()
+        frame, again = self.open()
+        row = again.criteria["높이 1"]
+        self.assertEqual(row.value.get(), "27.499")
+        self.assertEqual(row.judgement_text(), "기준 초과 (+0.001 넘음)")
+        self.assertEqual(row.recalled_text(), "지난번 기준")
+        row.mode.set("range"); row.low.set("100.00001"); row.high.set("129.99999"); self.root.update()
+        self.assertEqual(row.judgement_text(), "규격 밖 1장 — 정상 OK 2 · NG 0 / 불량 OK 0 · NG 1")
+        frame.destroy()
+        _f, third = self.open()
+        row = third.criteria["높이 1"]
+        self.assertEqual((row.low.get(), row.high.get()), ("100.00001", "129.99999"))
+        self.assertEqual(row.judgement_text(), "규격 밖 1장 — 정상 OK 2 · NG 0 / 불량 OK 0 · NG 1")
+
+    def test_no_usable_value_on_screen(self):
+        """다츠 단계 4 검토(73번 ②): 머리·판정·색·NG 버튼이 모두 ‘판정 없음’으로 맞음."""
+        import tkinter as tk
+        d = Path(self.temp.name)
+        self.rows = [tagged(d / "r1.png", 101, "정상", review=True), tagged(d / "r2.png", 130, "불량", review=True)]
+        _f, view = self.open()
+        row = view.criteria["높이 1"]
+        row.mode.set("range"); row.low.set("90"); row.high.set("150"); self.root.update()
+        self.assertEqual(row.judgement_text(), "판정할 값 없음")
+        self.assertEqual(str(row.judgement.cget("foreground")), self.tc.NONE_COLOR)
+        self.assertEqual(str(row.ng_button.cget("state")), "disabled")
+        self.assertNotIn("규격", view.conclusion_texts()[0])
+        table = [tuple(str(x) for x in view.table.item(i, "values")) for i in view.table.get_children()]
+        self.assertEqual(table[0][-1], "판정할 값 없음")
 
     def test_screen_order_stays(self):
         _f, view = self.open()

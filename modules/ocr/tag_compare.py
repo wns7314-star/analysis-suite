@@ -147,6 +147,13 @@ def num(value) -> str:
     return f"{value:.4g}" if value is not None else "—"
 
 
+def exact(value) -> str:
+    """A criterion as the user gave it — never rounded (다츠 단계 4 검토: 27.499 shown and restored as 27.5 turned
+    ‘기준 초과’ into ‘기준 이내’). 20.0 → '20', 27.499 → '27.499'."""
+    text = repr(float(value))
+    return text[:-2] if text.endswith(".0") else text
+
+
 def signed(value) -> str:
     if value is None:
         return "—"
@@ -227,6 +234,7 @@ def compare(results, template=None) -> Comparison:
 
 OK_COLOR, OVER_COLOR, NONE_COLOR = "#1E7B34", "#C0392B", "#777777"
 TOLERANCE, RANGE = "tolerance", "range"
+NO_VALUE = "판정할 값 없음"
 
 
 @dataclass(frozen=True)
@@ -246,10 +254,10 @@ class Criterion:
 
     def describe(self) -> str:
         if self.kind == TOLERANCE:
-            return f"±{num(self.tol)}"
+            return f"±{exact(self.tol)}"
         if self.low is not None and self.high is not None:
-            return f"{num(self.low)}~{num(self.high)}"
-        return f"{num(self.low)} 이상" if self.low is not None else f"{num(self.high)} 이하"
+            return f"{exact(self.low)}~{exact(self.high)}"
+        return f"{exact(self.low)} 이상" if self.low is not None else f"{exact(self.high)} 이하"
 
     def to_json(self) -> dict:
         return {"kind": self.kind, "tol": self.tol, "low": self.low, "high": self.high}
@@ -310,9 +318,12 @@ def judge(item, criterion) -> Judgement:
         return Judgement("none", "기준 없음 — 숫자만 표시", NONE_COLOR)
     if not item.units_ok:
         return Judgement("none", "단위가 섞여 판정하지 않았습니다", NONE_COLOR)
+    if not item.normal.values and not item.defect.values:
+        # every value is to be checked: there is nothing to judge — never ‘이내’ for zero images (다츠 단계 4 검토)
+        return Judgement("none", NO_VALUE, NONE_COLOR)
     if criterion.kind == TOLERANCE:
         if item.diff is None:
-            return Judgement("none", "비교할 값이 없어 판정하지 않았습니다", NONE_COLOR)
+            return Judgement("none", NO_VALUE, NONE_COLOR)
         size = abs(item.diff)
         if size <= criterion.tol * (1 + 1e-9):
             return Judgement("ok", "기준 이내", OK_COLOR)
