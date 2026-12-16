@@ -974,7 +974,8 @@ class ReviewDialog:
 
 
 class MeasurementAutomatorApp:
-    def __init__(self, root: tk.Tk, *, output_dir=None, on_export=None, project_name=None) -> None:
+    def __init__(self, root: tk.Tk, *, output_dir=None, on_export=None, project_name=None, project_dir=None) -> None:
+        self.project_dir = project_dir       # 분석 건 폴더: 1페이지 요약에 두 장 겹쳐 비교 캡처·EDS 한 줄을 넣을 때
         self.output_dir = output_dir
         self.project_name = project_name
         self.on_export = on_export
@@ -1375,12 +1376,52 @@ class MeasurementAutomatorApp:
             window.title("정상·불량 비교")
             window.geometry("1000x820")
             self.compare_view = ComparisonView(window, self.results, self.template, on_close=window.destroy,
-                                               criteria_file=default_criteria_file())
+                                               criteria_file=default_criteria_file(), on_summary=self._save_summary)
         else:
             from suite.panels import detail_page
             page = detail_page(self.root, "정상·불량 비교")
             self.compare_view = ComparisonView(page, self.results, self.template, on_close=page.destroy,
-                                               criteria_file=default_criteria_file())
+                                               criteria_file=default_criteria_file(), on_summary=self._save_summary)
+
+    def _save_summary(self, view) -> None:
+        """[1페이지 요약]: A4 한 장 HTML을 결과 폴더에 저장하고 연다 (허브 결과 목록에도 등록)."""
+        import datetime
+        import one_page
+        capture, eds = None, ""
+        if self.project_dir:
+            try:
+                from suite import case_results
+                from suite.core import Project
+                capture, eds = case_results.one_page_extras(Project(self.project_dir))
+            except Exception:
+                capture, eds = None, ""
+        now = datetime.datetime.now()
+        try:
+            text = one_page.build(view.summary_data(), title=self.project_name or "정상·불량 비교",
+                                  date=now.strftime("%Y-%m-%d %H:%M"), capture=capture, eds=eds)
+            if self.output_dir:
+                folder = Path(self.output_dir)
+                folder.mkdir(parents=True, exist_ok=True)
+                path = folder / f"1페이지요약_{now:%Y%m%d_%H%M%S}.html"
+                k = 2
+                while path.exists():
+                    path = folder / f"1페이지요약_{now:%Y%m%d_%H%M%S}_{k}.html"
+                    k += 1
+            else:
+                chosen = filedialog.asksaveasfilename(parent=self.root, title="1페이지 요약 저장",
+                                                      defaultextension=".html", filetypes=[("HTML", "*.html")],
+                                                      initialfile=f"1페이지요약_{now:%Y%m%d_%H%M%S}.html")
+                if not chosen:
+                    return
+                path = Path(chosen)
+            path.write_text(text, "utf-8")
+        except Exception as exc:
+            messagebox.showerror("1페이지 요약 저장 실패", str(exc), parent=self.root)
+            return
+        if self.on_export:
+            self.on_export(path)
+        self.status_var.set(f"1페이지 요약 저장 · {path}")
+        open_path(path)
 
     def _load_template(self) -> None:
         selected = filedialog.askopenfilename(

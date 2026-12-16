@@ -19,7 +19,7 @@ MUTED, WARN = "#555555", "#B54708"
 
 
 class ComparisonView:
-    def __init__(self, parent, results, template=None, on_close=None, criteria_file=None):
+    def __init__(self, parent, results, template=None, on_close=None, criteria_file=None, on_summary=None):
         self.results = results
         self.result = tag_compare.compare(results, template)
         # criteria_file=None: nothing remembered (checks); the tool passes this PC's file
@@ -36,10 +36,15 @@ class ComparisonView:
         outer = ttk.Frame(parent)
         outer.pack(fill="both", expand=True)
         self.frame = outer
+        top = ttk.Frame(outer, padding=(12, 8, 12, 0))
+        top.pack(fill="x")
         if on_close is not None:
-            top = ttk.Frame(outer, padding=(12, 8, 12, 0))
-            top.pack(fill="x")
             ttk.Button(top, text="닫기", command=on_close).pack(side="right")
+        # A4 한 장 요약 (단계 6): 결론·비교표·대표 이미지·주의 — 지금 화면의 기준 그대로
+        self.summary_button = ttk.Button(top, text="1페이지 요약",
+                                         command=lambda: on_summary(self) if on_summary else None,
+                                         state="normal" if self.result.ready and on_summary else "disabled")
+        self.summary_button.pack(side="right", padx=(0, 8))
         # scrolls when the window is short; everything lines up on one left edge
         canvas = tk.Canvas(outer, highlightthickness=0)
         bar = ttk.Scrollbar(outer, orient="vertical", command=canvas.yview)
@@ -237,6 +242,12 @@ class ComparisonView:
             self._badges.append(label)
 
     # ------------------------------------------------------------ for checks and the tool
+
+    def summary_data(self) -> dict:
+        """1페이지 요약·기록과 같은 구조(tag_compare.record) — 지금 화면에 넣은 기준 그대로."""
+        rows = self.criteria
+        return tag_compare.record(self.result, self.results,
+                                  lambda item: rows[item.label].current if item.label in rows else None)
 
     def section_order(self):
         return [frame.section_name for frame in sorted(self._sections, key=lambda f: f.winfo_y())]

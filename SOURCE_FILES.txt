@@ -91,6 +91,7 @@ modules/ocr/guide.json
 modules/ocr/image_tags.py
 modules/ocr/measurement_ocr_v2.py
 modules/ocr/module.json
+modules/ocr/one_page.py
 modules/ocr/tag_compare.py
 modules/ocr/tests/benchmark_120_points.py
 modules/ocr/tests/benchmark_batch.py

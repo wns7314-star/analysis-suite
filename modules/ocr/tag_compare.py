@@ -635,6 +635,8 @@ def record(result, results, criteria=None, excel=None) -> dict:
         "normal_images": result.normal_images, "defect_images": result.defect_images,
         "tags": [{"file": r.path.name, "tag": r.tag, "panel": getattr(r, "panel", "") or ""} for r in used],
         "items": items, "badges": list(result.badges),
+        "representative": {side: str(results[i].path) for side, i in zip(("normal", "defect"), result.representative)
+                           if i is not None},
         "conclusions": [x["conclusion"] for x in items],
         "headline": headline(result, criteria),
         "notes": calculation_notes(result),

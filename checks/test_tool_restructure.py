@@ -13,6 +13,9 @@
 단계 5 Excel·기록·허브: 태그를 단 Excel에는 ‘정상·불량 비교표’ 시트(화면 비교표와 같은 수치 — 확정값, 결론·주의·비고)와
 막대그래프(정상 vs 불량 평균)가 있고, 태그가 없으면 시트도 기록도 없다(지금과 같음). 저장하면 비교표기록.json이 남고
 허브 요약에 그 결론 한 줄, 결과 목록에서 열 수 있다. 구 그룹비교기록이 있는 건은 기존 결론 유지, 둘 다 있으면 최신이 대표.
+단계 6 1페이지 요약: 비교 화면의 [1페이지 요약] 한 번으로 A4 한 장 HTML — 제목·날짜, 결론(기준 초과 강조), 비교표
+축소판(화면과 같은 수치), 대표 이미지(정상 1·불량 1, 두 장 겹쳐 비교 캡처가 있으면 그것), 주의 배지, EDS 비교가 있으면
+성분 차이 한 줄. 통합보고서(Excel)·PPT에도 같은 내용의 비교표 섹션.
 """
 import json
 import os
@@ -1400,6 +1403,279 @@ class HubComparisonTable(unittest.TestCase):
         (folder / "비교표기록.json").write_text("{깨짐", "utf-8")
         self.assertEqual(case_results.table_records(self.case), [])
         self.assertFalse(case_results.case_status(self.case)["comparison"]["done"])
+
+
+
+# ---------------------------------------------------------------- 단계 6: 1페이지 요약 · 통합보고서·PPT 비교표 섹션
+
+def html_table(html):
+    """The summary's comparison table: [[cells]] of each body row, tags stripped."""
+    import re
+    body = re.search(r'<table class="table">(.*?)</table>', html, re.S).group(1)
+    rows = []
+    for tr in re.findall(r"<tr[^>]*>(.*?)</tr>", body, re.S):
+        cells = [re.sub(r"<[^>]+>", "", c).strip() for c in re.findall(r"<t[dh][^>]*>(.*?)</t[dh]>", tr, re.S)]
+        rows.append([c.replace("&amp;", "&").replace("&lt;", "<").replace("&gt;", ">") for c in cells])
+    return rows
+
+
+class OnePageSummary(unittest.TestCase):
+    """단계 6: 버튼 한 번으로 A4 한 장 — 결론·비교표·대표 이미지·주의 배지, 기준 초과 항목 강조."""
+
+    def setUp(self):
+        ocr_paths()
+        import tag_compare
+        import one_page
+        self.tc, self.op = tag_compare, one_page
+        self.temp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.temp.cleanup)
+        self.d = Path(self.temp.name)
+
+    def two_items(self):
+        """높이 1 (기준 ±20 → 초과) · 폭 1 (기준 ±50 → 이내)."""
+        from measurement_ocr_v2 import MeasurementDetection, Box
+        rows = stage5_rows(self.d)
+        for k, r in enumerate(rows):
+            r.detections.append(MeasurementDetection(f"{r.path.stem}-2", Box(100, 100, 80, 20), 1000, 800, order=2,
+                                                     value_text=f"{200 + k * 3:g}", unit="nm", confidence=.99))
+        return rows
+
+    def criteria(self):
+        store = self.tc.CriteriaStore(self.d / "기준.json")
+        store.set("높이 1", "nm", self.tc.Criterion.tolerance(20))
+        return store
+
+    def data(self, rows=None, store=None):
+        rows = rows if rows is not None else self.two_items()
+        result = self.tc.compare(rows)
+        return self.tc.record(result, rows, self.tc.criteria_for(store))
+
+    def test_one_a4_page_in_order(self):
+        import re
+        rows = self.two_items()
+        html = self.op.build(self.data(rows, self.criteria()), title="시료 A #001", date="2026-12-16")
+        self.assertIn("@page { size: A4", html)
+        self.assertIn("<h1>시료 A #001</h1>", html)
+        self.assertIn("2026-12-16", html)
+        order = [html.index(f'class="{c}"') for c in ("conclusions", "table", "pictures", "badges")]
+        self.assertEqual(order, sorted(order))                         # 결론 → 표 → 대표 이미지 → 주의
+        self.assertEqual(len(re.findall(r'<img src="data:image/', html)), 2)   # 한 파일에 담김, 정상 1 · 불량 1
+        self.assertIn("정상 · N1.png", html)
+        self.assertIn("불량 · D1.png", html)
+        self.assertIn("확인 필요 값 1개를 빼고 계산했습니다", html)
+        words = re.sub(r'src="data:image/[^"]+"', "", html)
+        for word in ("p값", "신뢰구간", "Δ", "CI"):
+            self.assertNotIn(word, words)
+
+    def test_over_items_stand_out(self):
+        import re
+        html = self.op.build(self.data(store=self.criteria()), title="A", date="2026-12-16")
+        lines = re.findall(r'<li class="(over|plain)">(.*?)</li>', html, re.S)
+        self.assertEqual([c for c, _t in lines], ["over", "plain"])
+        self.assertIn("기준 ±20 초과", lines[0][1])
+        self.assertIn("기준 초과", lines[0][1].split("</b>")[0])           # 머리에 굵게 ‘기준 초과’ 표시
+        table = html_table(html)
+        self.assertIn('class="over"', html.split('<table class="table">')[1].split("</tr>")[1])   # 표의 그 줄도
+        self.assertEqual(table[0], ["항목", "정상 평균 (장)", "불량 평균 (장)", "차이 (불량−정상)", "변화율", "기준", "판정"])
+
+    def test_numbers_equal_the_screen(self):
+        import tkinter as tk
+        import compare_view
+        rows = self.two_items()
+        store = self.d / "기준.json"
+        self.criteria()
+        root = tk_root()
+        try:
+            frame = tk.Frame(root)
+            frame.pack(fill="both", expand=True)
+            view = compare_view.ComparisonView(frame, rows, criteria_file=store)
+            root.update()
+            screen = [tuple(str(x) for x in view.table.item(i, "values")) for i in view.table.get_children()]
+            html = self.op.build(view.summary_data(), title="A", date="2026-12-16")
+            conclusions = view.conclusion_texts()
+        finally:
+            root.destroy()
+        expect = [[r[0].strip(), r[2], r[3], r[4], r[5], r[7], r[8]] for r in screen]
+        self.assertEqual(html_table(html)[1:], expect)
+        for line in conclusions:
+            self.assertIn(line, html)
+
+    def test_overlay_capture_replaces_the_pair_and_eds_line(self):
+        import re
+        cap = self.d / "나란히.png"
+        from PIL import Image
+        Image.new("RGB", (1600, 600), (90, 90, 90)).save(cap)
+        html = self.op.build(self.data(), title="A", date="2026-12-16",
+                             capture=("같은 위치 두 장 비교 · N1.png / D1.png", cap),
+                             eds="EDS 성분 비교 · 가장 큰 변화 Cu +3.20%p (불량부 D1)")
+        self.assertEqual(len(re.findall(r'<img src="data:image/', html)), 1)
+        self.assertIn("같은 위치 두 장 비교 · N1.png / D1.png", html)
+        self.assertNotIn("정상 · N1.png", html)
+        self.assertIn('class="eds"', html)
+        self.assertIn("가장 큰 변화 Cu +3.20%p", html)
+
+    def test_big_pictures_are_made_small(self):
+        import base64
+        import io
+        import re
+        from PIL import Image
+        rows = self.two_items()
+        Image.new("RGB", (4000, 3000), (120, 120, 120)).save(rows[0].path)
+        html = self.op.build(self.data(rows), title="A", date="2026-12-16")
+        first = re.search(r'<img src="data:image/(?:png|jpeg);base64,([^"]+)"', html).group(1)
+        with Image.open(io.BytesIO(base64.b64decode(first))) as im:
+            self.assertLessEqual(max(im.size), 900)
+
+    def test_missing_picture_is_said_not_hidden(self):
+        rows = self.two_items()
+        data = self.data(rows)
+        rows[0].path.unlink()
+        html = self.op.build(data, title="A", date="2026-12-16")
+        self.assertIn("이미지를 열 수 없음 · N1.png", html)
+
+    def test_text_is_escaped(self):
+        html = self.op.build(self.data(), title="<b>A & B</b>", date="2026-12-16")
+        self.assertIn("<h1>&lt;b&gt;A &amp; B&lt;/b&gt;</h1>", html)
+        self.assertNotIn("<b>A & B</b>", html)
+
+
+    def test_guide_tells_about_the_summary(self):
+        guide = json.loads((ROOT / "modules" / "ocr" / "guide.json").read_text("utf-8"))
+        text = json.dumps(guide["steps"], ensure_ascii=False)
+        self.assertIn("[1페이지 요약]", text)
+        self.assertIn("A4 한 장", text)
+
+
+class OnePageButton(unittest.TestCase):
+    """단계 6: 비교 화면의 [1페이지 요약] — 저장·열기·허브 결과 등록, 분석 건이면 겹쳐 비교 캡처·EDS 한 줄도."""
+
+    def setUp(self):
+        ocr_paths()
+        self.temp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.temp.cleanup)
+        self.d = Path(self.temp.name)
+
+    def test_button_on_the_comparison_screen(self):
+        import tkinter as tk
+        import compare_view
+        asked = []
+        root = tk_root()
+        try:
+            frame = tk.Frame(root)
+            frame.pack(fill="both", expand=True)
+            view = compare_view.ComparisonView(frame, stage5_rows(self.d), on_summary=asked.append)
+            root.update()
+            self.assertEqual(view.summary_button.cget("text"), "1페이지 요약")
+            self.assertEqual(str(view.summary_button.cget("state")), "normal")
+            view.summary_button.invoke()
+            self.assertEqual(asked, [view])
+            empty = compare_view.ComparisonView(tk.Frame(root), [tagged(self.d / "u.png", 1)], on_summary=asked.append)
+            self.assertEqual(str(empty.summary_button.cget("state")), "disabled")    # 태그가 없으면 꺼짐
+        finally:
+            root.destroy()
+
+    def test_the_tool_saves_opens_and_registers_it(self):
+        import json as _json
+        import tkinter as tk
+        from unittest.mock import patch
+        import display_measurement_automator_v2 as gui
+        from suite.core import Project
+        case = Project.create(self.d, "시료 B")
+        out = case.output_dir("ocr")
+        img = self.d / "img"; img.mkdir()
+        # 같은 분석 건의 두 장 겹쳐 비교 캡처와 EDS 비교 결과
+        ov = case.output_dir("comparison") / "20261216_100000"; ov.mkdir()
+        from PIL import Image
+        Image.new("RGB", (800, 300), (60, 60, 60)).save(ov / "나란히.png")
+        (ov / "겹쳐비교기록.json").write_text(_json.dumps({"kind": "overlay", "a": {"file": "N1.png"},
+                                                         "b": {"file": "D1.png"}}), "utf-8")
+        (case.output_dir("eds") / "eds_comparison.json").write_text(_json.dumps({"comparisons": [
+            {"sample_id": "D1", "rows": [{"element": "Cu", "presence": "both", "mass": {"delta": 3.2}}]}]}), "utf-8")
+        saved = []
+        root = tk_root()
+        try:
+            app = gui.MeasurementAutomatorApp(root, output_dir=out, on_export=saved.append, project_name="시료 B",
+                                              project_dir=case.folder)
+            app.results = stage5_rows(img)
+            with patch.object(gui, "default_criteria_file", return_value=self.d / "기준.json"), \
+                    patch.object(gui, "open_path") as opened:
+                app._open_compare()
+                root.update()
+                app.compare_view.summary_button.invoke()
+            (path,) = [Path(p) for p in saved]
+            self.assertEqual(path.parent, out)
+            self.assertTrue(path.name.startswith("1페이지요약_") and path.suffix == ".html")
+            opened.assert_called_once_with(path)
+            html = path.read_text("utf-8")
+            self.assertIn("<h1>시료 B</h1>", html)
+            self.assertIn("같은 위치 두 장 비교", html)                       # 겹쳐 비교 캡처가 대표 이미지
+            self.assertIn("Cu +3.20%p", html)                                 # EDS 성분 차이 한 줄
+            self.assertIn("1페이지 요약", app.status_var.get())
+        finally:
+            root.destroy()
+
+
+class ReportTableSection(unittest.TestCase):
+    """단계 6: 통합보고서(Excel)·PPT에 비교표 섹션 — 비교표 기록의 결론·표·주의 그대로. 기록이 없으면 섹션 없음."""
+
+    def setUp(self):
+        ocr_paths()
+        from suite.core import Project
+        self.temp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.temp.cleanup)
+        self.case = Project.create(self.temp.name, "보고서")
+        self.img = Path(self.temp.name) / "img"
+        self.img.mkdir()
+
+    def save_table(self):
+        import tag_compare as tc
+        from measurement_ocr_v2 import export_excel
+        store = tc.CriteriaStore(Path(self.temp.name) / "기준.json")
+        store.set("높이 1", "nm", tc.Criterion.tolerance(20))
+        return export_excel(stage5_rows(self.img), self.case.output_dir("ocr") / "측정값.xlsx", overwrite=True,
+                            criteria=store)
+
+    def test_excel_report_has_the_table(self):
+        from openpyxl import load_workbook
+        from suite import case_results
+        self.save_table()
+        book = load_workbook(case_results.build_report(self.case))
+        self.assertIn("정상·불량 비교표", book.sheetnames)
+        texts = [str(v) for row in book["정상·불량 비교표"].iter_rows(values_only=True) for v in row if v is not None]
+        self.assertIn("높이 1: 정상 102.5 → 불량 130 nm (+27.5, +26.8%) · 기준 ±20 초과", " ".join(texts))
+        self.assertIn("기준 초과 (+7.5 넘음)", texts)
+        self.assertIn("102.5 (2)", texts)
+        self.assertTrue(any("확인 필요 값 1개" in t for t in texts))
+
+    def test_pptx_has_the_table(self):
+        from pptx import Presentation
+        from suite import case_pptx
+        self.save_table()
+        deck = Presentation(case_pptx.build_pptx(self.case))
+        slides = []
+        for slide in deck.slides:
+            parts = []
+            for shape in slide.shapes:
+                if shape.has_text_frame:
+                    parts.append(shape.text_frame.text)
+                if getattr(shape, "has_table", False) and shape.has_table:
+                    parts += [c.text for r in shape.table.rows for c in r.cells]
+            slides.append(" | ".join(parts))
+        (text,) = [t for t in slides if "정상·불량 비교표" in t]
+        self.assertIn("기준 ±20 초과", text)
+        self.assertIn("기준 초과 (+7.5 넘음)", text)
+        self.assertIn("102.5 (2)", text)
+        self.assertIn("확인 필요 값 1개", text)
+
+    def test_no_record_no_section(self):
+        from openpyxl import load_workbook
+        from pptx import Presentation
+        from suite import case_pptx, case_results
+        book = load_workbook(case_results.build_report(self.case))
+        self.assertNotIn("정상·불량 비교표", book.sheetnames)
+        deck = Presentation(case_pptx.build_pptx(self.case))
+        self.assertFalse(any("정상·불량 비교표" in shape.text_frame.text for s in deck.slides for shape in s.shapes
+                             if shape.has_text_frame))
 
 
 if __name__ == "__main__":

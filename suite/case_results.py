@@ -531,6 +531,33 @@ def table_records(project):
     return out
 
 
+def one_page():
+    return _module("one_page", "ocr")
+
+
+TABLE_TITLE = "정상·불량 비교표"
+
+
+def one_page_extras(project):
+    """1페이지 요약의 대표 이미지·EDS 한 줄 (시안 5절): (capture, eds).
+    capture = (설명, 그림) — 가장 최근 두 장 겹쳐 비교의 캡처(나란히 그림)가 있으면, 없으면 None.
+    eds = EDS 비교 결과(불량부 비교)가 있으면 성분 차이 한 줄, 없으면 ''."""
+    capture = None
+    overlays = overlay_records(project)
+    if overlays:
+        rec = overlays[-1]
+        picture = rec["_folder"] / "나란히.png"
+        if picture.is_file():
+            roles = overlay_roles(rec)
+            capture = (f"{roles['title']} · {(rec.get('a') or {}).get('file', '')} / "
+                       f"{(rec.get('b') or {}).get('file', '')}", picture)
+    eds = ""
+    comparisons = [d for d in eds_records(project) if "comparisons" in d]
+    if comparisons:
+        eds = "EDS 성분 비교 · " + eds_summary(comparisons[-1])
+    return capture, eds
+
+
 def representative_group(groups):
     """The record that speaks for the many-image comparison: the newest confirmed verdict; an observation record
     (‘관찰값만 저장’, no verdict) only when there is no confirmed one — a later observation never hides a verdict."""
@@ -1150,6 +1177,42 @@ def build_report(project, titles=None, purpose=None):
                 if picture.is_file():
                     c.write(r_i + 1, 0, "최근 비교 이미지", h2)
                     c.insert_image(r_i + 2, 0, str(picture), {"x_scale": 0.55, "y_scale": 0.55})
+
+            # 5a. 정상·불량 비교표 (측정값 자동 읽기의 태그 비교, 단계 6): 1페이지 요약과 같은 결론·표·주의
+            tables = table_records(project)
+            if tables:
+                rec = tables[-1]
+                t = book.add_worksheet(TABLE_TITLE)
+                t.set_column(0, 0, 22)
+                t.set_column(1, 4, 15)
+                t.set_column(5, 5, 12)
+                t.set_column(6, 6, 42)
+                t.write(0, 0, f"{TABLE_TITLE} (차이 = 불량 − 정상) · 정상 {rec.get('normal_images', 0)}장 · "
+                              f"불량 {rec.get('defect_images', 0)}장", h2)
+                over_f = book.add_format({"bold": True, "font_color": "#C0392B", "text_wrap": True})
+                r_i = 1
+                for item in rec.get("items") or []:
+                    over = (item.get("judgement") or {}).get("level") == "over"
+                    t.write(r_i, 0, ("[기준 초과] " if over else "") + item.get("conclusion", ""),
+                            over_f if over else book.add_format({"bold": True}))
+                    r_i += 1
+                r_i += 1
+                for col, name in enumerate(one_page().HEADS):
+                    t.write(r_i, col, name, head)
+                r_i += 1
+                over_cell = book.add_format({"border": 1, "text_wrap": True, "bold": True, "font_color": "#C0392B"})
+                for level, cells in one_page().table(rec):
+                    for col, v in enumerate(cells):
+                        t.write_string(r_i, col, v, over_cell if level == "over" else cell)
+                    r_i += 1
+                r_i += 1
+                for line in rec.get("badges") or []:
+                    t.write(r_i, 0, line, book.add_format({"font_color": "#B54708"}))
+                    r_i += 1
+                for line in rec.get("notes") or []:
+                    t.write(r_i, 0, line, note)
+                    r_i += 1
+                _print_setup(t, 1)
 
             # 5c. two images of the same place
             overlays = overlay_records(project)
