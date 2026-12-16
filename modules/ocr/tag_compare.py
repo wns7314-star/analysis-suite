@@ -12,8 +12,11 @@
 from __future__ import annotations
 
 import copy
+import json
+import os
 import statistics
 from dataclasses import dataclass, field
+from pathlib import Path
 
 import image_tags
 from measurement_ocr_v2 import _column_units, assign_export_columns, changed_originals
@@ -213,3 +216,178 @@ def compare(results, template=None) -> Comparison:
     pairs = image_tags.pairs(results)
     representative = next(iter(pairs.values())) if pairs else (normal_rows[0], defect_rows[0])
     return Comparison(items, n, d, badges, representative)
+
+
+# ---------------------------------------------------------------- 단계 4: 기준 입력·판정 (시안 3절, 9절 3·4)
+#
+# 기준은 사용자가 그때그때 넣는다(고정값 없음). 두 방식:
+#   허용 차이 ±  — 차이(불량 − 정상)의 크기가 허용 차이 안이면 ‘기준 이내’, 넘으면 ‘기준 초과 (+x 넘음)’
+#   규격 하한/상한 — 이미지 한 장 한 장의 값이 범위 안(OK)인지 밖(NG)인지, 정상·불량 각각 장수
+# 기준이 없으면 판정하지 않는다(숫자만). 색만으로 구분하지 않고 문구를 함께 쓴다.
+
+OK_COLOR, OVER_COLOR, NONE_COLOR = "#1E7B34", "#C0392B", "#777777"
+TOLERANCE, RANGE = "tolerance", "range"
+
+
+@dataclass(frozen=True)
+class Criterion:
+    kind: str
+    tol: float | None = None
+    low: float | None = None
+    high: float | None = None
+
+    @classmethod
+    def tolerance(cls, value):
+        return cls(TOLERANCE, tol=float(value))
+
+    @classmethod
+    def range(cls, low, high):
+        return cls(RANGE, low=None if low is None else float(low), high=None if high is None else float(high))
+
+    def describe(self) -> str:
+        if self.kind == TOLERANCE:
+            return f"±{num(self.tol)}"
+        if self.low is not None and self.high is not None:
+            return f"{num(self.low)}~{num(self.high)}"
+        return f"{num(self.low)} 이상" if self.low is not None else f"{num(self.high)} 이하"
+
+    def to_json(self) -> dict:
+        return {"kind": self.kind, "tol": self.tol, "low": self.low, "high": self.high}
+
+    @classmethod
+    def from_json(cls, data):
+        try:
+            if data.get("kind") == TOLERANCE and data.get("tol"):
+                return cls.tolerance(data["tol"])
+            if data.get("kind") == RANGE and (data.get("low") is not None or data.get("high") is not None):
+                return cls.range(data.get("low"), data.get("high"))
+        except (TypeError, ValueError, AttributeError):
+            pass
+        return None
+
+
+@dataclass
+class Judgement:
+    level: str                     # 'ok' · 'over' · 'none'
+    text: str
+    color: str
+    normal_ok: int = 0
+    normal_ng: int = 0
+    defect_ok: int = 0
+    defect_ng: int = 0
+    ng_rows: list = field(default_factory=list)
+
+
+def _number(text):
+    text = str(text if text is not None else "").strip().replace("±", "").replace("+-", "").replace(",", "")
+    if not text:
+        return None
+    try:
+        return float(text)
+    except ValueError:
+        raise ValueError("기준은 숫자로 적으세요") from None
+
+
+def parse_criterion(mode, first="", second=""):
+    """사용자가 적은 칸 → Criterion | None(비어 있음). 숫자가 아니거나 맞지 않으면 ValueError(그대로 화면에 보임)."""
+    if mode == TOLERANCE:
+        value = _number(first)
+        if value is None:
+            return None
+        if value <= 0:
+            raise ValueError("허용 차이는 0보다 큰 숫자로 적으세요")
+        return Criterion.tolerance(value)
+    low, high = _number(first), _number(second)
+    if low is None and high is None:
+        return None
+    if low is not None and high is not None and low > high:
+        raise ValueError("하한이 상한보다 큽니다 — 두 칸을 확인하세요")
+    return Criterion.range(low, high)
+
+
+def judge(item, criterion) -> Judgement:
+    if criterion is None:
+        return Judgement("none", "기준 없음 — 숫자만 표시", NONE_COLOR)
+    if not item.units_ok:
+        return Judgement("none", "단위가 섞여 판정하지 않았습니다", NONE_COLOR)
+    if criterion.kind == TOLERANCE:
+        if item.diff is None:
+            return Judgement("none", "비교할 값이 없어 판정하지 않았습니다", NONE_COLOR)
+        size = abs(item.diff)
+        if size <= criterion.tol * (1 + 1e-9):
+            return Judgement("ok", "기준 이내", OK_COLOR)
+        excess = (size - criterion.tol) * (1 if item.diff > 0 else -1)
+        return Judgement("over", f"기준 초과 ({signed(excess)} 넘음)", OVER_COLOR)
+
+    def inside(v):
+        return ((criterion.low is None or v >= criterion.low - 1e-12) and
+                (criterion.high is None or v <= criterion.high + 1e-12))
+
+    counts = {}
+    ng_rows = []
+    for name, side in (("normal", item.normal), ("defect", item.defect)):
+        ok = [i for i, v in side.values if inside(v)]
+        ng = [i for i, v in side.values if not inside(v)]
+        counts[name] = (len(ok), len(ng))
+        ng_rows += ng
+    (nok, nng), (dok, dng) = counts["normal"], counts["defect"]
+    if ng_rows:
+        text = f"규격 밖 {len(ng_rows)}장 — 정상 OK {nok} · NG {nng} / 불량 OK {dok} · NG {dng}"
+        return Judgement("over", text, OVER_COLOR, nok, nng, dok, dng, ng_rows)
+    return Judgement("ok", f"모두 규격 이내 — 정상 OK {nok} · 불량 OK {dok}", OK_COLOR, nok, nng, dok, dng)
+
+
+def conclusion(item, criterion=None) -> str:
+    """숫자 먼저, 기준이 있을 때만 판정을 뒤에: ‘… (+27.5, +26.8%) · 기준 ±20 초과’."""
+    text = item.conclusion
+    j = judge(item, criterion)
+    if criterion is None or j.level == "none":
+        return text
+    if criterion.kind == TOLERANCE:
+        return f"{text} · 기준 {criterion.describe()} {'이내' if j.level == 'ok' else '초과'}"
+    ng = len(j.ng_rows)
+    return f"{text} · 규격 {criterion.describe()} {'밖 %d장' % ng if ng else '이내'}"
+
+
+class CriteriaStore:
+    """지난 기준 — 이 PC 전체에서 항목명 + 단위별로 기억 (시안 9절 4). 지우면 다음에도 기준 없음."""
+
+    def __init__(self, path):
+        self.path = Path(path) if path else None
+        self.data = {}
+        if self.path is not None:
+            try:
+                raw = json.loads(self.path.read_text("utf-8"))
+                if raw.get("schema") == 1 and isinstance(raw.get("criteria"), dict):
+                    self.data = raw["criteria"]
+            except (OSError, ValueError, AttributeError):
+                self.data = {}
+
+    @staticmethod
+    def key(label, unit):
+        return f"{label}|{unit}"
+
+    def get(self, label, unit):
+        saved = self.data.get(self.key(label, unit))
+        return Criterion.from_json(saved) if saved else None
+
+    def set(self, label, unit, criterion):
+        key = self.key(label, unit)
+        if criterion is None:
+            self.data.pop(key, None)
+        else:
+            self.data[key] = criterion.to_json()
+        if self.path is None:
+            return
+        self.path.parent.mkdir(parents=True, exist_ok=True)
+        temp = self.path.with_suffix(".tmp")
+        temp.write_text(json.dumps({"schema": 1, "criteria": self.data}, ensure_ascii=False, indent=2), "utf-8")
+        os.replace(temp, self.path)
+
+
+def default_criteria_file():
+    try:
+        from suite.core import user_dir
+        return user_dir() / "비교표_기준.json"
+    except Exception:
+        return None

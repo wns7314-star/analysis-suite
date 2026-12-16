@@ -1309,7 +1309,8 @@ from test_ux_p0 import PairDefaults, InstrumentLabels, ExternalResults, GroupScr
 # 2026-12-14 회사 PC 테스트 후기 버그 수정: Excel 열 · 소수점 · EDS 저장/이력 · 도움말
 from test_pc_bugfixes import ExcelColumns, DecimalPoint, SaveWhere, HistoryOpens, GuideWording  # noqa: E402
 from test_tool_restructure import MenuRestructure, TagRules, ReviewScreenTags, TagsSavedAndRestored, PairScreenTidy, \
-    ComparisonTable, ComparisonScreen, ReviewListFits
+    ComparisonTable, ComparisonScreen, ReviewListFits, \
+    CriteriaJudgement, CriteriaMemory, CriteriaScreen
 from test_user_flow import Verdicts, CaseResults, HubFlow, NoReferenceCycles, Warmup
 
 if __name__=='__main__':

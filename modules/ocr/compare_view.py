@@ -2,6 +2,8 @@
 
 한 화면 한 목적, 글보다 그림 먼저 (시안 원칙 5·6, 쥬드 승인 결과화면 예시안):
 결론 한 줄 → 박스플롯 → 대표 이미지 → 상세 표(접힌 채 시작, [펼치기]) → 주의 배지.
+단계 4: 결론 줄마다 기준 칸(허용 차이 ± / 규격 하한~상한). 넣으면 바로 판정(색 + 문구), 비우면 숫자만.
+지난 기준은 이 PC에 항목명+단위로 기억되어 ‘지난번 기준’ 표시와 함께 불러와진다.
 전문 용어(p·신뢰구간·Δ)는 화면에 내보내지 않는다.
 """
 from __future__ import annotations
@@ -17,9 +19,13 @@ MUTED, WARN = "#555555", "#B54708"
 
 
 class ComparisonView:
-    def __init__(self, parent, results, template=None, on_close=None):
+    def __init__(self, parent, results, template=None, on_close=None, criteria_file=None):
         self.results = results
         self.result = tag_compare.compare(results, template)
+        # criteria_file=None: nothing remembered (checks); the tool passes this PC's file
+        self.store = tag_compare.CriteriaStore(criteria_file)
+        self.criteria = {}
+        self._rows = {}
         self.plot = None
         self.thumbs = []
         self.table = None
@@ -67,10 +73,13 @@ class ComparisonView:
     def _build_conclusion(self):
         box = self._section("결론")
         lines = [item.conclusion for item in self.result.items] if self.result.ready else [self.result.message]
-        for text in lines:
+        items = self.result.items if self.result.ready else [None]
+        for text, item in zip(lines, items):
             label = ttk.Label(box, text=text, font=("맑은 고딕", 12, "bold"), wraplength=900, justify="left")
-            label.pack(anchor="w", pady=1)
+            label.pack(anchor="w", pady=(4, 1))
             self._conclusions.append(label)
+            if item is not None:
+                self.criteria[item.label] = CriterionRow(self, box, item, label)
         if self.result.ready:
             ttk.Label(box, text=f"정상 {self.result.normal_images}장 · 불량 {self.result.defect_images}장 기준",
                       foreground=MUTED).pack(anchor="w", pady=(2, 0))
@@ -88,6 +97,16 @@ class ComparisonView:
                               highlightbackground="#DDDDDD")
         self.plot.pack(anchor="w")
         self.draw_plot()
+
+    def criterion_changed(self, row):
+        """A criterion was typed: the conclusion line, the table's two cells and the plot follow at once."""
+        if self.table is not None and row.item.label in self._rows:
+            crit = row.current
+            self.table.set(self._rows[row.item.label], "criterion", crit.describe() if crit else "")
+            self.table.set(self._rows[row.item.label], "judgement", row.judgement_text())
+        if self.plot is not None and getattr(self, "item_var", None) is not None \
+                and self.item_var.get() == row.item.label:
+            self.draw_plot()
 
     def draw_plot(self):
         canvas = self.plot
@@ -130,6 +149,15 @@ class ComparisonView:
                 jitter = rng.uniform(-22, 22)
                 canvas.create_oval(cx + jitter - 4, y(v) - 4, cx + jitter + 4, y(v) + 4,
                                    fill=color, outline="white", tags=(tag,))
+        row = self.criteria.get(item.label)
+        crit = row.current if row is not None else None
+        if crit is not None and crit.kind == tag_compare.RANGE:      # the spec limits on the same axis
+            for v, word in ((crit.low, "하한"), (crit.high, "상한")):
+                if v is not None and low <= v <= high:
+                    canvas.create_line(left, y(v), w - right, y(v), fill=tag_compare.OVER_COLOR, dash=(4, 3),
+                                       tags=("spec",))
+                    canvas.create_text(w - right, y(v) - 7, text=f"{word} {tag_compare.num(v)}", anchor="e",
+                                       fill=tag_compare.OVER_COLOR, tags=("spec",))
         canvas.create_text(w // 2, h - 18, text=item.spread, font=("맑은 고딕", 11, "bold"), fill="#222222")
 
     def _build_pictures(self):
@@ -164,27 +192,30 @@ class ComparisonView:
         ttk.Label(head, text="상세 표", foreground=MUTED).pack(side="left")
         self.fold_button = ttk.Button(head, text="", width=10, command=self.toggle_details)
         self.fold_button.pack(side="left", padx=(8, 0))
-        columns = ("item", "unit", "normal", "defect", "diff", "pct", "note")
-        heads = ("항목", "단위", "정상 평균 (장)", "불량 평균 (장)", "차이 (불량−정상)", "변화율", "비고")
-        widths = (150, 50, 110, 110, 120, 70, 200)
+        columns = ("item", "unit", "normal", "defect", "diff", "pct", "note", "criterion", "judgement")
+        heads = ("항목", "단위", "정상 평균 (장)", "불량 평균 (장)", "차이 (불량−정상)", "변화율", "비고", "기준", "판정")
+        widths = (140, 46, 104, 104, 112, 64, 150, 80, 230)
         self.table_box = ttk.Frame(box)
         self.table = ttk.Treeview(self.table_box, columns=columns, show="headings",
                                   height=min(12, 2 * len(self.result.items) + 1))
         for column, text, width in zip(columns, heads, widths):
             self.table.heading(column, text=text)
-            self.table.column(column, width=width, anchor="w" if column in ("item", "note") else "center",
-                              stretch=column == "note")
+            self.table.column(column, width=width,
+                              anchor="w" if column in ("item", "note", "judgement") else "center",
+                              stretch=column == "judgement")
         for item in self.result.items:
             pct = f"{item.pct:+.1f}%" if item.pct is not None else "—"
-            self.table.insert("", "end", values=(
+            self._rows[item.label] = self.table.insert("", "end", values=(
                 item.label, item.unit, f"{tag_compare.num(item.normal_mean)} ({item.normal.n})",
                 f"{tag_compare.num(item.defect_mean)} ({item.defect.n})", tag_compare.signed(item.diff), pct,
-                item.note))
+                item.note, "", ""))
             if item.pair_line:
                 self.table.insert("", "end", values=(
                     "  └ 같은 패널 쌍", item.unit, "", "", tag_compare.signed(item.pair_diff), "",
-                    f"차이 평균 · {item.pairs}쌍"))
+                    f"차이 평균 · {item.pairs}쌍", "", ""))
         self.table.pack(fill="x")
+        for row in self.criteria.values():          # the criteria came before the table: fill its two cells now
+            row.apply(save=False)
         self._open = False          # 접힌 채 시작: 결론 한 줄과 그래프가 먼저 (뮤즈 결정 60번, 승인 목업)
         self._show_details()
 
@@ -221,3 +252,117 @@ class ComparisonView:
 
     def badge_texts(self):
         return [label.cget("text") for label in self._badges]
+
+
+class CriterionRow:
+    """One item's criterion, under its conclusion line: [허용 차이 ±] or [규격 하한~상한], the judgement beside it."""
+
+    MODES = ((tag_compare.TOLERANCE, "허용 차이 ±"), (tag_compare.RANGE, "규격 하한~상한"))
+
+    def __init__(self, view, parent, item, conclusion_label):
+        self.view, self.item, self.conclusion_label = view, item, conclusion_label
+        self.current = None
+        self._quiet = True
+        line = ttk.Frame(parent)
+        line.pack(anchor="w", padx=(18, 0), pady=(0, 2))
+        ttk.Label(line, text="기준", foreground=MUTED).pack(side="left", padx=(0, 6))
+        self.mode = tk.StringVar(line, value=tag_compare.TOLERANCE)
+        for value, text in self.MODES:
+            ttk.Radiobutton(line, text=text, value=value, variable=self.mode).pack(side="left", padx=(0, 6))
+        self.value, self.low, self.high = (tk.StringVar(line) for _ in range(3))
+        self.boxes = ttk.Frame(line)
+        self.boxes.pack(side="left", padx=(0, 10))
+        self.tol_box = ttk.Frame(self.boxes)
+        self.tol_entry = ttk.Entry(self.tol_box, textvariable=self.value, width=8)
+        self.tol_entry.pack(side="left")
+        ttk.Label(self.tol_box, text=item.unit, foreground=MUTED).pack(side="left", padx=(3, 0))
+        self.range_box = ttk.Frame(self.boxes)
+        self.low_entry = ttk.Entry(self.range_box, textvariable=self.low, width=8)
+        self.low_entry.pack(side="left")
+        ttk.Label(self.range_box, text="~").pack(side="left", padx=3)
+        ttk.Entry(self.range_box, textvariable=self.high, width=8).pack(side="left")
+        ttk.Label(self.range_box, text=item.unit, foreground=MUTED).pack(side="left", padx=(3, 0))
+        self.judgement = ttk.Label(line, text="", foreground=tag_compare.NONE_COLOR, font=("맑은 고딕", 10, "bold"))
+        self.judgement.pack(side="left")
+        self.recalled = ttk.Label(line, text="", foreground=MUTED)
+        self.recalled.pack(side="left", padx=(8, 0))
+        self.ng_button = ttk.Button(line, text="NG 이미지 보기", command=self.show_ng, state="disabled")
+        self.ng_button.pack(side="left", padx=(8, 0))
+        self._recalled = None
+        saved = view.store.get(item.label, item.unit)
+        if saved is not None:                          # the last criterion for this item on this PC — marked
+            self.mode.set(saved.kind)
+            if saved.kind == tag_compare.TOLERANCE:
+                self.value.set(tag_compare.num(saved.tol))
+            else:
+                self.low.set("" if saved.low is None else tag_compare.num(saved.low))
+                self.high.set("" if saved.high is None else tag_compare.num(saved.high))
+            self._recalled = self._snapshot()
+        for var in (self.mode, self.value, self.low, self.high):
+            var.trace_add("write", lambda *_a: self.apply())
+        self._quiet = False
+        self.apply(save=False)
+
+    def _snapshot(self):
+        return (self.mode.get(), self.value.get().strip(), self.low.get().strip(), self.high.get().strip())
+
+    def apply(self, save=True):
+        if self._quiet:
+            return
+        mode = self.mode.get()
+        self.tol_box.pack_forget()
+        self.range_box.pack_forget()
+        (self.tol_box if mode == tag_compare.TOLERANCE else self.range_box).pack(side="left")
+        if self._recalled is not None and self._snapshot() != self._recalled:
+            self._recalled = None                      # changed by the user: it is the new criterion now
+        self.recalled.configure(text="지난번 기준" if self._recalled is not None else "")
+        try:
+            if mode == tag_compare.TOLERANCE:
+                crit = tag_compare.parse_criterion(mode, self.value.get())
+            else:
+                crit = tag_compare.parse_criterion(mode, self.low.get(), self.high.get())
+        except ValueError as exc:
+            self.current = None
+            self.judgement.configure(text=str(exc), foreground=tag_compare.NONE_COLOR)
+            self.ng_button.configure(state="disabled")
+            self.conclusion_label.configure(text=tag_compare.conclusion(self.item, None))
+            self.view.criterion_changed(self)
+            return
+        self.current = crit
+        j = tag_compare.judge(self.item, crit)
+        self.last = j
+        self.judgement.configure(text=j.text, foreground=j.color)
+        self.ng_button.configure(state="normal" if j.ng_rows else "disabled")
+        self.conclusion_label.configure(text=tag_compare.conclusion(self.item, crit))
+        if save:
+            try:
+                self.view.store.set(self.item.label, self.item.unit, crit)
+            except OSError:
+                pass
+        self.view.criterion_changed(self)
+
+    def judgement_text(self):
+        return self.judgement.cget("text")
+
+    def recalled_text(self):
+        return self.recalled.cget("text")
+
+    def ng_names(self):
+        j = getattr(self, "last", None)
+        return [self.view.results[i].path.name for i in (j.ng_rows if j else [])]
+
+    def show_ng(self):
+        j = getattr(self, "last", None)
+        if not j or not j.ng_rows:
+            return
+        window = tk.Toplevel(self.judgement)
+        window.title(f"{self.item.label} · 규격 밖 이미지")
+        values = {i: v for i, v in self.item.normal.values + self.item.defect.values}
+        ttk.Label(window, text=f"규격 {self.current.describe()} {self.item.unit} 밖 — {len(j.ng_rows)}장",
+                  padding=(12, 10, 12, 4)).pack(anchor="w")
+        box = tk.Listbox(window, width=60, height=min(12, len(j.ng_rows)))
+        for i in j.ng_rows:
+            r = self.view.results[i]
+            box.insert("end", f"{r.tag} · {r.path.name} · {tag_compare.num(values.get(i))} {self.item.unit}")
+        box.pack(fill="both", expand=True, padx=12, pady=(0, 12))
+        self.ng_window = window

@@ -7,6 +7,9 @@
 단계 3 비교표: 태그 단 이미지로 평균(n)·차이(불량−정상)·변화율이 자동 계산(정상 2장·불량 1장 손계산과 같음), 확인 필요 값은
 제외 개수와 함께, 같은 패널 쌍 차이 평균 보조 줄, 주의 배지(표본 적음 등). 결과 화면은 결론 한 줄 → 박스플롯 → 대표 이미지
 → 상세 표 → 주의 배지 순. 전문 용어(p·CI·Δ) 없이.
+단계 4 기준·판정: 항목마다 허용 차이 ± 또는 규격 하한/상한을 넣으면 판정이 색과 문구로(기준 이내 초록 / 기준 초과
+(+x 넘음) 빨강), 넣지 않으면 판정 없이 숫자만(‘기준 없음 — 숫자만 표시’). 지난 기준은 이 PC에 항목명+단위로 기억되어
+‘지난번 기준’ 표시와 함께 불러와짐(그대로 두면 적용, 지우면 기준 없음). 기준을 바꾸면 바로 다시 계산.
 """
 import json
 import os
@@ -650,8 +653,9 @@ class ComparisonScreen(unittest.TestCase):
         self.assertTrue(any("장수가 적어" in t or "뚜렷" in t or "작아요" in t for t in texts), texts)
         self.assertEqual(len(view.thumbs), 2)                               # 정상 1장 · 불량 1장
         rows = [view.table.item(i, "values") for i in view.table.get_children()]
+        # 단계 4 added 기준·판정 after these seven cells; the numbers and the note are checked as before
         self.assertIn(("높이 1", "nm", "102.5 (2)", "130 (1)", "+27.5", "+26.8%", "확인 필요 1개 제외"),
-                      [tuple(str(x) for x in r) for r in rows])
+                      [tuple(str(x) for x in r)[:7] for r in rows])
         badges = view.badge_texts()
         self.assertIn("⚠ 표본 적음: 정상 2장 · 불량 1장 — 경향 참고용입니다", badges)
         self.assertIn("⚠ 확인 필요 값 1개를 빼고 계산했습니다", badges)
@@ -670,7 +674,7 @@ class ComparisonScreen(unittest.TestCase):
         self.assertIn("단위", view.conclusion_texts()[0])
         values = [tuple(str(x) for x in view.table.item(i, "values")) for i in view.table.get_children()]
         self.assertEqual(len(values), 1)                                       # no pair line with a number either
-        item, _unit, normal, defect, diff, pct, note = values[0]
+        item, _unit, normal, defect, diff, pct, note = values[0][:7]       # 단계 4: 기준·판정 cells follow
         self.assertEqual((item, normal, defect, diff, pct), ("높이 1", "— (2)", "— (1)", "—", "—"))
         self.assertIn("단위", note)
         for cell in values[0]:
@@ -762,6 +766,189 @@ class ReviewListFits(unittest.TestCase):
     def test_v3_help_text_wraps_inside_the_list(self):
         label = self.dialog.tag_hint_label
         self.assertLessEqual(int(float(str(label.cget("wraplength")))), label.master.winfo_width())
+
+
+
+# ---------------------------------------------------------------- 단계 4: 기준 입력·판정
+
+class CriteriaJudgement(unittest.TestCase):
+    """단계 4: 판정 규칙 (허용 차이 ± · 규격 하한/상한 · 기준 없음). 합성 자료."""
+
+    def setUp(self):
+        ocr_paths()
+        import tag_compare
+        self.tc = tag_compare
+        self.temp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.temp.cleanup)
+        d = Path(self.temp.name)
+        self.rows = [tagged(d / "N1.png", 101, "정상"), tagged(d / "N2.png", 104, "정상"),
+                     tagged(d / "D1.png", 130, "불량")]
+        (self.item,) = self.tc.compare(self.rows).items
+
+    def test_tolerance(self):
+        tc, item = self.tc, self.item
+        ok = tc.judge(item, tc.Criterion.tolerance(30))
+        self.assertEqual((ok.level, ok.text), ("ok", "기준 이내"))
+        self.assertEqual(ok.color, tc.OK_COLOR)
+        over = tc.judge(item, tc.Criterion.tolerance(20))
+        self.assertEqual((over.level, over.text), ("over", "기준 초과 (+7.5 넘음)"))    # 27.5 − 20
+        self.assertEqual(over.color, tc.OVER_COLOR)
+        self.assertEqual(tc.conclusion(item, tc.Criterion.tolerance(20)),
+                         "높이 1: 정상 102.5 → 불량 130 nm (+27.5, +26.8%) · 기준 ±20 초과")
+        self.assertEqual(tc.conclusion(item, tc.Criterion.tolerance(30)),
+                         "높이 1: 정상 102.5 → 불량 130 nm (+27.5, +26.8%) · 기준 ±30 이내")
+        lower = self.tc.compare([tagged(Path(self.temp.name) / "a.png", 130, "정상"),
+                                 tagged(Path(self.temp.name) / "b.png", 100, "불량")]).items[0]
+        self.assertEqual(tc.judge(lower, tc.Criterion.tolerance(20)).text, "기준 초과 (-10 넘음)")   # −30 vs ±20
+
+    def test_spec_range(self):
+        tc, item = self.tc, self.item
+        j = tc.judge(item, tc.Criterion.range(100, 120))
+        self.assertEqual(j.level, "over")
+        self.assertEqual((j.normal_ok, j.normal_ng, j.defect_ok, j.defect_ng), (2, 0, 0, 1))
+        self.assertEqual(j.text, "규격 밖 1장 — 정상 OK 2 · NG 0 / 불량 OK 0 · NG 1")
+        self.assertEqual([self.rows[i].path.name for i in j.ng_rows], ["D1.png"])
+        self.assertEqual(tc.conclusion(item, tc.Criterion.range(100, 120)),
+                         "높이 1: 정상 102.5 → 불량 130 nm (+27.5, +26.8%) · 규격 100~120 밖 1장")
+        inside = tc.judge(item, tc.Criterion.range(100, 140))
+        self.assertEqual((inside.level, inside.text), ("ok", "모두 규격 이내 — 정상 OK 2 · 불량 OK 1"))
+        only_low = tc.judge(item, tc.Criterion.range(102, None))           # 하한만: 101 is below
+        self.assertEqual((only_low.normal_ng, only_low.defect_ng), (1, 0))
+
+    def test_no_criterion_shows_numbers_only(self):
+        tc, item = self.tc, self.item
+        j = tc.judge(item, None)
+        self.assertEqual((j.level, j.text, j.color), ("none", "기준 없음 — 숫자만 표시", tc.NONE_COLOR))
+        self.assertEqual(tc.conclusion(item, None), "높이 1: 정상 102.5 → 불량 130 nm (+27.5, +26.8%)")
+
+    def test_mixed_units_are_not_judged(self):
+        d = Path(self.temp.name)
+        item = self.tc.compare([tagged(d / "m1.png", 101, "정상"), tagged(d / "m2.png", 0.1, "정상", unit="µm"),
+                                tagged(d / "m3.png", 130, "불량")]).items[0]
+        j = self.tc.judge(item, self.tc.Criterion.tolerance(5))
+        self.assertEqual(j.level, "none")
+        self.assertIn("단위", j.text)
+
+    def test_what_the_user_types(self):
+        tc = self.tc
+        self.assertEqual(tc.parse_criterion("tolerance", "±0.05"), tc.Criterion.tolerance(0.05))
+        self.assertEqual(tc.parse_criterion("tolerance", " 3 "), tc.Criterion.tolerance(3))
+        self.assertIsNone(tc.parse_criterion("tolerance", ""))
+        self.assertEqual(tc.parse_criterion("range", "", "2.6"), tc.Criterion.range(None, 2.6))
+        for bad in (("tolerance", "abc"), ("tolerance", "-1"), ("tolerance", "0"), ("range", "3", "2")):
+            with self.assertRaises(ValueError):
+                tc.parse_criterion(*bad)
+
+
+class CriteriaMemory(unittest.TestCase):
+    """단계 4: 지난 기준 기억 — 이 PC 전체, 항목명+단위."""
+
+    def test_saved_by_item_name_and_unit(self):
+        ocr_paths()
+        import tag_compare as tc
+        with tempfile.TemporaryDirectory() as t:
+            store = tc.CriteriaStore(Path(t) / "기준.json")
+            store.set("높이 1", "nm", tc.Criterion.tolerance(0.05))
+            store.set("각도 1", "°", tc.Criterion.range(87, 89))
+            again = tc.CriteriaStore(Path(t) / "기준.json")
+            self.assertEqual(again.get("높이 1", "nm"), tc.Criterion.tolerance(0.05))
+            self.assertEqual(again.get("각도 1", "°"), tc.Criterion.range(87, 89))
+            self.assertIsNone(again.get("높이 1", "µm"))                       # another unit: another item
+            again.set("높이 1", "nm", None)                                     # cleared: no criterion next time
+            self.assertIsNone(tc.CriteriaStore(Path(t) / "기준.json").get("높이 1", "nm"))
+
+
+def on_top(widget):
+    """The widget is what a click at its centre reaches (not hidden under another one)."""
+    widget.update()
+    x = widget.winfo_rootx() + widget.winfo_width() // 2
+    y = widget.winfo_rooty() + widget.winfo_height() // 2
+    return widget.winfo_containing(x, y) is widget
+
+
+class CriteriaScreen(unittest.TestCase):
+    """단계 4: 비교 화면의 기준 칸 — 넣으면 바로 판정, 지우면 숫자만, 다시 열면 ‘지난번 기준’."""
+
+    def setUp(self):
+        import tkinter as tk
+        ocr_paths()
+        import compare_view
+        import tag_compare
+        self.cv, self.tc = compare_view, tag_compare
+        self.temp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.temp.cleanup)
+        d = Path(self.temp.name)
+        self.store = Path(self.temp.name) / "기준.json"
+        self.rows = [tagged(d / "N1.png", 101, "정상"), tagged(d / "N2.png", 104, "정상"),
+                     tagged(d / "D1.png", 130, "불량")]
+        self.root = tk_root()
+        self.addCleanup(self.root.destroy)
+
+    def open(self):
+        import tkinter as tk
+        frame = tk.Frame(self.root)
+        frame.pack(fill="both", expand=True)
+        view = self.cv.ComparisonView(frame, self.rows, criteria_file=self.store)
+        self.root.update()
+        return frame, view
+
+    def test_typing_a_criterion_judges_at_once(self):
+        _f, view = self.open()
+        row = view.criteria["높이 1"]
+        self.assertEqual(row.judgement_text(), "기준 없음 — 숫자만 표시")
+        self.assertEqual(view.conclusion_texts(), ["높이 1: 정상 102.5 → 불량 130 nm (+27.5, +26.8%)"])
+        self.assertTrue(row.tol_box.winfo_ismapped() and on_top(row.tol_entry))   # the ± box can be typed in
+        self.assertFalse(row.range_box.winfo_ismapped())
+        row.mode.set("tolerance"); row.value.set("20"); self.root.update()
+        self.assertEqual(row.judgement_text(), "기준 초과 (+7.5 넘음)")
+        self.assertEqual(str(row.judgement.cget("foreground")), self.tc.OVER_COLOR)
+        self.assertEqual(view.conclusion_texts(), ["높이 1: 정상 102.5 → 불량 130 nm (+27.5, +26.8%) · 기준 ±20 초과"])
+        table = [tuple(str(x) for x in view.table.item(i, "values")) for i in view.table.get_children()]
+        self.assertEqual(table[0][-2:], ("±20", "기준 초과 (+7.5 넘음)"))
+        row.value.set("30"); self.root.update()
+        self.assertEqual(row.judgement_text(), "기준 이내")
+        self.assertEqual(str(row.judgement.cget("foreground")), self.tc.OK_COLOR)
+        row.value.set(""); self.root.update()                                  # cleared: numbers only
+        self.assertEqual(row.judgement_text(), "기준 없음 — 숫자만 표시")
+        self.assertEqual(view.conclusion_texts(), ["높이 1: 정상 102.5 → 불량 130 nm (+27.5, +26.8%)"])
+        row.value.set("abc"); self.root.update()                               # not a number: said, not judged
+        self.assertIn("숫자", row.judgement_text())
+
+    def test_spec_range_and_ng_images(self):
+        _f, view = self.open()
+        row = view.criteria["높이 1"]
+        row.mode.set("range"); row.low.set("100"); row.high.set("120"); self.root.update()
+        self.assertTrue(row.range_box.winfo_ismapped() and on_top(row.low_entry))
+        self.assertFalse(row.tol_box.winfo_ismapped())
+        self.assertEqual(row.judgement_text(), "규격 밖 1장 — 정상 OK 2 · NG 0 / 불량 OK 0 · NG 1")
+        self.assertEqual(str(row.ng_button.cget("state")), "normal")
+        self.assertEqual(row.ng_names(), ["D1.png"])
+        row.high.set("140"); self.root.update()
+        self.assertEqual(str(row.ng_button.cget("state")), "disabled")
+
+    def test_last_criterion_comes_back_marked(self):
+        frame, view = self.open()
+        row = view.criteria["높이 1"]
+        self.assertEqual(row.recalled_text(), "")
+        row.mode.set("tolerance"); row.value.set("20"); self.root.update()
+        frame.destroy()
+        _f, again = self.open()                                                # opened again (same PC)
+        row = again.criteria["높이 1"]
+        self.assertEqual((row.mode.get(), row.value.get()), ("tolerance", "20"))
+        self.assertEqual(row.recalled_text(), "지난번 기준")
+        self.assertEqual(row.judgement_text(), "기준 초과 (+7.5 넘음)")       # left as it is: applied
+        row.value.set("25"); self.root.update()                                 # changed: the new one, no mark
+        self.assertEqual(row.recalled_text(), "")
+        row.value.set(""); self.root.update()
+        _f.destroy()
+        _f2, third = self.open()
+        self.assertEqual(third.criteria["높이 1"].value.get(), "")             # cleared: none next time
+        self.assertEqual(third.criteria["높이 1"].judgement_text(), "기준 없음 — 숫자만 표시")
+
+    def test_screen_order_stays(self):
+        _f, view = self.open()
+        self.assertEqual(view.section_order(), ["결론", "그래프", "대표 이미지", "상세 표"] +
+                         (["주의"] if view.badge_texts() else []))
 
 
 if __name__ == "__main__":

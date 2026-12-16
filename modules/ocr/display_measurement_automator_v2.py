@@ -1357,17 +1357,20 @@ class MeasurementAutomatorApp:
     def _open_compare(self) -> None:
         """정상·불량 비교 화면 — 태그가 없으면 표시하는 법 한 줄만."""
         from compare_view import ComparisonView
+        from tag_compare import default_criteria_file   # 지난 기준: 이 PC 전체 (항목명 + 단위)
         if not self.results:
             return
         if isinstance(self.root, (tk.Tk, tk.Toplevel)):
             window = tk.Toplevel(self.root)
             window.title("정상·불량 비교")
             window.geometry("1000x820")
-            self.compare_view = ComparisonView(window, self.results, self.template, on_close=window.destroy)
+            self.compare_view = ComparisonView(window, self.results, self.template, on_close=window.destroy,
+                                               criteria_file=default_criteria_file())
         else:
             from suite.panels import detail_page
             page = detail_page(self.root, "정상·불량 비교")
-            self.compare_view = ComparisonView(page, self.results, self.template, on_close=page.destroy)
+            self.compare_view = ComparisonView(page, self.results, self.template, on_close=page.destroy,
+                                               criteria_file=default_criteria_file())
 
     def _load_template(self) -> None:
         selected = filedialog.askopenfilename(
