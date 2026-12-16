@@ -1602,7 +1602,8 @@ class OnePageButton(unittest.TestCase):
                 app._open_compare()
                 root.update()
                 app.compare_view.summary_button.invoke()
-            (path,) = [Path(p) for p in saved]
+            self.assertEqual(len(saved), 1, "1페이지 요약이 허브 결과에 등록되어야 함")
+            path = Path(saved[0])
             self.assertEqual(path.parent, out)
             self.assertTrue(path.name.startswith("1페이지요약_") and path.suffix == ".html")
             opened.assert_called_once_with(path)
@@ -1661,7 +1662,9 @@ class ReportTableSection(unittest.TestCase):
                 if getattr(shape, "has_table", False) and shape.has_table:
                     parts += [c.text for r in shape.table.rows for c in r.cells]
             slides.append(" | ".join(parts))
-        (text,) = [t for t in slides if "정상·불량 비교표" in t]
+        found = [t for t in slides if "정상·불량 비교표" in t]
+        self.assertEqual(len(found), 1, "PPT에 비교표 슬라이드 한 장")
+        text = found[0]
         self.assertIn("기준 ±20 초과", text)
         self.assertIn("기준 초과 (+7.5 넘음)", text)
         self.assertIn("102.5 (2)", text)
