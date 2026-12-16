@@ -481,7 +481,11 @@ class PairScreenTidy(unittest.TestCase):
                 button = p.save_button
                 self.assertGreaterEqual(button.winfo_width(), button.winfo_reqwidth())
                 self.assertLessEqual(button.winfo_x() + button.winfo_width(), button.master.winfo_width())
-                self.assertLessEqual(button.master.winfo_reqwidth(), button.master.winfo_width())   # nothing cut
+                # nothing cut at 1320 wide. A smaller screen (the Windows CI desktop) keeps the window narrower than
+                # asked; the hub's side list is fixed, so the row gets every pixel the window lacks — count them back.
+                lacking = max(0, 1320 - root.winfo_width())
+                self.assertLessEqual(button.master.winfo_reqwidth(), button.master.winfo_width() + lacking,
+                                     f"창 {root.winfo_width()}px · 윗줄 {button.master.winfo_width()}px")
             finally:
                 root.destroy()
 
