@@ -1,6 +1,9 @@
 """도구 재편 (뮤즈 지시 2026-12-16, 시안 2026-12-14) — 단계별 수용 검사.
 
 단계 1 메뉴 재편: 허브 첫 카드가 두 장 겹쳐 비교이고 측정 데이터 분석 카드가 없으며, 기존 분석 건이 오류 없이 열린다.
+단계 2 태그·패널 번호: 이미지마다 1클릭으로 [정상]/[불량]이 찍히고(다시 누르면 해제, 반대를 누르면 교체, 여러 장 한 번에),
+같은 패널이면 패널 번호로 짝, 다르면 비움. 짝이 애매하면(같은 번호에 정상 또는 불량이 여럿) 경고. 파일명 제안은 표시만(자동 지정 없음).
+태그·패널 번호는 저장 파일에 남고 다시 열면 복원. Excel에 구분·패널 열, 태그 없는 기존 흐름의 Excel은 지금과 같음.
 """
 import json
 import os
@@ -162,6 +165,340 @@ class MenuRestructure(unittest.TestCase):
         self.assertIn("두 장", text)
         for old in ("Δ", "신뢰구간", "독립 단위", "경향"):
             self.assertNotIn(old, text)
+
+
+
+# ---------------------------------------------------------------- 단계 2: 태그·패널 번호 (측정값 자동 읽기)
+
+def ocr_paths():
+    for p in (ROOT / "modules" / "ocr", ROOT / "modules" / "ocr" / "tests"):
+        if str(p) not in sys.path:
+            sys.path.insert(0, str(p))
+
+
+def scan_result(path, value=101.0, shade=120):
+    """A read image with one height (synthetic): the file exists, so it can go in an Excel."""
+    from PIL import Image
+    ocr_paths()
+    from measurement_ocr_v2 import MeasurementDetection, ImageScanResult, Box, file_sha256
+    Image.new("RGB", (1000, 800), (shade, shade, shade)).save(path)
+    d = MeasurementDetection(f"{path.stem}-1", Box(460, 390, 80, 20), 1000, 800, order=1,
+                             value_text=f"{value:g}", unit="nm", confidence=.99)
+    return ImageScanResult(path, path.stem, 1, 1000, 800, detections=[d], source_sha256=file_sha256(path))
+
+
+class TagRules(unittest.TestCase):
+    """단계 2: 태그·짝·경고 규칙 (화면·저장이 같은 규칙을 씀)."""
+
+    def test_filename_suggestion_is_only_a_suggestion(self):
+        ocr_paths()
+        import image_tags as it
+        cases = {"N1_정상.png": "정상", "panel3_NG.tif": "불량", "Normal_02.jpg": "정상", "nor-1.png": "정상",
+                 "defect_a.png": "불량", "불량부 2.png": "불량", "sample.png": "", "정상_불량.png": "",
+                 "SNG01.png": "", "minor.png": "", "OK_NG_정상.png": ""}
+        for name, want in cases.items():
+            self.assertEqual(it.suggest_from_name(name), want, name)
+
+    def test_panel_numbers(self):
+        ocr_paths()
+        import image_tags as it
+        self.assertEqual(it.normalize_panel(" 03 "), "3")
+        self.assertEqual(it.normalize_panel(""), "")
+        for bad in ("abc", "-1", "0", "1.5"):
+            with self.assertRaises(ValueError):
+                it.normalize_panel(bad)
+
+    def test_counts_pairs_and_ambiguous_panels(self):
+        from types import SimpleNamespace as R
+        ocr_paths()
+        import image_tags as it
+        rows = [R(tag="정상", panel="3", selected=True), R(tag="불량", panel="3", selected=True),
+                R(tag="정상", panel="4", selected=True), R(tag="정상", panel="4", selected=True),
+                R(tag="불량", panel="4", selected=True), R(tag="불량", panel="5", selected=True),
+                R(tag="불량", panel="5", selected=True), R(tag="", panel="", selected=True),
+                R(tag="정상", panel="", selected=True), R(tag="불량", panel="9", selected=False)]
+        self.assertEqual(it.summary(rows), "정상 4장 · 불량 4장 · 미지정 1장")
+        self.assertEqual(it.pairs(rows), {"3": (0, 1)})
+        self.assertEqual(it.warnings(rows), ["패널 4에 정상이 2장입니다 — 번호를 확인하세요",
+                                             "패널 5에 불량이 2장입니다 — 번호를 확인하세요"])
+        self.assertEqual([it.panel_label(rows, i) for i in range(len(rows))],
+                         ["패널 3 · 쌍", "패널 3 · 쌍", "패널 4 · 확인", "패널 4 · 확인", "패널 4 · 확인",
+                          "패널 5 · 확인", "패널 5 · 확인", "", "", "패널 9"])
+        self.assertEqual(it.summary([]), "정상 0장 · 불량 0장 · 미지정 0장")
+
+
+class ReviewScreenTags(unittest.TestCase):
+    """단계 2: 후보·값 검토 화면 — 1클릭 태그, 일괄 지정, 패널 번호, 짝·경고, 파일명 제안(표시만)."""
+
+    def setUp(self):
+        import tkinter as tk
+        from unittest.mock import patch
+        ocr_paths()
+        import display_measurement_automator_v2 as gui
+        self.gui = gui
+        self.temp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.temp.cleanup)
+        d = Path(self.temp.name)
+        self.results = [scan_result(d / "A_정상.png", 101), scan_result(d / "B.png", 103),
+                        scan_result(d / "C_NG.png", 130)]
+        self.root = tk_root()
+        self.addCleanup(self.root.destroy)
+        for target in (patch.object(tk.Misc, "wait_window", return_value=None),
+                       patch.object(gui.messagebox, "showinfo", return_value="ok")):
+            target.start()
+            self.addCleanup(target.stop)
+        self.dialog = gui.ReviewDialog(self.root, self.results, None)
+        self.root.update()
+
+    def click(self, row, column):
+        tree = self.dialog.image_tree
+        tree.see(str(row))
+        self.root.update()
+        x, y, w, h = tree.bbox(str(row), column)
+        tree.event_generate("<Button-1>", x=x + w // 2, y=y + h // 2)
+        tree.event_generate("<ButtonRelease-1>", x=x + w // 2, y=y + h // 2)
+        self.root.update()
+
+    def cell(self, row, column):
+        return self.dialog.image_tree.set(str(row), column)
+
+    def test_one_click_tags_toggle_and_replace(self):
+        dialog = self.dialog
+        self.assertEqual(dialog.tag_summary_var.get(), "정상 0장 · 불량 0장 · 미지정 3장")
+        self.click(1, "normal")                                              # one click: tagged
+        self.assertEqual(dialog.results[1].tag, "정상")
+        self.assertIn("정상", self.cell(1, "normal"))
+        self.assertEqual(dialog.tag_summary_var.get(), "정상 1장 · 불량 0장 · 미지정 2장")
+        self.click(1, "normal")                                              # the same again: cleared
+        self.assertEqual(dialog.results[1].tag, "")
+        self.click(1, "normal"); self.click(1, "defect")                     # the other one: replaced
+        self.assertEqual(dialog.results[1].tag, "불량")
+        self.assertNotEqual(self.cell(1, "normal"), self.cell(1, "defect"))
+        self.assertEqual(self.results[1].tag, "")                            # the tool's results only on 검토 완료
+
+    def test_filename_suggestion_is_shown_never_applied(self):
+        dialog = self.dialog
+        self.assertEqual([r.tag for r in dialog.results], ["", "", ""])
+        self.assertIn("?", self.cell(0, "normal"))                          # ‘정상?’ beside A_정상.png
+        self.assertIn("?", self.cell(2, "defect"))
+        self.assertNotIn("?", self.cell(1, "normal") + self.cell(1, "defect"))
+        dialog.image_tree.selection_set("0"); dialog.image_tree.focus("0"); self.root.update()
+        self.assertIn("파일명", dialog.tag_hint_var.get())
+        self.click(0, "normal")
+        self.assertEqual(dialog.results[0].tag, "정상")
+        self.assertNotIn("?", self.cell(0, "normal"))
+
+    def test_several_images_at_once(self):
+        dialog = self.dialog
+        dialog.image_tree.selection_set(("0", "2")); self.root.update()
+        dialog.tag_buttons["불량"].invoke(); self.root.update()
+        self.assertEqual([r.tag for r in dialog.results], ["불량", "", "불량"])
+        dialog.tag_buttons["정상"].invoke(); self.root.update()
+        self.assertEqual([r.tag for r in dialog.results], ["정상", "", "정상"])
+        dialog.tag_buttons["정상"].invoke(); self.root.update()             # all already 정상: pressed again clears
+        self.assertEqual([r.tag for r in dialog.results], ["", "", ""])
+
+    def test_panel_numbers_pair_and_warn(self):
+        dialog = self.dialog
+        self.click(0, "normal"); self.click(2, "defect")
+        for row in (0, 2):
+            dialog.image_tree.selection_set(str(row)); dialog.image_tree.focus(str(row)); self.root.update()
+            dialog.panel_var.set("3"); dialog.panel_apply_button.invoke(); self.root.update()
+        self.assertEqual((dialog.results[0].panel, dialog.results[2].panel), ("3", "3"))
+        self.assertEqual(self.cell(0, "panel"), "패널 3 · 쌍")
+        self.assertEqual(self.cell(2, "panel"), "패널 3 · 쌍")
+        self.assertEqual(self.cell(1, "panel"), "")                          # empty = another panel
+        self.assertEqual(dialog.tag_warning_var.get(), "")
+        self.click(1, "normal")
+        dialog.image_tree.selection_set("1"); dialog.image_tree.focus("1"); self.root.update()
+        dialog.panel_var.set("3"); dialog.panel_apply_button.invoke(); self.root.update()
+        self.assertIn("패널 3에 정상이 2장입니다", dialog.tag_warning_var.get())
+        self.assertEqual(self.cell(2, "panel"), "패널 3 · 확인")              # never paired at random
+        dialog.panel_var.set("abc"); dialog.panel_apply_button.invoke(); self.root.update()
+        self.assertEqual(dialog.results[1].panel, "3")                       # not a number: not taken
+        self.assertIn("숫자", dialog.tag_hint_var.get())
+        dialog.panel_clear_button.invoke(); self.root.update()
+        self.assertEqual(dialog.results[1].panel, "")
+        self.assertEqual(dialog.tag_warning_var.get(), "")
+
+    def test_next_defect_gets_the_panel_as_a_suggestion_only(self):
+        dialog = self.dialog
+        self.click(0, "normal"); self.click(2, "defect")
+        dialog.image_tree.selection_set("0"); dialog.image_tree.focus("0"); self.root.update()
+        dialog.panel_var.set("7"); dialog.panel_apply_button.invoke(); self.root.update()
+        self.assertEqual(dialog.results[2].panel, "")
+        dialog.image_tree.selection_set("2"); dialog.image_tree.focus("2"); self.root.update()
+        self.assertIn("7", dialog.tag_hint_var.get())
+        self.assertEqual(dialog.panel_var.get(), "7")                        # offered in the box…
+        self.assertEqual(dialog.results[2].panel, "")                        # …taken only when applied
+        dialog.panel_apply_button.invoke(); self.root.update()
+        self.assertEqual(self.cell(2, "panel"), "패널 7 · 쌍")
+
+    def test_tags_reach_the_tool_on_accept(self):
+        self.click(0, "normal")
+        self.dialog._accept()
+        self.assertEqual(self.dialog.results[0].tag, "정상")
+
+
+class TagsSavedAndRestored(unittest.TestCase):
+    """단계 2: 태그·패널 번호는 저장 파일(Excel 구분·패널 열 + 이미지_태그.json)에 남고 다시 열면 복원."""
+
+    def heads_and_rows(self, out):
+        from openpyxl import load_workbook
+        sheet = load_workbook(out)["측정 데이터"]
+        heads = [c.value for c in sheet[1]]
+        rows = [dict(zip(heads, r)) for r in sheet.iter_rows(min_row=2, values_only=True) if r[0] != "평균"]
+        return heads, rows
+
+    def test_excel_has_tag_columns_and_untagged_excel_is_as_before(self):
+        ocr_paths()
+        from measurement_ocr_v2 import export_excel
+        with tempfile.TemporaryDirectory() as t:
+            d = Path(t)
+            results = [scan_result(d / "n1.png", 101), scan_result(d / "d1.png", 130)]
+            for compact in (True, False):
+                for cell in (None, (17, 80)):
+                    plain = d / f"plain_{compact}_{cell}.xlsx"
+                    export_excel(results, plain, overwrite=True, compact=compact, image_cell=cell)
+                    heads, rows = self.heads_and_rows(plain)
+                    self.assertNotIn("구분", heads)
+                    self.assertNotIn("패널", heads)
+                    results[0].tag, results[0].panel = "정상", "3"
+                    results[1].tag = "불량"
+                    tagged = d / f"tagged_{compact}_{cell}.xlsx"
+                    export_excel(results, tagged, overwrite=True, compact=compact, image_cell=cell)
+                    theads, trows = self.heads_and_rows(tagged)
+                    self.assertEqual([h for h in theads if h not in ("구분", "패널")], heads)   # nothing else moves
+                    self.assertEqual(theads[-3:], ["구분", "패널", "행 ID"])
+                    self.assertEqual([(r["구분"], r["패널"]) for r in trows], [("정상", "3"), ("불량", None)])
+                    for a, b in zip(rows, trows):                                            # the values unchanged
+                        self.assertEqual({k: v for k, v in a.items() if k != "측정 이미지"},
+                                         {k: v for k, v in b.items() if k not in ("구분", "패널", "측정 이미지")})
+                    results[0].tag = results[0].panel = results[1].tag = ""
+
+    def test_hub_never_reads_the_tag_column_as_a_value(self):
+        from suite import case_results
+        self.assertIn("구분", case_results.OCR_META)
+        self.assertIn("패널", case_results.OCR_META)
+
+    def test_reopened_tool_restores_tags_and_panels(self):
+        import tkinter as tk
+        from unittest.mock import patch
+        ocr_paths()
+        import display_measurement_automator_v2 as gui
+        import image_tags as it
+        with tempfile.TemporaryDirectory() as t:
+            d = Path(t)
+            out = d / "out"; out.mkdir()
+            paths = [d / "n1.png", d / "d1.png", d / "x.png"]
+            root = tk_root()
+            try:
+                with patch.object(tk.Misc, "wait_window", return_value=None):
+                    app = gui.MeasurementAutomatorApp(root, output_dir=out)
+                    app.results = [scan_result(p, 100 + k) for k, p in enumerate(paths)]
+                    dialog = gui.ReviewDialog(root, app.results, None)
+                    dialog.results[0].tag, dialog.results[0].panel = "정상", "2"
+                    dialog.results[1].tag, dialog.results[1].panel = "불량", "2"
+                    dialog._accept()
+                    app._apply_review(dialog)
+                self.assertTrue((out / it.TAG_FILE).exists())
+                app.root.update()
+                fresh = gui.MeasurementAutomatorApp(root, output_dir=out)     # opened again, read again
+                fresh.events.put(("done", [scan_result(p, 100 + k) for k, p in enumerate(paths[:2])]
+                                  + [scan_result(paths[2], 102, shade=40)]))
+                fresh._poll_events()
+                self.assertEqual([(r.tag, r.panel) for r in fresh.results], [("정상", "2"), ("불량", "2"), ("", "")])
+                self.assertIn("태그", fresh.status_var.get())
+                # an original replaced since it was tagged: its tag is not put on the new picture
+                scan_result(paths[0], 100, shade=200)
+                again = gui.MeasurementAutomatorApp(root, output_dir=out)
+                again.events.put(("done", [scan_result(paths[0], 100, shade=200), scan_result(paths[1], 101)]))
+                again._poll_events()
+                self.assertEqual([(r.tag, r.panel) for r in again.results], [("", ""), ("불량", "2")])
+            finally:
+                root.destroy()
+
+    def test_ocr_guide_explains_tags(self):
+        guide = json.loads((ROOT / "modules" / "ocr" / "guide.json").read_text("utf-8"))
+        text = json.dumps(guide["steps"], ensure_ascii=False)
+        self.assertIn("[정상]", text)
+        self.assertIn("[불량]", text)
+        self.assertIn("패널 번호", text)
+
+
+class PairScreenTidy(unittest.TestCase):
+    """단계 2 (피클 단계 1 메모 N1·N2): 두 장 겹쳐 비교 윗줄."""
+
+    def open_pair(self, size):
+        import tkinter as tk
+        from PIL import Image
+        sys.path[:0] = [str(ROOT / "modules" / "comparison"), str(ROOT / "modules" / "metrology")]
+        import pair_panel
+        from suite.core import Project
+        t = tempfile.TemporaryDirectory()
+        self.addCleanup(t.cleanup)
+        case = Project.create(t.name, "윗줄")
+        files = []
+        for name in ("one", "two"):
+            path = Path(t.name) / f"{name}_긴_파일_이름_정상부_측정용_이미지.png"
+            Image.new("RGB", (320, 240), (90, 90, 90)).save(path)
+            files.append(path)
+        case.add_inputs(files)
+        root = tk.Tk()
+        root.geometry(size)
+        self.addCleanup(root.destroy)
+        frame = tk.Frame(root); frame.pack(fill="both", expand=True)
+        p = pair_panel.PairPanel(frame, case)
+        root.update()
+        self.addCleanup(p.close)
+        return root, p
+
+    def test_n1_save_button_stays_whole_when_roles_are_not_known(self):
+        """피클 N1: 허브 기본 창 1320×850, 역할 미확인 — 윗줄이 넘쳐 [비교 저장]이 ‘비교 ㅈ’로 잘림(수정 전 85px 중 44px)."""
+        import tkinter as tk
+        from PIL import Image
+        from suite.core import Project
+        from suite.ui import Hub
+        with tempfile.TemporaryDirectory() as t:
+            case = Project.create(t, "윗줄")
+            files = []
+            for name in ("one", "two"):
+                path = Path(t) / f"{name}_긴_파일_이름_정상부_측정용_이미지.png"
+                Image.new("RGB", (320, 240), (90, 90, 90)).save(path)
+                files.append(path)
+            case.add_inputs(files)
+            root = tk.Tk()
+            root.geometry("1320x850")
+            try:
+                hub = Hub(root, Path(t))
+                hub.reload_projects(case.id)
+                root.update()
+                hub.choose_tool(next(x for x in hub.tools if x.id == "comparison"))
+                for _ in range(5):
+                    root.update()
+                p = hub.active.app.pair
+                self.assertFalse(p.model["confirmed"])
+                button = p.save_button
+                self.assertGreaterEqual(button.winfo_width(), button.winfo_reqwidth())
+                self.assertLessEqual(button.winfo_x() + button.winfo_width(), button.master.winfo_width())
+                self.assertLessEqual(button.master.winfo_reqwidth(), button.master.winfo_width())   # nothing cut
+            finally:
+                root.destroy()
+
+    def test_n2_role_buttons_look_like_buttons(self):
+        from tkinter import ttk
+        root, p = self.open_pair("1400x900")
+
+        def toggles(widget):
+            found = [widget] if isinstance(widget, ttk.Checkbutton) and widget.cget("text") in ("정상", "불량") else []
+            for child in widget.winfo_children():
+                found += toggles(child)
+            return found
+
+        found = toggles(p.frame)
+        self.assertEqual(len(found), 4)
+        for w in found:
+            self.assertNotEqual(str(w.cget("style")), "Toolbutton")   # a flat word: read as a label, not a control
 
 
 if __name__ == "__main__":

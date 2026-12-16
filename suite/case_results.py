@@ -37,7 +37,7 @@ VALUE_HEADER = re.compile(r"^(?P<name>.+?)\s*\((?P<unit>[^()]+)\)$")
 OCR_TAIL = {"판독상태", "검토 필요 수", "소요시간(초)", "원본 경로"}
 # columns of an OCR export that are about the row, never a measured value — wherever they stand
 OCR_META = OCR_TAIL | {"시료번호", "파일명", "이미지 순번", "데이터 이미지", "측정 이미지", ROW_ID,
-                       "단위", "비고", "오류", "패널", "위치", "열 미배정 값"}
+                       "단위", "비고", "오류", "패널", "위치", "열 미배정 값", "구분"}
 
 
 def _module(name, folder):

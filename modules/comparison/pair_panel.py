@@ -87,22 +87,25 @@ class PairPanel:
         self.role_vars = {}
         self.model = pc.role_model(None)
         self.note_roles = ''
+        # [비교 저장] first, on the right: whatever the left side needs, the button is never cut (피클 N1 — at the hub's
+        # 1320 × 850 with roles not known the row ran over and showed ‘비교 ㅈ’)
+        self.save_button = ttk.Button(top, text='비교 저장', style='Primary.TButton', command=self.save)
+        self.save_button.pack(side='right')
         for side, title in (('a', '정상부 A'), ('b', '불량부 B')):
             self.titles[side] = ttk.Label(top, text=title, foreground=COLOR[side])
             self.titles[side].pack(side='left', padx=(0 if side == 'a' else 10, 4))
-            box = ttk.Combobox(top, state='readonly', width=26)
+            box = ttk.Combobox(top, state='readonly', width=18)
             box.pack(side='left')
             box.bind('<<ComboboxSelected>>', lambda _e, s=side: self.choose(s))
             self.pickers[side] = box
             # 도구 재편 단계 1: the user says what each image is, right here (optional — without it A/B is compared)
             for role, word in (('normal', '정상'), ('defect', '불량')):
                 var = tk.BooleanVar(parent, value=False)
-                ttk.Checkbutton(top, text=word, variable=var, style='Toolbutton',
-                                command=lambda s=side, r=role: self.set_role(s, r)).pack(side='left', padx=(4 if role == 'normal' else 1, 0))
+                # a check box with its word (피클 N2: the flat Toolbutton read as a label, not as something to press)
+                ttk.Checkbutton(top, text=word, variable=var,
+                                command=lambda s=side, r=role: self.set_role(s, r)).pack(side='left', padx=(6 if role == 'normal' else 2, 0))
                 self.role_vars[(side, role)] = var
         ttk.Button(top, text='이미지 추가', command=self.add).pack(side='left', padx=8)
-        self.save_button = ttk.Button(top, text='비교 저장', style='Primary.TButton', command=self.save)
-        self.save_button.pack(side='right')
 
         tools = ttk.Frame(page)
         tools.pack(fill='x', pady=(0, 4))

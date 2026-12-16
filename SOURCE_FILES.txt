@@ -87,6 +87,7 @@ modules/ocr/THIRD_PARTY_NOTICE.md
 modules/ocr/adapter.py
 modules/ocr/display_measurement_automator_v2.py
 modules/ocr/guide.json
+modules/ocr/image_tags.py
 modules/ocr/measurement_ocr_v2.py
 modules/ocr/module.json
 modules/ocr/tests/benchmark_120_points.py

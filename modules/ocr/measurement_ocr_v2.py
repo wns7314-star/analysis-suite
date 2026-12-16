@@ -210,6 +210,10 @@ class ImageScanResult:
     # which original was read: its SHA-256 when it was read (the same bytes the reading used) and the frame
     source_sha256: str = ""
     frame: int = 1
+    # 도구 재편 단계 2: what the user said this image is ('정상' | '불량' | '') and its panel number ('' = another
+    # panel) — set only on the review screen, never guessed (see image_tags)
+    tag: str = ""
+    panel: str = ""
 
     @property
     def included_detections(self) -> list[MeasurementDetection]:
@@ -2767,7 +2771,9 @@ def _write_workbook_cells(
             f"{column.label} ({units[column.key][0]})"
             for column in columns
         ]
-        tail = ([] if compact else ["판독상태", "검토 필요 수", "소요시간(초)", "원본 경로"]) + [ROW_ID]
+        # 도구 재편 단계 2: 구분·패널 only when the user tagged or numbered an image (an untagged Excel stays as it was)
+        tag_cols = ["구분", "패널"] if any(getattr(r, "tag", "") or getattr(r, "panel", "") for r in selected) else []
+        tail = ([] if compact else ["판독상태", "검토 필요 수", "소요시간(초)", "원본 경로"]) + tag_cols + [ROW_ID]
         # readings kept out of every column (weak placement): shown in their own row, right after the values, so a
         # row that looks short says why — only when there are any (the usual layout stays as it was)
         unplaced_of = [[d for d in sorted(r.included_detections, key=lambda item: item.order) if not d.column_key]
@@ -2861,6 +2867,13 @@ def _write_workbook_cells(
                 sheet.write_number(row, tail_start + 1, result_review, center)
                 sheet.write_number(row, tail_start + 2, result.elapsed_seconds, center)
                 sheet.write_string(row, tail_start + 3, str(result.path), normal)
+            if tag_cols:
+                tag_at = tail_start + len(tail) - 1 - len(tag_cols)
+                for k, text in enumerate((getattr(result, "tag", ""), getattr(result, "panel", ""))):
+                    if text:
+                        sheet.write_string(row, tag_at + k, text, center)
+                    else:
+                        sheet.write_blank(row, tag_at + k, None, center)
             sheet.write_string(row, tail_start + len(tail) - 1, row_ids[row - 1], normal)
 
         average_row = len(selected) + 1
@@ -2915,6 +2928,8 @@ def _write_workbook_cells(
         if not compact:
             sheet.set_column(tail_start, tail_start + 2, 15)
             sheet.set_column(tail_start + 3, tail_start + 3, 60)
+        if tag_cols:
+            sheet.set_column(tail_start + len(tail) - 1 - len(tag_cols), tail_start + len(tail) - 2, 9)
         sheet.freeze_panes(1, data_start)
         sheet.autofilter(0, 0, len(selected), len(headings) - 1)
         sheet.hide_gridlines(2)
