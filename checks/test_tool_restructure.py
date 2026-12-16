@@ -612,6 +612,12 @@ class ComparisonTable(unittest.TestCase):
         (item,) = self.tc.compare(rows).items
         self.assertIsNone(item.diff)
         self.assertIn("단위", item.conclusion)
+        # 다츠 단계 3 검토: no number may stand for the mixed values anywhere (101 nm and 0.104 µm gave ‘50.55 (2)’)
+        self.assertIsNone(item.normal_mean)
+        self.assertIsNone(item.defect_mean)
+        self.assertIsNone(item.pct)
+        self.assertIsNone(item.pair_diff)
+        self.assertEqual((item.normal.n, item.defect.n), (2, 1))           # the image counts still show
 
 
 class ComparisonScreen(unittest.TestCase):
@@ -652,6 +658,23 @@ class ComparisonScreen(unittest.TestCase):
         shown = " ".join(view.conclusion_texts() + badges + texts)
         for word in ("p값", "CI", "신뢰구간", "Δ", "유의확률"):
             self.assertNotIn(word, shown)
+
+    def test_mixed_units_show_no_number_in_the_table(self):
+        """다츠 단계 3 검토(56번): 높이에 정상 101 nm·0.104 µm, 불량 130 nm — 결론은 ‘평균 없음’인데 상세 표는
+        정상 50.55 (2)를 보였음. 표의 평균·차이·변화율·쌍 평균 모두 수치 없음, 장수만."""
+        d = Path(self.temp.name)
+        rows = [tagged(d / "m1.png", 101, "정상", "1"), tagged(d / "m2.png", 0.104, "정상", unit="µm"),
+                tagged(d / "m3.png", 130, "불량", "1")]
+        view = self.cv.ComparisonView(self.frame, rows)
+        self.root.update()
+        self.assertIn("단위", view.conclusion_texts()[0])
+        values = [tuple(str(x) for x in view.table.item(i, "values")) for i in view.table.get_children()]
+        self.assertEqual(len(values), 1)                                       # no pair line with a number either
+        item, _unit, normal, defect, diff, pct, note = values[0]
+        self.assertEqual((item, normal, defect, diff, pct), ("높이 1", "— (2)", "— (1)", "—", "—"))
+        self.assertIn("단위", note)
+        for cell in values[0]:
+            self.assertNotIn("50.55", cell)
 
     def test_details_fold_when_there_are_many_items(self):
         view = self.cv.ComparisonView(self.frame, self.rows)

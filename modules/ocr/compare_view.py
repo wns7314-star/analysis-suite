@@ -178,8 +178,8 @@ class ComparisonView:
         for item in self.result.items:
             pct = f"{item.pct:+.1f}%" if item.pct is not None else "—"
             self.table.insert("", "end", values=(
-                item.label, item.unit, f"{tag_compare.num(item.normal.mean)} ({item.normal.n})",
-                f"{tag_compare.num(item.defect.mean)} ({item.defect.n})", tag_compare.signed(item.diff), pct,
+                item.label, item.unit, f"{tag_compare.num(item.normal_mean)} ({item.normal.n})",
+                f"{tag_compare.num(item.defect_mean)} ({item.defect.n})", tag_compare.signed(item.diff), pct,
                 item.note))
             if item.pair_line:
                 self.table.insert("", "end", values=(

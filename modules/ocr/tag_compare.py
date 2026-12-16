@@ -57,16 +57,26 @@ class Item:
     units_ok: bool = True
     pair_values: list = field(default_factory=list)   # 같은 패널 쌍마다 불량 − 정상
 
+    # the only means anything shows (conclusion, table, report): none when the units are mixed — an average of
+    # 101 nm and 0.104 µm is not a number of either (다츠 단계 3 검토: the table showed ‘50.55 (2)’)
+    @property
+    def normal_mean(self):
+        return self.normal.mean if self.units_ok else None
+
+    @property
+    def defect_mean(self):
+        return self.defect.mean if self.units_ok else None
+
     @property
     def diff(self):
-        if not self.units_ok or self.normal.mean is None or self.defect.mean is None:
+        if self.normal_mean is None or self.defect_mean is None:
             return None
         return self.defect.mean - self.normal.mean
 
     @property
     def pct(self):
         d = self.diff
-        if d is None or not self.normal.mean:
+        if d is None or not self.normal_mean:
             return None
         return d / self.normal.mean * 100
 
@@ -87,7 +97,8 @@ class Item:
     @property
     def note(self) -> str:
         n = self.normal.excluded + self.defect.excluded
-        return f"확인 필요 {n}개 제외" if n else ""
+        parts = ([] if self.units_ok else ["단위가 섞여 평균 없음"]) + ([f"확인 필요 {n}개 제외"] if n else [])
+        return " · ".join(parts)
 
     @property
     def conclusion(self) -> str:
@@ -98,7 +109,7 @@ class Item:
             missing = "정상" if self.normal.mean is None else "불량"
             return f"{self.label}: {missing} 쪽에 쓸 수 있는 값이 없어 비교하지 않았습니다"
         pct = f", {self.pct:+.1f}%" if self.pct is not None else ""
-        return (f"{self.label}: 정상 {num(self.normal.mean)} → 불량 {num(self.defect.mean)} {self.unit}"
+        return (f"{self.label}: 정상 {num(self.normal_mean)} → 불량 {num(self.defect_mean)} {self.unit}"
                 f" ({signed(self.diff)}{pct})").replace("  ", " ")
 
     @property
