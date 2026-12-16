@@ -676,10 +676,16 @@ class ComparisonScreen(unittest.TestCase):
         for cell in values[0]:
             self.assertNotIn("50.55", cell)
 
-    def test_details_fold_when_there_are_many_items(self):
+    def test_details_start_folded(self):
+        """뮤즈 결정(60번, 승인 목업): 상세 표는 항목 수와 상관없이 접힌 채 시작 — 결론 한 줄과 박스플롯이 먼저.
+        (단계 3 처음 구현은 6항목 이하면 펼쳐 시작했음)"""
         view = self.cv.ComparisonView(self.frame, self.rows)
         self.root.update()
-        self.assertTrue(view.details_open())                                # one item: shown
+        self.assertFalse(view.details_open())                               # one item: still folded
+        self.assertFalse(view.table_box.winfo_ismapped())
+        view.toggle_details(); self.root.update()
+        self.assertTrue(view.details_open())
+        self.assertTrue(view.table_box.winfo_ismapped())
         view.toggle_details(); self.root.update()
         self.assertFalse(view.details_open())
 

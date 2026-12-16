@@ -1,7 +1,7 @@
 """정상·불량 비교 결과 화면 (도구 재편 단계 3).
 
 한 화면 한 목적, 글보다 그림 먼저 (시안 원칙 5·6, 쥬드 승인 결과화면 예시안):
-결론 한 줄 → 박스플롯 → 대표 이미지 → 상세 표(항목이 많으면 접힘) → 주의 배지.
+결론 한 줄 → 박스플롯 → 대표 이미지 → 상세 표(접힌 채 시작, [펼치기]) → 주의 배지.
 전문 용어(p·신뢰구간·Δ)는 화면에 내보내지 않는다.
 """
 from __future__ import annotations
@@ -14,7 +14,6 @@ import tag_compare
 
 NORMAL_COLOR, DEFECT_COLOR = "#2F6FB3", "#C0392B"
 MUTED, WARN = "#555555", "#B54708"
-FOLD_AFTER = 6          # 항목이 이보다 많으면 상세 표는 접힌 채로 시작
 
 
 class ComparisonView:
@@ -186,7 +185,7 @@ class ComparisonView:
                     "  └ 같은 패널 쌍", item.unit, "", "", tag_compare.signed(item.pair_diff), "",
                     f"차이 평균 · {item.pairs}쌍"))
         self.table.pack(fill="x")
-        self._open = len(self.result.items) <= FOLD_AFTER
+        self._open = False          # 접힌 채 시작: 결론 한 줄과 그래프가 먼저 (뮤즈 결정 60번, 승인 목업)
         self._show_details()
 
     def _show_details(self):
