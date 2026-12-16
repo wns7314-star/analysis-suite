@@ -402,3 +402,255 @@ def default_criteria_file():
         return user_dir() / "비교표_기준.json"
     except Exception:
         return None
+
+
+# ---------------------------------------------------------------- 단계 5: Excel 비교표 시트 · 비교표기록.json (시안 5절)
+#
+# 화면 상세 표와 Excel 시트는 한 곳(table_rows)에서 나온다 — 화면 수치 = Excel 수치.
+# Excel에는 화면에 보이는 자리수 그대로의 확정값(수식 아님)을 숫자 칸에 쓰고, 무엇을 빼고 계산했는지는 시트 아래 비고로.
+
+SHEET = "정상·불량 비교표"
+RECORD = "비교표기록.json"
+TABLE_HEADS = ("항목", "단위", "정상 평균 (장)", "불량 평균 (장)", "차이 (불량−정상)", "변화율", "비고", "기준", "판정")
+SHEET_HEADS = ("항목", "단위", "정상 평균", "정상 (장)", "불량 평균", "불량 (장)", "차이 (불량−정상)", "변화율 (%)",
+               "비고", "기준", "판정")
+PAIR_LABEL = "  └ 같은 패널 쌍"
+
+
+def pct_text(value) -> str:
+    return f"{value:+.1f}%" if value is not None else "—"
+
+
+def criteria_for(store):
+    """CriteriaStore(또는 get(label, unit)이 있는 것) → item → Criterion | None."""
+    if store is None:
+        return lambda item: None
+    return lambda item: store.get(item.label, item.unit)
+
+
+@dataclass
+class TableRow:
+    item: Item
+    pair: bool = False
+
+    def screen(self, criterion=None, with_judgement=True) -> tuple:
+        """화면 상세 표 한 줄(9칸, 문자)."""
+        item = self.item
+        if self.pair:
+            return (PAIR_LABEL, item.unit, "", "", signed(item.pair_diff), "", f"차이 평균 · {item.pairs}쌍", "", "")
+        crit = criterion.describe() if criterion else ""
+        judgement = judge(item, criterion).text if with_judgement else ""
+        return (item.label, item.unit, f"{num(item.normal_mean)} ({item.normal.n})",
+                f"{num(item.defect_mean)} ({item.defect.n})", signed(item.diff), pct_text(item.pct),
+                item.note, crit, judgement)
+
+    def sheet(self, criterion=None) -> list:
+        """Excel 한 줄(11칸) — 숫자는 화면과 같은 자리수의 확정값, 없으면 빈 칸."""
+        item = self.item
+
+        def fixed(text):
+            return None if text in ("—", "") else float(text)
+        if self.pair:
+            return [PAIR_LABEL, item.unit, None, None, None, None, fixed(signed(item.pair_diff)), None,
+                    f"차이 평균 · {item.pairs}쌍", None, None]
+        return [item.label, item.unit, fixed(num(item.normal_mean)), item.normal.n, fixed(num(item.defect_mean)),
+                item.defect.n, fixed(signed(item.diff)), None if item.pct is None else round(item.pct, 1),
+                item.note or None, criterion.describe() if criterion else None, judge(item, criterion).text]
+
+
+def table_rows(result) -> list:
+    rows = []
+    for item in result.items:
+        rows.append(TableRow(item))
+        if item.pair_line:
+            rows.append(TableRow(item, pair=True))
+    return rows
+
+
+def headline(result, criteria=None) -> str:
+    """허브 요약 한 줄: 기준을 넘은 항목이 있으면 그 항목, 없으면 첫 항목의 결론 + 나머지 개수."""
+    criteria = criteria or (lambda item: None)
+    if not result.ready:
+        return ""
+    over = [i for i in result.items if judge(i, criteria(i)).level == "over"]
+    lead = (over or result.items)[0]
+    text = conclusion(lead, criteria(lead))
+    if len(result.items) > 1:
+        text += f" · 외 {len(result.items) - 1}개 항목"
+        if over:
+            text += f" · 기준 초과 {len(over)}개 항목"
+    return text
+
+
+def calculation_notes(result) -> list:
+    """무엇을 빼고 계산했는지 — 다시 계산할 수 있게 (시안 5절)."""
+    notes = ["숫자는 저장할 때의 확정값입니다(수식이 아닌 값). 화면 비교표와 같은 자리수로 적었습니다.",
+             f"계산에 쓴 이미지: 정상 {result.normal_images}장 · 불량 {result.defect_images}장 "
+             "(태그 없는 이미지 · 사용 안 함 이미지는 빼고)"]
+    for item in result.items:
+        parts = [f"정상 값 {item.normal.n}개 · 불량 값 {item.defect.n}개 사용"]
+        excluded = item.normal.excluded + item.defect.excluded
+        if excluded:
+            parts.append(f"확인 필요 {excluded}개 제외(정상 {item.normal.excluded} · 불량 {item.defect.excluded})")
+        if item.pairs:
+            parts.append(f"같은 패널 쌍 {item.pairs}쌍")
+        if not item.units_ok:
+            parts.append("단위가 섞여 평균을 내지 않음")
+        notes.append(f"{item.label}: " + " · ".join(parts))
+    notes.append("차이 = 불량 평균 − 정상 평균, 변화율 = 차이 ÷ 정상 평균 × 100")
+    return notes
+
+
+def write_sheet(workbook, result, criteria=None) -> None:
+    """xlsxwriter 통합문서에 비교표 시트 + 막대그래프(정상 vs 불량 평균). result.ready일 때만 부른다."""
+    criteria = criteria or (lambda item: None)
+    sheet = workbook.add_worksheet(SHEET)
+    base = {"font_name": "맑은 고딕", "valign": "vcenter"}
+    title = workbook.add_format({**base, "bold": True, "font_size": 14})
+    bold = workbook.add_format({**base, "bold": True, "font_size": 11})
+    muted = workbook.add_format({**base, "font_color": "#555555"})
+    warn = workbook.add_format({**base, "font_color": "#B54708"})
+    head = workbook.add_format({**base, "bold": True, "border": 1, "bg_color": "#D9EAF7", "align": "center",
+                                "text_wrap": True})
+    cell = workbook.add_format({**base, "border": 1})
+    number = workbook.add_format({**base, "border": 1, "align": "right", "num_format": "General"})
+    signed_fmt = workbook.add_format({**base, "border": 1, "align": "right", "num_format": "+General;-General;0"})
+    pct_fmt = workbook.add_format({**base, "border": 1, "align": "right", "num_format": "+0.0;-0.0;0.0"})
+    colors = {"ok": OK_COLOR, "over": OVER_COLOR, "none": NONE_COLOR}
+    verdict = {k: workbook.add_format({**base, "border": 1, "bold": k != "none", "font_color": c})
+               for k, c in colors.items()}
+
+    r = 0
+    sheet.write_string(r, 0, SHEET, title)
+    r += 1
+    sheet.write_string(r, 0, f"정상 {result.normal_images}장 · 불량 {result.defect_images}장 기준", muted)
+    r += 2
+    sheet.write_string(r, 0, "결론", bold)
+    r += 1
+    for item in result.items:
+        sheet.write_string(r, 0, conclusion(item, criteria(item)), bold)
+        r += 1
+    r += 1
+    table_top = r
+    for c, text in enumerate(SHEET_HEADS):
+        sheet.write_string(r, c, text, head)
+    r += 1
+    item_rows = []
+    for row in table_rows(result):
+        crit = None if row.pair else criteria(row.item)
+        values = row.sheet(crit)
+        for c, value in enumerate(values):
+            if value is None:
+                sheet.write_blank(r, c, None, cell)
+            elif c in (2, 3, 4, 5):
+                sheet.write_number(r, c, value, number)
+            elif c == 6:
+                sheet.write_number(r, c, value, signed_fmt)
+            elif c == 7:
+                sheet.write_number(r, c, value, pct_fmt)
+            elif c == 10:
+                sheet.write_string(r, c, value, verdict[judge(row.item, crit).level])
+            else:
+                sheet.write_string(r, c, str(value), cell)
+        if not row.pair:
+            item_rows.append((r, row.item))
+        r += 1
+    r += 1
+    if result.badges:
+        sheet.write_string(r, 0, "주의", bold)
+        r += 1
+        for text in result.badges:
+            sheet.write_string(r, 0, text, warn)
+            r += 1
+        r += 1
+    sheet.write_string(r, 0, "비고 (계산 방법)", bold)
+    r += 1
+    for text in calculation_notes(result):
+        sheet.write_string(r, 0, text, muted)
+        r += 1
+
+    # 그래프 값: 항목별 정상·불량 평균을 표 오른쪽 한 덩어리로 (쌍 줄이 끼지 않게)
+    g = len(SHEET_HEADS) + 1
+    sheet.write_string(table_top, g, "그래프 값", head)
+    sheet.write_string(table_top, g + 1, "정상 평균", head)
+    sheet.write_string(table_top, g + 2, "불량 평균", head)
+    for k, (row_at, item) in enumerate(item_rows):
+        at = table_top + 1 + k
+        sheet.write_string(at, g, f"{item.label} ({item.unit})" if item.unit else item.label, cell)
+        for c, value in ((g + 1, item.normal_mean), (g + 2, item.defect_mean)):
+            if value is None:
+                sheet.write_blank(at, c, None, cell)
+            else:
+                sheet.write_number(at, c, float(num(value)), number)
+    last = table_top + len(item_rows)
+    chart = workbook.add_chart({"type": "column"})
+    for c, name, color in ((g + 1, "정상 평균", "#2F6FB3"), (g + 2, "불량 평균", "#C0392B")):
+        chart.add_series({"name": name, "categories": [SHEET, table_top + 1, g, last, g],
+                          "values": [SHEET, table_top + 1, c, last, c],
+                          "fill": {"color": color}, "border": {"color": color}, "data_labels": {"value": True}})
+    chart.set_title({"name": "항목별 정상 vs 불량 평균", "name_font": {"name": "맑은 고딕", "size": 12}})
+    chart.set_legend({"position": "bottom", "font": {"name": "맑은 고딕"}})
+    chart.set_x_axis({"num_font": {"name": "맑은 고딕"}})
+    chart.set_y_axis({"num_font": {"name": "맑은 고딕"}, "major_gridlines": {"visible": True,
+                                                                             "line": {"color": "#EEEEEE"}}})
+    chart.set_size({"width": 560, "height": 320})
+    sheet.insert_chart(last + 2, g, chart)
+
+    for c, width in enumerate((22, 7, 11, 8, 11, 8, 14, 10, 24, 14, 40)):
+        sheet.set_column(c, c, width)
+    sheet.set_column(g, g, 20)
+    sheet.set_column(g + 1, g + 2, 11)
+    sheet.hide_gridlines(2)
+    sheet.set_landscape()
+    sheet.fit_to_pages(1, 0)
+
+
+def record(result, results, criteria=None, excel=None) -> dict:
+    """비교표기록.json 내용: 태그·패널 번호·항목별 평균/차이/변화율·기준·판정·주의 배지·제외 개수·결론 문구."""
+    import datetime
+    criteria = criteria or (lambda item: None)
+    used = [r for r in results if getattr(r, "selected", True) and not getattr(r, "error", "")
+            and getattr(r, "tag", "") in (image_tags.NORMAL, image_tags.DEFECT)]
+    items = []
+    for item in result.items:
+        crit = criteria(item)
+        j = judge(item, crit)
+        items.append({
+            "label": item.label, "unit": item.unit, "units_ok": item.units_ok,
+            "normal_mean": item.normal_mean, "normal_n": item.normal.n,
+            "defect_mean": item.defect_mean, "defect_n": item.defect.n,
+            "diff": item.diff, "pct": item.pct,
+            "excluded": item.normal.excluded + item.defect.excluded,
+            "excluded_normal": item.normal.excluded, "excluded_defect": item.defect.excluded,
+            "pairs": item.pairs, "pair_diff": item.pair_diff, "note": item.note,
+            "criterion": ({**crit.to_json(), "text": crit.describe()} if crit else None),
+            "judgement": {"level": j.level, "text": j.text},
+            "conclusion": conclusion(item, crit),
+        })
+    return {
+        "schema": 1, "kind": "tag_table",
+        "saved_at": datetime.datetime.now().isoformat(timespec="seconds"),
+        "excel": str(excel) if excel else "",
+        "normal_images": result.normal_images, "defect_images": result.defect_images,
+        "tags": [{"file": r.path.name, "tag": r.tag, "panel": getattr(r, "panel", "") or ""} for r in used],
+        "items": items, "badges": list(result.badges),
+        "conclusions": [x["conclusion"] for x in items],
+        "headline": headline(result, criteria),
+        "notes": calculation_notes(result),
+    }
+
+
+def save_record(folder, data) -> Path:
+    folder = Path(folder)
+    folder.mkdir(parents=True, exist_ok=True)
+    path = folder / RECORD
+    temp = folder / (RECORD + ".tmp")
+    temp.write_text(json.dumps(data, ensure_ascii=False, indent=2), "utf-8")
+    os.replace(temp, path)
+    return path
+
+
+def record_folder(excel_path) -> Path:
+    """Excel 옆, Excel 이름의 폴더: 분석 건 results/ocr/ 에 저장하면 results/ocr/비교표_<이름>/비교표기록.json."""
+    excel_path = Path(excel_path)
+    return excel_path.parent / f"비교표_{excel_path.stem}"

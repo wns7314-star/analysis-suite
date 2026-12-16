@@ -10,6 +10,9 @@
 단계 4 기준·판정: 항목마다 허용 차이 ± 또는 규격 하한/상한을 넣으면 판정이 색과 문구로(기준 이내 초록 / 기준 초과
 (+x 넘음) 빨강), 넣지 않으면 판정 없이 숫자만(‘기준 없음 — 숫자만 표시’). 지난 기준은 이 PC에 항목명+단위로 기억되어
 ‘지난번 기준’ 표시와 함께 불러와짐(그대로 두면 적용, 지우면 기준 없음). 기준을 바꾸면 바로 다시 계산.
+단계 5 Excel·기록·허브: 태그를 단 Excel에는 ‘정상·불량 비교표’ 시트(화면 비교표와 같은 수치 — 확정값, 결론·주의·비고)와
+막대그래프(정상 vs 불량 평균)가 있고, 태그가 없으면 시트도 기록도 없다(지금과 같음). 저장하면 비교표기록.json이 남고
+허브 요약에 그 결론 한 줄, 결과 목록에서 열 수 있다. 구 그룹비교기록이 있는 건은 기존 결론 유지, 둘 다 있으면 최신이 대표.
 """
 import json
 import os
@@ -1008,6 +1011,310 @@ class CriteriaScreen(unittest.TestCase):
         _f, view = self.open()
         self.assertEqual(view.section_order(), ["결론", "그래프", "대표 이미지", "상세 표"] +
                          (["주의"] if view.badge_texts() else []))
+
+
+
+# ---------------------------------------------------------------- 단계 5: Excel 비교표 · 비교표기록.json · 허브
+
+SHEET = "정상·불량 비교표"
+
+
+def stage5_rows(d):
+    """정상 2장(패널 1 쌍 포함) · 불량 2장(1장은 확인 필요) — 쌍 줄·제외 개수·배지가 모두 나오는 합성 자료."""
+    return [tagged(d / "N1.png", 101, "정상", panel="1"), tagged(d / "N2.png", 104, "정상"),
+            tagged(d / "D1.png", 130, "불량", panel="1"), tagged(d / "D2.png", 140, "불량", review=True),
+            tagged(d / "U.png", 999)]
+
+
+def comparison_sheet(path):
+    """(제목 아래 줄들, 표 머리, 표 줄들) — 표는 ‘항목’ 머리 줄부터 빈 줄 전까지."""
+    from openpyxl import load_workbook
+    book = load_workbook(path, data_only=False)
+    sheet = book[SHEET]
+    rows = [list(r) for r in sheet.iter_rows(values_only=True)]
+    start = next(i for i, r in enumerate(rows) if r and r[0] == "항목")
+    end = next((i for i in range(start + 1, len(rows)) if not any(v is not None for v in rows[i][:11])), len(rows))
+    return book, rows, rows[start], rows[start + 1:end]
+
+
+def sheet_texts(rows):
+    return [str(v) for r in rows for v in r[:1] if v is not None]
+
+
+class ComparisonExcel(unittest.TestCase):
+    """단계 5: 저장한 Excel에 비교표 시트와 막대그래프 — 화면 비교표와 같은 수치."""
+
+    def setUp(self):
+        ocr_paths()
+        import tag_compare
+        self.tc = tag_compare
+        self.temp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.temp.cleanup)
+        self.d = Path(self.temp.name)
+
+    def export(self, rows, name="out.xlsx", criteria=None, **kw):
+        from measurement_ocr_v2 import export_excel
+        return export_excel(rows, self.d / name, overwrite=True, criteria=criteria, **kw)
+
+    def test_sheet_after_measurements_with_a_bar_chart(self):
+        import re
+        import zipfile
+        out = self.export(stage5_rows(self.d)).output_path
+        book, _rows, head, _table = comparison_sheet(out)
+        self.assertEqual(book.sheetnames[:2], ["측정 데이터", SHEET])     # right after the values, the rest as before
+        self.assertEqual(book.sheetnames[2:], [n for n in book.sheetnames[2:] if n != SHEET])
+        self.assertEqual(head[:11], ["항목", "단위", "정상 평균", "정상 (장)", "불량 평균", "불량 (장)",
+                                     "차이 (불량−정상)", "변화율 (%)", "비고", "기준", "판정"])
+        with zipfile.ZipFile(out) as z:
+            names = z.namelist()
+            charts = [n for n in names if re.fullmatch(r"xl/charts/chart\d+\.xml", n)]
+            self.assertEqual(len(charts), 1)
+            chart = z.read(charts[0]).decode("utf-8")
+            self.assertIn("<c:barChart>", chart)
+            self.assertIn('<c:barDir val="col"/>', chart)
+            self.assertEqual(chart.count("<c:ser>"), 2)                    # 정상 vs 불량 평균
+            self.assertIn(SHEET, chart)                                     # drawn from the comparison sheet
+            sheet_xml = z.read("xl/worksheets/sheet2.xml").decode("utf-8")
+            self.assertIn("<drawing ", sheet_xml)                          # and placed on it
+        from measurement_ocr_v2 import verify_xlsx
+        verify_xlsx(out)
+
+    def test_numbers_are_fixed_values_not_formulas(self):
+        out = self.export(stage5_rows(self.d)).output_path
+        _b, _rows, _h, table = comparison_sheet(out)
+        first = table[0]
+        self.assertEqual(first[:8], ["높이 1", "nm", 102.5, 2, 130, 1, 27.5, 26.8])
+        for v in first[2:8]:
+            self.assertFalse(isinstance(v, str) and v.startswith("="))
+        self.assertEqual(first[8], "확인 필요 1개 제외")
+        self.assertEqual(table[1][:8], ["  └ 같은 패널 쌍", "nm", None, None, None, None, 29, None])
+        self.assertEqual(table[1][8], "차이 평균 · 1쌍")
+
+    def test_sheet_equals_the_screen(self):
+        """화면 비교표와 Excel 수치가 같음 — 결론·표·주의 모두. 기준 ±20(이 PC 기억)도 같게."""
+        import tkinter as tk
+        import compare_view
+        store = self.d / "기준.json"
+        self.tc.CriteriaStore(store).set("높이 1", "nm", self.tc.Criterion.tolerance(20))
+        rows = stage5_rows(self.d)
+        root = tk_root()
+        try:
+            frame = tk.Frame(root)
+            frame.pack(fill="both", expand=True)
+            view = compare_view.ComparisonView(frame, rows, criteria_file=store)
+            root.update()
+            screen = [tuple(str(x) for x in view.table.item(i, "values")) for i in view.table.get_children()]
+            conclusions, badges = view.conclusion_texts(), view.badge_texts()
+        finally:
+            root.destroy()
+        out = self.export(rows, criteria=self.tc.CriteriaStore(store)).output_path
+        _b, all_rows, _h, table = comparison_sheet(out)
+        tc = self.tc
+
+        def as_screen(r):
+            if r[2] is None and r[4] is None and r[0].strip().startswith("└"):
+                return (r[0], r[1], "", "", tc.signed(r[6]), "", r[8] or "", r[9] or "", r[10] or "")
+            return (r[0], r[1], f"{tc.num(r[2])} ({r[3]})", f"{tc.num(r[4])} ({r[5]})", tc.signed(r[6]),
+                    f"{r[7]:+.1f}%" if r[7] is not None else "—", r[8] or "", r[9] or "", r[10] or "")
+        self.assertEqual([as_screen(r) for r in table], screen)
+        self.assertEqual(screen[0][-2:], ("±20", "기준 초과 (+7.5 넘음)"))   # 27.5 − 20 (확인 필요 140은 빼고)
+        texts = sheet_texts(all_rows)
+        for line in conclusions + badges:
+            self.assertIn(line, texts)
+        self.assertEqual(conclusions, ["높이 1: 정상 102.5 → 불량 130 nm (+27.5, +26.8%) · 기준 ±20 초과"])
+        notes = " ".join(texts)
+        self.assertIn("확인 필요 1개", notes)                               # 비고: 무엇을 빼고 계산했는지
+        self.assertIn("같은 패널 쌍 1쌍", notes)
+        self.assertIn("수식이 아닌", notes)
+
+    def test_mixed_units_leave_the_means_empty(self):
+        d = self.d
+        rows = [tagged(d / "a.png", 101, "정상"), tagged(d / "b.png", 0.104, "정상", unit="µm"),
+                tagged(d / "c.png", 130, "불량")]
+        out = self.export(rows).output_path
+        _b, _rows, _h, table = comparison_sheet(out)
+        self.assertEqual(table[0][2], None)
+        self.assertEqual(table[0][6], None)
+        self.assertIn("단위가 섞여 평균 없음", table[0][8])
+
+    def test_untagged_or_one_sided_excel_is_as_before(self):
+        from openpyxl import load_workbook
+        d = self.d
+        plain = [tagged(d / "a.png", 101), tagged(d / "b.png", 130)]
+        one_side = [tagged(d / "c.png", 101, "정상"), tagged(d / "e.png", 130, "정상")]
+        for name, rows in (("plain.xlsx", plain), ("one.xlsx", one_side)):
+            summary = self.export(rows, name=name)
+            self.assertNotIn(SHEET, load_workbook(summary.output_path).sheetnames)
+            self.assertIsNone(summary.comparison_record)
+        self.assertEqual(sorted(p.name for p in d.iterdir() if p.is_dir()), [])   # no record folder
+
+
+    def test_guide_tells_where_the_sheet_and_record_go(self):
+        guide = json.loads((ROOT / "modules" / "ocr" / "guide.json").read_text("utf-8"))
+        text = json.dumps(guide["steps"], ensure_ascii=False)
+        self.assertIn("‘정상·불량 비교표’ 시트", text)
+        self.assertIn("막대그래프", text)
+        self.assertIn("비교 기록", text)
+
+
+class ComparisonRecord(unittest.TestCase):
+    """단계 5: 저장하면 분석 건 results/ocr/ 아래 비교표기록.json — 화면·Excel과 같은 내용."""
+
+    def test_record_next_to_the_excel(self):
+        ocr_paths()
+        import tag_compare as tc
+        from measurement_ocr_v2 import export_excel
+        from suite.core import Project
+        with tempfile.TemporaryDirectory() as t:
+            case = Project.create(t, "비교표")
+            d = Path(t) / "img"; d.mkdir()
+            store = Path(t) / "기준.json"
+            tc.CriteriaStore(store).set("높이 1", "nm", tc.Criterion.range(100, 135))
+            out = case.output_dir("ocr") / "측정값.xlsx"
+            summary = export_excel(stage5_rows(d), out, overwrite=True, criteria=tc.CriteriaStore(store))
+            path = summary.comparison_record
+            self.assertEqual(path.name, "비교표기록.json")
+            self.assertTrue(path.resolve().is_relative_to(case.output_dir("ocr").resolve()))
+            rec = json.loads(path.read_text("utf-8"))
+            self.assertEqual((rec["schema"], rec["kind"]), (1, "tag_table"))
+            self.assertEqual(rec["excel"], str(summary.output_path))
+            self.assertEqual((rec["normal_images"], rec["defect_images"]), (2, 1))
+            self.assertEqual([(x["file"], x["tag"], x["panel"]) for x in rec["tags"]],
+                             [("N1.png", "정상", "1"), ("N2.png", "정상", ""), ("D1.png", "불량", "1"),
+                              ("D2.png", "불량", "")])
+            (item,) = rec["items"]
+            self.assertEqual((item["label"], item["unit"]), ("높이 1", "nm"))
+            self.assertAlmostEqual(item["normal_mean"], 102.5)
+            self.assertAlmostEqual(item["defect_mean"], 130)
+            self.assertAlmostEqual(item["diff"], 27.5)
+            self.assertAlmostEqual(item["pct"], 27.5 / 102.5 * 100)
+            self.assertEqual((item["normal_n"], item["defect_n"], item["excluded"], item["pairs"]), (2, 1, 1, 1))
+            self.assertEqual(item["criterion"], {"kind": "range", "tol": None, "low": 100.0, "high": 135.0,
+                                                 "text": "100~135"})
+            self.assertEqual(item["judgement"], {"level": "ok", "text": "모두 규격 이내 — 정상 OK 2 · 불량 OK 1"})
+            self.assertEqual(item["conclusion"], "높이 1: 정상 102.5 → 불량 130 nm (+27.5, +26.8%) · 규격 100~135 이내")
+            self.assertTrue(any("확인 필요 값 1개" in b for b in rec["badges"]))
+            self.assertEqual(rec["headline"], item["conclusion"])
+            self.assertIn(path, [p for p, _tool, _w in case.results()])          # 허브 결과 목록에서 열 수 있음
+
+    def test_saving_again_replaces_the_record(self):
+        ocr_paths()
+        from measurement_ocr_v2 import export_excel
+        with tempfile.TemporaryDirectory() as t:
+            d = Path(t)
+            first = export_excel(stage5_rows(d), d / "a.xlsx", overwrite=True).comparison_record
+            rows = stage5_rows(d)
+            rows[1].tag = ""
+            second = export_excel(rows, d / "a.xlsx", overwrite=True).comparison_record
+            self.assertEqual(first, second)
+            self.assertEqual(json.loads(second.read_text("utf-8"))["normal_images"], 1)
+            self.assertEqual([p.name for p in second.parent.iterdir()], ["비교표기록.json"])   # no temp left
+
+    def test_the_tool_saves_with_this_pcs_criteria_and_reports_both_files(self):
+        import tkinter as tk
+        from unittest.mock import patch
+        ocr_paths()
+        import display_measurement_automator_v2 as gui
+        import tag_compare as tc
+        with tempfile.TemporaryDirectory() as t:
+            d = Path(t)
+            store = d / "기준.json"
+            tc.CriteriaStore(store).set("높이 1", "nm", tc.Criterion.tolerance(30))
+            saved = []
+            root = tk_root()
+            try:
+                app = gui.MeasurementAutomatorApp(root, output_dir=d, on_export=saved.append)
+                app.results = stage5_rows(d)
+                for r in app.results:
+                    for det in r.detections:
+                        det.review_required = False if r.path.name != "D2.png" else det.review_required
+                with patch.object(gui, "default_criteria_file", return_value=store), \
+                        patch.object(gui.filedialog, "asksaveasfilename", return_value=str(d / "저장.xlsx")), \
+                        patch.object(gui.messagebox, "askyesno", return_value=True) as ask, \
+                        patch.object(gui, "open_path") as opened:
+                    app._export()
+                self.assertEqual([Path(p).name for p in saved], ["저장.xlsx", "비교표기록.json"])
+                _b, _rows, _h, table = comparison_sheet(d / "저장.xlsx")
+                self.assertEqual(table[0][9:11], ["±30", "기준 이내"])
+                message = ask.call_args_list[-1].args[1]
+                self.assertIn("비교표", message)                     # 저장 완료 창이 비교표 시트와 기록도 알려줌
+                self.assertIn(str(Path(saved[1])), message)
+                opened.assert_called_once()
+            finally:
+                root.destroy()
+
+
+class HubComparisonTable(unittest.TestCase):
+    """단계 5: 허브 요약에 비교표 결론 한 줄 — 구 그룹비교 기록 건은 기존 결론 유지, 둘 다 있으면 최신이 대표."""
+
+    def setUp(self):
+        ocr_paths()
+        from suite.core import Project
+        self.temp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.temp.cleanup)
+        self.case = Project.create(self.temp.name, "허브")
+        self.img = Path(self.temp.name) / "img"
+        self.img.mkdir()
+
+    def old_group(self, stamp, headline="높이 차이 있음 (옛 여러장 비교)"):
+        folder = self.case.output_dir("comparison") / stamp
+        folder.mkdir()
+        (folder / "그룹비교기록.json").write_text(json.dumps(
+            {"kind": "group", "conclusion": {"headline": headline}}, ensure_ascii=False), "utf-8")
+        return folder
+
+    def table(self):
+        from measurement_ocr_v2 import export_excel
+        return export_excel(stage5_rows(self.img), self.case.output_dir("ocr") / "측정값.xlsx",
+                            overwrite=True).comparison_record
+
+    def age(self, folder, seconds):
+        for p in [folder, *folder.rglob("*")]:
+            st = p.stat()
+            os.utime(p, (st.st_atime - seconds, st.st_mtime - seconds))
+
+    def test_table_conclusion_in_the_hub_summary(self):
+        from suite import case_results
+        record = self.table()
+        status = case_results.case_status(self.case)
+        self.assertTrue(status["comparison"]["done"])
+        self.assertEqual(status["comparison"]["summary"], "높이 1: 정상 102.5 → 불량 130 nm (+27.5, +26.8%)")
+        self.assertEqual([r["_path"] for r in case_results.table_records(self.case)], [record])
+        self.assertIn(("comparison", status["comparison"]["summary"]),
+                      case_results.conclusions(status))
+
+    def test_old_group_record_keeps_its_conclusion(self):
+        from suite import case_results
+        self.old_group("20261201_090000")
+        self.assertEqual(case_results.case_status(self.case)["comparison"]["summary"],
+                         "높이 차이 있음 (옛 여러장 비교)")
+
+    def test_newer_table_leads_and_the_old_group_is_secondary(self):
+        from suite import case_results
+        self.age(self.old_group("20261201_090000"), 3600)
+        self.table()
+        summary = case_results.case_status(self.case)["comparison"]["summary"]
+        self.assertTrue(summary.startswith("높이 1: 정상 102.5 → 불량 130 nm (+27.5, +26.8%)"), summary)
+        self.assertIn("보조", summary)
+        self.assertIn("높이 차이 있음 (옛 여러장 비교)", summary)
+
+    def test_newer_group_leads_and_the_table_is_secondary(self):
+        from suite import case_results
+        self.table()
+        self.age(self.case.output_dir("ocr"), 3600)
+        self.old_group("20261202_090000")
+        summary = case_results.case_status(self.case)["comparison"]["summary"]
+        self.assertTrue(summary.startswith("높이 차이 있음 (옛 여러장 비교)"), summary)
+        self.assertIn("보조", summary)
+        self.assertIn("높이 1: 정상 102.5", summary)
+
+    def test_broken_record_is_ignored(self):
+        from suite import case_results
+        folder = self.case.output_dir("ocr") / "비교표_깨짐"
+        folder.mkdir()
+        (folder / "비교표기록.json").write_text("{깨짐", "utf-8")
+        self.assertEqual(case_results.table_records(self.case), [])
+        self.assertFalse(case_results.case_status(self.case)["comparison"]["done"])
 
 
 if __name__ == "__main__":

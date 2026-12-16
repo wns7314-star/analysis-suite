@@ -47,6 +47,17 @@ from PIL import Image, ImageOps, ImageTk
 import image_tags
 
 
+def default_criteria_file():
+    """지난 기준: 이 PC 전체 (항목명 + 단위) — 비교 화면과 Excel 비교표가 같은 파일을 쓴다."""
+    from tag_compare import default_criteria_file as where
+    return where()
+
+
+def CriteriaStore(path):
+    from tag_compare import CriteriaStore as store
+    return store(path)
+
+
 def open_path(path: Path) -> None:
     if sys.platform.startswith("win"):
         os.startfile(str(path))  # type: ignore[attr-defined]
@@ -1357,7 +1368,6 @@ class MeasurementAutomatorApp:
     def _open_compare(self) -> None:
         """정상·불량 비교 화면 — 태그가 없으면 표시하는 법 한 줄만."""
         from compare_view import ComparisonView
-        from tag_compare import default_criteria_file   # 지난 기준: 이 PC 전체 (항목명 + 단위)
         if not self.results:
             return
         if isinstance(self.root, (tk.Tk, tk.Toplevel)):
@@ -1455,18 +1465,24 @@ class MeasurementAutomatorApp:
                 overwrite=True,
                 compact=not self.detailed_excel_var.get(),
                 image_cell=image_cell,
+                criteria=CriteriaStore(default_criteria_file()),   # 비교표 화면에서 넣은 이 PC의 기준 그대로
             )
         except Exception as exc:
             messagebox.showerror("Excel 저장 실패", str(exc), parent=self.root)
             return
         if self.on_export:
             self.on_export(summary.output_path)
+            if summary.comparison_record:
+                self.on_export(summary.comparison_record)       # 허브 결과 목록에서 열 수 있게
         self.status_var.set(
             f"Excel 저장 완료 · 이미지 {summary.selected_images}장 · 측정값 {summary.measurement_count}개"
+            + (" · 정상·불량 비교표 포함" if summary.comparison_record else "")
         )
+        table = (f"\n\n‘정상·불량 비교표’ 시트(막대그래프 포함)를 함께 넣고, 비교 기록을 남겼습니다.\n"
+                 f"{summary.comparison_record}" if summary.comparison_record else "")
         if messagebox.askyesno(
             "저장 완료",
-            f"Excel 파일을 저장했습니다.\n\n{summary.output_path}\n\n지금 폴더를 열까요?",
+            f"Excel 파일을 저장했습니다.\n\n{summary.output_path}{table}\n\n지금 폴더를 열까요?",
             parent=self.root,
         ):
             open_path(summary.output_path.parent)

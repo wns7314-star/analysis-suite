@@ -193,7 +193,7 @@ class ComparisonView:
         self.fold_button = ttk.Button(head, text="", width=10, command=self.toggle_details)
         self.fold_button.pack(side="left", padx=(8, 0))
         columns = ("item", "unit", "normal", "defect", "diff", "pct", "note", "criterion", "judgement")
-        heads = ("항목", "단위", "정상 평균 (장)", "불량 평균 (장)", "차이 (불량−정상)", "변화율", "비고", "기준", "판정")
+        heads = tag_compare.TABLE_HEADS
         widths = (140, 46, 104, 104, 112, 64, 150, 80, 230)
         self.table_box = ttk.Frame(box)
         self.table = ttk.Treeview(self.table_box, columns=columns, show="headings",
@@ -203,16 +203,10 @@ class ComparisonView:
             self.table.column(column, width=width,
                               anchor="w" if column in ("item", "note", "judgement") else "center",
                               stretch=column == "judgement")
-        for item in self.result.items:
-            pct = f"{item.pct:+.1f}%" if item.pct is not None else "—"
-            self._rows[item.label] = self.table.insert("", "end", values=(
-                item.label, item.unit, f"{tag_compare.num(item.normal_mean)} ({item.normal.n})",
-                f"{tag_compare.num(item.defect_mean)} ({item.defect.n})", tag_compare.signed(item.diff), pct,
-                item.note, "", ""))
-            if item.pair_line:
-                self.table.insert("", "end", values=(
-                    "  └ 같은 패널 쌍", item.unit, "", "", tag_compare.signed(item.pair_diff), "",
-                    f"차이 평균 · {item.pairs}쌍", "", ""))
+        for row in tag_compare.table_rows(self.result):        # the same rows the Excel sheet is written from
+            iid = self.table.insert("", "end", values=row.screen(with_judgement=False)[:7] + ("", ""))
+            if not row.pair:
+                self._rows[row.item.label] = iid
         self.table.pack(fill="x")
         for row in self.criteria.values():          # the criteria came before the table: fill its two cells now
             row.apply(save=False)

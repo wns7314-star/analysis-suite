@@ -504,6 +504,20 @@ def group_comparison_records(project):
     return out
 
 
+def table_records(project):
+    """정상·불량 비교표 기록 (측정값 자동 읽기가 Excel과 함께 남기는 비교표기록.json, 도구 재편 단계 5), oldest first.
+    The newer flow for normal vs defect; the old 그룹비교기록.json records are still read as they are."""
+    out = []
+    for path in _files(project, "ocr", "*/비교표기록.json"):
+        data = _json(path)
+        if isinstance(data, dict) and data.get("kind") == "tag_table" and isinstance(data.get("headline"), str) \
+                and data["headline"]:
+            data["_path"] = path
+            data["_folder"] = path.parent
+            out.append(data)
+    return out
+
+
 def representative_group(groups):
     """The record that speaks for the many-image comparison: the newest confirmed verdict; an observation record
     (‘관찰값만 저장’, no verdict) only when there is no confirmed one — a later observation never hides a verdict."""
@@ -776,14 +790,26 @@ def case_status(project):
     cmp_records = comparison_records(project)
     groups = group_comparison_records(project)
     overlays = overlay_records(project)
+    tables = table_records(project)
     summary = ""
-    newest = max([(r["_folder"].stat().st_mtime, kind, r) for kind, records in
-                  (("group", groups[-1:]), ("overlay", overlays[-1:]), ("pair", cmp_records[-1:])) for r in records],
+
+    def saved(record):
+        return record["_path"].stat().st_mtime if "_path" in record else record["_folder"].stat().st_mtime
+
+    newest = max([(saved(r), kind, r) for kind, records in
+                  (("table", tables[-1:]), ("group", groups[-1:]), ("overlay", overlays[-1:]),
+                   ("pair", cmp_records[-1:])) for r in records],
                  key=lambda x: x[0], default=None)
-    if newest and newest[1] == "group":
+
+    def group_line():
         lead = representative_group(groups)
-        summary = " · ".join(x for x in (lead["conclusion"].get("headline", ""),
-                                         observation_note(groups, lead)) if x)
+        return " · ".join(x for x in (lead["conclusion"].get("headline", ""), observation_note(groups, lead)) if x)
+
+    # 정상·불량 비교: 비교표 기록과 구 여러장 비교 기록이 둘 다 있으면 최신 저장이 대표, 다른 쪽은 보조로 (시안 7절)
+    if newest and newest[1] == "table":
+        summary = tables[-1]["headline"] + (f" · 보조(이전 여러장 비교): {group_line()}" if groups else "")
+    elif newest and newest[1] == "group":
+        summary = group_line() + (f" · 보조(비교표): {tables[-1]['headline']}" if tables else "")
     elif newest and newest[1] == "overlay":
         summary = overlay_summary(overlays[-1])
     elif cmp_records:
@@ -793,7 +819,7 @@ def case_status(project):
                        + (f" ({_fmt(c.get('percent'), 1)}%)" if c.get("percent") is not None else ""))
         else:
             summary = "영상 관찰 기록"
-    put("comparison", len(cmp_records) + len(groups) + len(overlays), summary)
+    put("comparison", len(cmp_records) + len(groups) + len(overlays) + len(tables), summary)
     didov = didov_records(project)
     if didov:
         try:
