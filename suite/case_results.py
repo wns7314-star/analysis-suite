@@ -504,6 +504,19 @@ def group_comparison_records(project):
     return out
 
 
+def _table_excel_unchanged(data):
+    """The record speaks for its Excel only while that Excel is the one it was saved with (다츠 단계 5 검토 94번:
+    the same file saved again without the table kept showing the old conclusion). An Excel moved or deleted
+    cannot be compared: the record is kept as it was."""
+    excel, sha = Path(str(data.get("excel") or "")), str(data.get("excel_sha256") or "")
+    if not sha or not str(data.get("excel") or "") or not excel.is_file():
+        return True
+    try:
+        return file_sha256(excel) == sha
+    except OSError:
+        return True
+
+
 def table_records(project):
     """정상·불량 비교표 기록 (측정값 자동 읽기가 Excel과 함께 남기는 비교표기록.json, 도구 재편 단계 5), oldest first.
     The newer flow for normal vs defect; the old 그룹비교기록.json records are still read as they are."""
@@ -511,7 +524,7 @@ def table_records(project):
     for path in _files(project, "ocr", "*/비교표기록.json"):
         data = _json(path)
         if isinstance(data, dict) and data.get("kind") == "tag_table" and isinstance(data.get("headline"), str) \
-                and data["headline"]:
+                and data["headline"] and data.get("current", True) is not False and _table_excel_unchanged(data):
             data["_path"] = path
             data["_folder"] = path.parent
             out.append(data)

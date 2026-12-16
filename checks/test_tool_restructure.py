@@ -1244,6 +1244,91 @@ class ComparisonRecord(unittest.TestCase):
                 root.destroy()
 
 
+class RecordFollowsTheExcel(unittest.TestCase):
+    """단계 5 보완 (다츠 94번): 같은 파일 이름에 비교표 없이 다시 저장하면 옛 비교표기록은 현재 결론이 아니다.
+    옛 기록 파일은 지우지 않고(저장 데이터 보존) ‘지난 기록’으로 표시, 허브는 지금 Excel과 맞는 기록만 쓴다.
+    다른 파일 이름의 기록은 그대로."""
+
+    def setUp(self):
+        ocr_paths()
+        from suite.core import Project
+        self.temp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.temp.cleanup)
+        self.case = Project.create(self.temp.name, "덮어쓰기")
+        self.img = Path(self.temp.name) / "img"
+        self.img.mkdir()
+
+    def save(self, name, rows):
+        from measurement_ocr_v2 import export_excel
+        return export_excel(rows, self.case.output_dir("ocr") / name, overwrite=True)
+
+    def defects_off(self):
+        rows = stage5_rows(self.img)
+        for r in rows:
+            if r.tag == "불량":
+                r.selected = False
+        return rows
+
+    def test_overwrite_without_a_table_retires_the_old_record(self):
+        from openpyxl import load_workbook
+        from suite import case_results
+        first = self.save("측정값.xlsx", stage5_rows(self.img))
+        record = first.comparison_record
+        self.assertTrue(case_results.case_status(self.case)["comparison"]["done"])
+        again = self.save("측정값.xlsx", self.defects_off())
+        self.assertIsNone(again.comparison_record)
+        self.assertNotIn(SHEET, load_workbook(again.output_path).sheetnames)
+        self.assertTrue(record.exists())                                    # 저장 데이터는 지우지 않음
+        data = json.loads(record.read_text("utf-8"))
+        self.assertFalse(data["current"])
+        self.assertIn("비교표 없이 다시 저장", data["retired"])
+        self.assertEqual(case_results.table_records(self.case), [])
+        status = case_results.case_status(self.case)
+        self.assertFalse(status["comparison"]["done"])
+        self.assertNotIn("+27.5", status["comparison"]["summary"])
+
+    def test_retired_record_stays_retired_when_the_excel_is_gone(self):
+        """덮어쓴 뒤 Excel을 지워도(대조할 수 없어도) ‘지난 기록’은 현재 결론으로 돌아오지 않음."""
+        from suite import case_results
+        record = self.save("측정값.xlsx", stage5_rows(self.img)).comparison_record
+        self.save("측정값.xlsx", self.defects_off()).output_path.unlink()
+        self.assertTrue(record.exists())
+        self.assertEqual(case_results.table_records(self.case), [])
+
+    def test_saving_the_table_again_makes_it_current_again(self):
+        from suite import case_results
+        self.save("측정값.xlsx", stage5_rows(self.img))
+        self.save("측정값.xlsx", self.defects_off())
+        again = self.save("측정값.xlsx", stage5_rows(self.img))
+        self.assertTrue(json.loads(again.comparison_record.read_text("utf-8"))["current"])
+        self.assertEqual([r["_path"] for r in case_results.table_records(self.case)], [again.comparison_record])
+
+    def test_excel_changed_elsewhere_is_not_believed(self):
+        """다른 방법으로 같은 Excel이 바뀌었으면(기록의 SHA-256과 다름) 그 기록은 현재 결론으로 쓰지 않음."""
+        from suite import case_results
+        from measurement_ocr_v2 import export_excel
+        first = self.save("측정값.xlsx", stage5_rows(self.img))
+        export_excel([tagged(self.img / "z.png", 5)], self.temp.name + "/x.xlsx", overwrite=True)
+        first.output_path.write_bytes((Path(self.temp.name) / "x.xlsx").read_bytes())
+        self.assertEqual(case_results.table_records(self.case), [])
+        self.assertTrue(first.comparison_record.exists())
+
+    def test_other_files_keep_their_records(self):
+        from suite import case_results
+        kept = self.save("A.xlsx", stage5_rows(self.img)).comparison_record
+        self.save("B.xlsx", stage5_rows(self.img))
+        self.save("B.xlsx", self.defects_off())
+        self.assertEqual([r["_path"] for r in case_results.table_records(self.case)], [kept])
+        self.assertTrue(case_results.case_status(self.case)["comparison"]["summary"].startswith("높이 1: 정상 102.5"))
+
+    def test_moved_record_and_excel_still_count(self):
+        """Excel을 옮겼거나 지웠으면 대조할 수 없어 기록을 그대로 씀 (지금까지와 같음)."""
+        from suite import case_results
+        first = self.save("측정값.xlsx", stage5_rows(self.img))
+        first.output_path.unlink()
+        self.assertEqual([r["_path"] for r in case_results.table_records(self.case)], [first.comparison_record])
+
+
 class HubComparisonTable(unittest.TestCase):
     """단계 5: 허브 요약에 비교표 결론 한 줄 — 구 그룹비교 기록 건은 기존 결론 유지, 둘 다 있으면 최신이 대표."""
 

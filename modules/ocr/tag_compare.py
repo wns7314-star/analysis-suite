@@ -628,9 +628,10 @@ def record(result, results, criteria=None, excel=None) -> dict:
             "conclusion": conclusion(item, crit),
         })
     return {
-        "schema": 1, "kind": "tag_table",
+        "schema": 1, "kind": "tag_table", "current": True,
         "saved_at": datetime.datetime.now().isoformat(timespec="seconds"),
         "excel": str(excel) if excel else "",
+        "excel_sha256": "",        # 저장한 Excel의 SHA-256 — 허브는 지금 Excel과 같을 때만 이 기록을 결론으로 쓴다
         "normal_images": result.normal_images, "defect_images": result.defect_images,
         "tags": [{"file": r.path.name, "tag": r.tag, "panel": getattr(r, "panel", "") or ""} for r in used],
         "items": items, "badges": list(result.badges),
@@ -648,6 +649,25 @@ def save_record(folder, data) -> Path:
     temp.write_text(json.dumps(data, ensure_ascii=False, indent=2), "utf-8")
     os.replace(temp, path)
     return path
+
+
+def retire_record(excel_path):
+    """같은 Excel에 비교표 없이 다시 저장했을 때: 그 Excel의 옛 기록은 지우지 않고 ‘지난 기록’으로 표시
+    (다츠 단계 5 검토 94번 — 허브가 옛 결론을 현재 결론처럼 보이던 문제). 표시한 기록 경로, 없으면 None."""
+    import datetime
+    path = record_folder(excel_path) / RECORD
+    if not path.is_file():
+        return None
+    try:
+        data = json.loads(path.read_text("utf-8"))
+    except (OSError, ValueError):
+        return None
+    if not isinstance(data, dict) or data.get("current") is False:
+        return None
+    data["current"] = False
+    data["retired"] = (f"같은 파일에 비교표 없이 다시 저장됨 "
+                       f"({datetime.datetime.now().isoformat(sep=' ', timespec='minutes')}) — 지금 결론 아님")
+    return save_record(path.parent, data)
 
 
 def record_folder(excel_path) -> Path:

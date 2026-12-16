@@ -3310,10 +3310,14 @@ def export_excel(
         if temporary.exists():
             temporary.unlink()
     record_path = None
+    sha256 = file_sha256(destination)
+    tc = _tag_compare()
     if comparison is not None:
-        tc = _tag_compare()
-        record_path = tc.save_record(tc.record_folder(destination),
-                                     tc.record(comparison, results, judge_by, destination))
+        data = tc.record(comparison, results, judge_by, destination)
+        data["excel_sha256"] = sha256
+        record_path = tc.save_record(tc.record_folder(destination), data)
+    else:
+        tc.retire_record(destination)      # 이 Excel의 옛 비교표기록은 남기되 지금 결론이 아님으로
     selected_images = sum(result.selected and not result.error for result in results)
     return ExportSummary(
         output_path=destination,
@@ -3321,6 +3325,6 @@ def export_excel(
         measurement_count=measurement_count,
         review_count=review_count,
         column_count=column_count,
-        sha256=file_sha256(destination),
+        sha256=sha256,
         comparison_record=record_path,
     )
