@@ -479,6 +479,9 @@ class PairScreenTidy(unittest.TestCase):
                 p = hub.active.app.pair
                 self.assertFalse(p.model["confirmed"])
                 button = p.save_button
+                # whatever the fonts (they differ between PCs): the button takes its room first, so it is never the
+                # one squeezed when the row runs short
+                self.assertIs(button.master.pack_slaves()[0], button)
                 self.assertGreaterEqual(button.winfo_width(), button.winfo_reqwidth())
                 self.assertLessEqual(button.winfo_x() + button.winfo_width(), button.master.winfo_width())
                 # nothing cut at 1320 wide. A smaller screen (the Windows CI desktop) keeps the window narrower than
