@@ -2049,9 +2049,11 @@ class CleanupStage8(unittest.TestCase):
             self.assertFalse((ROOT / rel).exists(), rel)
         for rel in ("modules/statistics_tool/data_verdict.py", "suite/plain.py"):
             self.assertTrue((ROOT / rel).is_file(), rel)
-        listed = (ROOT / "SOURCE_FILES.txt").read_text("utf-8")
-        for rel in gone:
-            self.assertNotIn(rel, listed)
+        source_list = ROOT / "SOURCE_FILES.txt"      # 저장소에만 있음 (설치본에는 위의 파일 부재 확인으로 충분)
+        if source_list.is_file():
+            listed = source_list.read_text("utf-8")
+            for rel in gone:
+                self.assertNotIn(rel, listed)
 
     def test_no_statistics_tool_in_the_menu_or_the_conclusions(self):
         from suite import case_results
