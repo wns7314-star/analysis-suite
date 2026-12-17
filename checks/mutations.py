@@ -666,7 +666,7 @@ def run(tests, root):
 
 def probe(root):
     """Where the copy's checks import the product from, in the same child set-up the mutations use."""
-    names = ["suite.safe_output", "suite.case_results", "group_compare", "data_input",
+    names = ["suite.safe_output", "suite.case_results", "pair_compare", "data_verdict",   # 단계 8: 삭제된 엔진 대신 같은 폴더의 남은 모듈
              "excel_image_organizer_final_ux", "measurement_ocr_v2", "build_windows"]
     code, out, info = child(root, imports=["test_data_accuracy", "test_packaging", "test_metrology", *names])
     files = [f for n, f in sorted(info["loaded"].items()) if n.split(".")[-1] in {x.split(".")[-1] for x in names}]
