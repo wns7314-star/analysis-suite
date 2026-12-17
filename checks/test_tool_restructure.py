@@ -78,6 +78,15 @@ class MenuRestructure(unittest.TestCase):
                 self.assertEqual(menu[0], "comparison")
                 self.assertNotIn("statistics_tool", menu)
                 self.assertFalse(hub.tool_tree.exists("statistics_tool"))
+                # 단계 8 뒤에는 숨김 도구가 없음 — 숨김(hidden) 도구는 여전히 메뉴에 안 나오는지 가짜 도구로 확인
+                import dataclasses
+                from unittest.mock import patch
+                from suite import core
+                real = core.discover()
+                hidden = dataclasses.replace(real[0][0], id="hidden_tool", hidden=True)
+                with patch("suite.ui.discover", return_value=(real[0] + [hidden], real[1])):
+                    hub.reload_tools()
+                self.assertFalse(hub.tool_tree.exists("hidden_tool"))
             finally:
                 root.destroy()
 
