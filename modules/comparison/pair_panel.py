@@ -23,6 +23,18 @@ SLIDER = {'겹쳐 보기': ('불량 B 비율', 50), '밀어 보기': ('경계 �
 
 
 SIDE_TAG = {'normal': '[정상] ', 'defect': '[불량] '}
+OLD_GROUP_STATE = '.여러장비교_작업.json'   # the old many-image comparison's lists (read only: the tool is gone)
+
+
+def old_group_entries(project):
+    """The normal/defect lists the user made in the old many-image comparison: [{'path', 'side'}] — read, never written."""
+    try:
+        data = json.loads((project.output_dir('comparison') / OLD_GROUP_STATE).read_text('utf-8'))
+        if data.get('schema') == 1:
+            return [e for e in data.get('entries', []) if isinstance(e, dict) and Path(e.get('path', '')).is_file()]
+    except (OSError, ValueError, TypeError, AttributeError):
+        pass
+    return []
 
 
 class View:
@@ -308,11 +320,7 @@ class PairPanel:
         """'normal' / 'defect' / None for each image: what the user said on this screen, else the normal/defect lists
         the user made earlier in the many-image comparison (old cases)."""
         mine = self.user_roles()
-        try:
-            import group_compare as gc
-            entries = gc.load_state(self.project).get('entries', [])
-        except Exception:
-            entries = []
+        entries = old_group_entries(self.project)
         known = {}
         for e in entries:
             try:

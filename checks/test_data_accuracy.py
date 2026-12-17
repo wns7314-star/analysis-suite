@@ -113,95 +113,6 @@ class SameNameImages(unittest.TestCase):
             self.assertEqual(len(values.issues), 2)
 
 
-class GroupReadings(unittest.TestCase):
-    """여러 장 비교: 확인·수정은 그 판독에만 · 기준 이미지 변경 · 함께 이동한 치수선."""
-
-    def entries(self, t, extra_top=False):
-        from test_comparison import entry
-        es = [entry("normal", "A.png", [(11, "nm", 400, 120), (101, "nm", 700, 400)], t),
-              entry("normal", "B.png", [(12, "nm", 405, 118), (99, "nm", 702, 405)]
-                    + ([(55, "nm", 300, 40)] if extra_top else []), t),
-              entry("normal", "C.png", [(11.4, "nm", 402, 121), (100.5, "nm", 699, 402)], t),
-              entry("defect", "D.png", [(11.6, "nm", 398, 122), (180, "nm", 701, 398)], t),
-              entry("defect", "E.png", [(11.2, "nm", 398, 125), (100, "nm", 698, 395)], t),
-              entry("defect", "F.png", [(11.3, "nm", 401, 119), (100.8, "nm", 700, 401)], t)]
-        es[3]["detections"][1]["review"] = True          # D's Depth reading needs a look
-        return es
-
-    @staticmethod
-    def item_of(items, values, i, value):
-        return next(it for it in items if (values[i].get(it["key"]) or {}).get("value") == value)
-
-    def test_reference_change_keeps_depth_correction_on_depth(self):
-        import group_compare as gc
-        with tempfile.TemporaryDirectory() as t:
-            es = self.entries(t, extra_top=True)
-            items, values, _ = gc.align(es, 0)                # reference A: CD, Depth
-            depth = self.item_of(items, values, 0, 101)
-            edits, names = {}, {}
-            gc.set_edit(edits, es[3], depth, values, 3, 101.0)  # the user corrects D's Depth: 180 → 101
-            names[depth["id"]] = "Depth"
-            names[self.item_of(items, values, 0, 11)["id"]] = "CD"
-            items, values, _ = gc.align(es, 1)                # reference B (one more mark above): order changes
-            results, _ = gc.analyze(es, items, values, names, edits, design='image')
-            by = {r["name"]: r for r in results}
-            self.assertIn(101.0, by["Depth"]["defect_values"])
-            self.assertNotIn(101.0, by["CD"]["defect_values"])
-            self.assertEqual(sorted(by["CD"]["defect_values"]), [11.2, 11.3, 11.6])
-            for it in items:   # the correction shows only in the Depth item, in every view of it
-                shown = gc.cell_value(values, edits, 3, it, es[3])
-                self.assertEqual(shown == 101.0, gc.item_name(it, names) == "Depth", it)
-
-    def test_confirmation_does_not_follow_a_reading_into_another_item(self):
-        import group_compare as gc
-        from test_comparison import entry
-        with tempfile.TemporaryDirectory() as t:
-            es = [entry("normal", "A.png", [(11, "nm", 400, 120), (101, "nm", 700, 400)], t),
-                  entry("normal", "B.png", [(12, "nm", 405, 118), (99, "nm", 700, 405), (55, "nm", 760, 400)], t),
-                  entry("normal", "C.png", [(11.4, "nm", 402, 121), (100.5, "nm", 699, 402)], t),
-                  entry("defect", "D.png", [(11.6, "nm", 398, 122), (180, "nm", 702, 398)], t),
-                  entry("defect", "E.png", [(11.2, "nm", 398, 125), (100, "nm", 698, 395)], t)]
-            items, values, _ = gc.align(es, 0)
-            depth = self.item_of(items, values, 0, 101)
-            self.assertIn(depth["key"], values[3])
-            edits = {}
-            gc.set_edit(edits, es[3], depth, values, 3, 101.0)      # D's reading confirmed as Depth = 101
-            names = {depth["id"]: "Depth"}
-            # D read again with its second mark where B's 55 is (same reading, same identity), B as reference:
-            # the reading now belongs with B's 55 item, and the Depth confirmation must not come with it
-            es[3]["detections"][1]["box"][0] = 760
-            items, values, _ = gc.align(es, 1)
-            other = self.item_of(items, values, 1, 55)
-            self.assertIn(3, [i for i in range(len(es)) if other["key"] in values[i]])
-            for it in items:
-                self.assertNotEqual(gc.cell_value(values, edits, 3, it, es[3]), 101.0, gc.item_name(it, names))
-            results, _ = gc.analyze(es, items, values, names, edits, design='image')
-            moved = next(r for r in results if r["key"] == other["key"])
-            self.assertEqual([(e["file"], e["value"]) for e in moved["excluded"]], [("D.png", 180)])
-            self.assertIn("재확인", moved["excluded"][0]["reason"])
-
-    def test_dimension_lines_moved_together_keep_order_or_ask(self):
-        import group_compare as gc
-        with tempfile.TemporaryDirectory() as t:
-            from test_comparison import entry
-            es = self.entries(t)
-            es[3]["detections"][1]["review"] = False
-            es.append(entry("defect", "X.png", [(11.5, "nm", 700, 400), (102, "nm", 1000, 680)], t))  # both moved
-            items, values, _ = gc.align(es, 0)
-            cd, depth = self.item_of(items, values, 0, 11), self.item_of(items, values, 0, 101)
-            x = len(es) - 1
-            self.assertEqual((values[x][cd["key"]]["value"], values[x][depth["key"]]["value"]), (11.5, 102))
-            results, _ = gc.analyze(es, items, values, {cd["id"]: "CD", depth["id"]: "Depth"}, {}, design='image')
-            by = {r["name"]: r for r in results}
-            self.assertNotIn(11.5, by["Depth"]["defect_values"])
-            self.assertNotIn(11.5, by["CD"]["defect_values"])          # waits for the user's look
-            self.assertTrue(all("순서 확인" in e["reason"] for r in results for e in r["excluded"]))
-            edits = {}
-            gc.set_edit(edits, es[x], cd, values, x, 11.5)
-            gc.set_edit(edits, es[x], depth, values, x, 102.0)
-            by = {r["name"]: r for r in gc.analyze(es, items, values, {cd["id"]: "CD", depth["id"]: "Depth"}, edits, design='image')[0]}
-            self.assertIn(11.5, by["CD"]["defect_values"])
-            self.assertIn(102.0, by["Depth"]["defect_values"])
 
 
 class EDSColumnsAndReports(unittest.TestCase):
@@ -273,77 +184,6 @@ class EDSColumnsAndReports(unittest.TestCase):
             self.assertIn("가장 큰 변화 Si +40.00%p (불량부 D5)", str(book["EDS"]["A2"].value))
 
 
-class StatisticsInput(unittest.TestCase):
-    """통계: 열마다 고유 ID · 소수점 쉼표·모호한 숫자는 묻기 · Lot 배정 조건은 Lot 단위 · 순위 검정은 순위로 보고."""
-
-    def test_decimal_comma_and_duplicate_headings(self):
-        from data_input import read_table, AmbiguousNumbers
-        with tempfile.TemporaryDirectory() as d:
-            f = Path(d) / "측정.csv"
-            f.write_text("Panel;CD;CD;Depth\nP1;12,5;13,0;101,25\nP2;12,75;13,25;99,5\nP3;12,0;12,5;100,0\n", "utf-8")
-            t = read_table(f, ["데이터"])
-            self.assertEqual(t.columns, ["Panel", "CD · B열", "CD · C열", "Depth"])
-            self.assertEqual(t.ids, ["A", "B", "C", "D"])
-            self.assertEqual([r["CD · B열"] for r in t.rows], ["12.5", "12.75", "12.0"])
-            self.assertEqual([r["CD · C열"] for r in t.rows], ["13.0", "13.25", "12.5"])
-            self.assertEqual(t.source["열 ID"]["CD · C열"], "C")
-            g = Path(d) / "모호.csv"
-            g.write_text("Panel,Y\nP1,\"1,234\"\nP2,\"2,345\"\n", "utf-8")
-            with self.assertRaises(AmbiguousNumbers):
-                read_table(g, ["데이터"])
-            self.assertEqual([r["Y"] for r in read_table(g, ["데이터"], decimal=",").rows], ["1.234", "2.345"])
-            self.assertEqual([r["Y"] for r in read_table(g, ["데이터"], decimal=".").rows], ["1,234", "2,345"])
-            from data_input import splitnum
-            self.assertEqual(splitnum("1,234")[0], 1234.0)
-            self.assertIsNone(splitnum("12,5")[0])          # never 12 with ',5' left over
-
-    def lots(self):
-        from test_data_analysis import dataset
-        rows, level = [], {"L1": 100, "L2": 104, "L3": 101, "L4": 105}
-        for lot, cond in (("L1", "A"), ("L2", "A"), ("L3", "B"), ("L4", "B")):
-            for p in range(5):
-                rows.append((f"{lot}-P{p}", lot, cond, level[lot] + (p - 2) * 0.2 + (1 if cond == "B" else 0)))
-        return dataset(["패널", "Lot", "설비", "Y"], rows)
-
-    def test_condition_assigned_per_lot_is_compared_per_lot(self):
-        from test_data_analysis import run
-        from data_stats import GROUP
-        from data_verdict import verdict
-        r = run(self.lots(), GROUP, ["Y"], x="설비", id="패널", lot="Lot", independent=True)
-        self.assertEqual(r["test"]["unit"], "Lot")
-        self.assertEqual(r["test"]["n_units"], 4)
-        self.assertEqual(dict(r["metrics"])["독립 단위 수"], 4)
-        self.assertEqual(sorted(len(v) for v in r["chart"]["groups"].values()), [2, 2])
-        self.assertTrue(any("Lot 단위로 배정" in n for n in r["notes"]))
-        v = verdict(r)
-        self.assertTrue(any("분석 단위 Lot 4개" in e for e in v["evidence"]), v["evidence"])
-
-    def test_rank_test_on_equal_means_is_worded_as_ranks(self):
-        from test_data_analysis import dataset, run
-        from data_stats import GROUP
-        from data_verdict import verdict
-        groups = {"A": [1] * 9 + [91], "B": [10] * 10, "C": [5] * 5 + [15] * 5}
-        for vs in groups.values():
-            self.assertEqual(sum(vs) / len(vs), 10)            # the same mean in all three
-        t = dataset(["ID", "조건", "Y"], [(f"{g}{i}", g, v) for g, vs in groups.items() for i, v in enumerate(vs)])
-        r = run(t, GROUP, ["Y"], x="조건", id="ID", independent=True)
-        self.assertEqual(r["test"]["compares"], "순위·분포")
-        self.assertLess(r["p"], 0.05)
-        v = verdict(r)
-        self.assertNotIn("평균이 다름", v["headline"])
-        self.assertIn("순위(분포)", v["headline"])
-        self.assertTrue(any("평균 차이를 검정하지 않습니다" in e for e in v["evidence"]))
-        with tempfile.TemporaryDirectory() as d:
-            from data_charts import choices, render
-            from data_report import export
-            case = Project.create(d, "순위")
-            kind = choices(r)[0]
-            folder = export(case, r, render(r, kind), kind)
-            html = (folder / "분석보고서.html").read_text("utf-8")
-            self.assertIn("순위(분포)", html)
-            self.assertNotIn("평균이 다름", html)
-            record = json.loads((folder / "재현기록.json").read_text("utf-8"))
-            self.assertEqual(record.get("test", {}).get("compares"), "순위·분포")
 
 
 class SixteenBitImages(unittest.TestCase):
@@ -791,17 +631,6 @@ class ReadingStates(unittest.TestCase):
                     self.assertNotIn("91", slides)
                     self.assertNotIn("H1 11", slides)
 
-    def test_comparison_tool_uses_the_same_name_rule(self):
-        import group_compare as gc
-        from test_comparison import entry
-        with tempfile.TemporaryDirectory() as t:
-            es = [entry("normal", "A.png", [(10, "nm", 200, 300)], t), entry("defect", "B.png", [(11, "nm", 200, 300),
-                                                                                                (91, "nm", 560, 300)], t)]
-            es[0]["detections"][0]["name"] = "H1"
-            for det in es[1]["detections"]:
-                det["name"] = "H1"
-            items, values, _ = gc.align(es, 0)
-            self.assertEqual([c["value"] for c in values[1].values() if not c.get("review")], [])
 
     def same_name_case(self, d, row_ids=True):
         from measurement_ocr_v2 import export_excel
@@ -885,26 +714,6 @@ class ReadingStates(unittest.TestCase):
             self.assertTrue(any("모름" in t for t in values.issues[cr.image_key(moved)]))
 
 
-class GroupReadingsAccounted(unittest.TestCase):
-    def test_every_reading_once_even_when_a_shift_takes_its_place(self):
-        import group_compare as gc
-        from test_comparison import entry
-        with tempfile.TemporaryDirectory() as t:
-            es = [entry("normal", "A.png", [(10, "nm", 100, 100), (20, "nm", 300, 100), (30, "nm", 500, 100)], t),
-                  entry("normal", "B.png", [(11, "nm", 102, 101), (21, "nm", 301, 99), (31, "nm", 499, 102)], t),
-                  # X: three readings moved by (+300, +400), and 103 left where A's first mark is
-                  entry("defect", "X.png", [(103, "nm", 100, 100), (100, "nm", 400, 500), (101, "nm", 600, 500),
-                                            (102, "nm", 800, 500)], t)]
-            items, values, _ = gc.align(es, 0)
-            got = sorted(c["value"] for c in values[2].values())
-            # 2026-12-14 rule (1(a)): the reading displaced by the shift (103 where A's first mark is) is a weak
-            # placement — in no item (열 미배정 값), never a guessed item; the three moved together are placed
-            self.assertEqual(got, [100, 101, 102])
-            ledger = gc.account(es, items, values, {})
-            self.assertEqual(len(ledger), 10)                         # every included reading, once — nobody dropped
-            x = {rid: st for rid, st in ledger.items() if "X.png" in rid}
-            self.assertEqual(sorted(st for st, _ in x.values()), ["미매칭"] + ["재확인"] * 3)   # asked, every one
-            self.assertEqual(len({k for st, k in x.values() if st == "재확인"}), 3)          # three different items
 
 
 class PlacementBoundaries(unittest.TestCase):
@@ -947,75 +756,6 @@ class PlacementBoundaries(unittest.TestCase):
         sys.stderr.write("\n".join(lines) + "\n")
 
 
-class StatisticsDecimals(unittest.TestCase):
-    def test_mixed_marks_are_asked_not_averaged(self):
-        from data_input import read_table, AmbiguousNumbers
-        with tempfile.TemporaryDirectory() as d:
-            f = Path(d) / "혼합.csv"
-            f.write_text("ID;Y\nA;1.2\nB;\"2,5\"\n", "utf-8")
-            for choice in (None, ",", "."):
-                with self.assertRaises(AmbiguousNumbers):          # never 1.2 + 25 or 12 + 2.5
-                    read_table(f, ["데이터"], decimal=choice)
-
-    def test_duplicate_heading_keeps_its_unit_and_workbook_numbers_stay(self):
-        from data_input import read_table
-        from openpyxl import Workbook
-        with tempfile.TemporaryDirectory() as d:
-            f = Path(d) / "중복.xlsx"
-            wb = Workbook()
-            ws = wb.active
-            ws.title = "데이터"
-            ws.append(["Panel", "CD (nm)", "CD (nm)", "비고"])
-            ws.append(["P1", 1.5, 2.25, "12,5"])
-            ws.append(["P2", 1.75, 2.5, "13,0"])
-            wb.save(f)
-            t = read_table(f, ["데이터"], decimal=",")
-            self.assertEqual(t.columns, ["Panel", "CD · B열 (nm)", "CD · C열 (nm)", "비고"])
-            self.assertEqual(t.units, ["", "nm", "nm", ""])
-            self.assertEqual(len(t.columns), 4)
-            self.assertEqual([r["CD · B열 (nm)"] for r in t.rows], ["1.5", "1.75"])   # workbook numbers as they are
-            self.assertEqual([r["비고"] for r in t.rows], ["12.5", "13.0"])           # text decimals by the choice
-            self.assertEqual([c["unit"] for c in t.source["열"]], ["", "nm", "nm", ""])
-
-
-    def test_nd_does_not_skip_the_check_and_a_leading_zero_is_a_decimal(self):
-        from data_input import read_table, AmbiguousNumbers
-        with tempfile.TemporaryDirectory() as d:
-            x = Path(d) / "x.csv"
-            x.write_text('ID;X\nA;"0,125"\nB;2.6\n', "utf-8")
-            for choice in (None, ",", "."):
-                with self.assertRaises(AmbiguousNumbers):          # 0,125 is never 125, 2.6 never 26
-                    read_table(x, ["데이터"], decimal=choice)
-            y = Path(d) / "y.csv"
-            y.write_text('ID;Y\nA;"1,234"\nB;"2,500"\nC;"3,125"\nD;ND\nE;ND\n', "utf-8")
-            with self.assertRaises(AmbiguousNumbers):              # ND rows do not let 1,234 pass unasked
-                read_table(y, ["데이터"])
-            self.assertEqual([r["Y"] for r in read_table(y, ["데이터"], decimal=",").rows],
-                             ["1.234", "2.500", "3.125", "ND", "ND"])
-            self.assertEqual([r["Y"] for r in read_table(y, ["데이터"], decimal=".").rows],
-                             ["1,234", "2,500", "3,125", "ND", "ND"])      # thousands, read by the analysis as such
-
-    def test_units_come_from_the_heading_as_written(self):
-        from data_input import read_table, heading_unit
-        from openpyxl import Workbook
-        cases = {("CD (nm)", "CD (nm)"): ["nm", "nm"], ("CD [nm]", "CD [nm]"): ["nm", "nm"], ("CD", "CD"): ["", ""]}
-        with tempfile.TemporaryDirectory() as d:
-            for k, (heads, units) in enumerate(cases.items()):
-                f = Path(d) / f"단위{k}.xlsx"
-                wb = Workbook()
-                ws = wb.active
-                ws.title = "데이터"
-                ws.append(["Panel", *heads, "비고"])
-                ws.append(["P1", 1.5, 0.125, "ND"])
-                ws.append(["P2", 1234.5, 2.5, "ND"])
-                wb.save(f)
-                t = read_table(f, ["데이터"])
-                self.assertEqual(t.units[1:3], units, heads)
-                self.assertEqual([heading_unit(n) for n in t.columns[1:3]], units, t.columns)   # the shown name too
-                self.assertEqual(t.ids[1:3], ["B", "C"])
-                self.assertEqual(len(set(t.columns)), 4)
-                self.assertEqual([r[t.columns[1]] for r in t.rows], ["1.5", "1234.5"])   # workbook numbers stay
-                self.assertEqual([r[t.columns[2]] for r in t.rows], ["0.125", "2.5"])
 
 
 if __name__ == "__main__":

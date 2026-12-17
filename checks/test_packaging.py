@@ -15,8 +15,7 @@ class PackageList(unittest.TestCase):
         import build_windows as b
         ship, excluded = b.plan(BASE)
         for name in ("시작하기.html", "모듈_추가.md", "modules/ocr/README_사용방법.md",
-                     "modules/statistics_tool/examples/예제1_정상불량_CD비교.csv",
-                     "modules/statistics_tool/examples/예제2_시간순_CD변화.csv"):
+                     "modules/ocr/examples/정상불량_비교표_예제.json"):   # 단계 8: 설치본 예제가 바뀜
             self.assertIn(name, ship)
             self.assertTrue((BASE / name).is_file(), name)
         self.assertTrue(all(reason for reason in excluded.values()))
@@ -25,8 +24,8 @@ class PackageList(unittest.TestCase):
     def test_quoted_or_missing_entries_stop_the_list_check(self):
         import build_windows as b
         text = (BASE / "SOURCE_FILES.txt").read_text("utf-8")
-        quoted = text.replace("modules/statistics_tool/examples/예제1_정상불량_CD비교.csv",
-                              '"modules/statistics_tool/examples/\\354\\230\\210\\354\\240\\2341.csv"')
+        quoted = text.replace("modules/ocr/examples/정상불량_비교표_예제.json",
+                              '"modules/ocr/examples/\\354\\240\\225\\354\\203\\201.json"')
         with self.assertRaises(b.PackagingError) as caught:
             b.plan(BASE, quoted)
         self.assertIn("이스케이프", str(caught.exception))

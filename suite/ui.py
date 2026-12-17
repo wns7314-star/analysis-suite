@@ -398,6 +398,7 @@ class Hub:
         self.tabs.tab(1,text=f'분석 결과 ({len(self.result_rows)})')
         labels={t.id:t.title for t in self.tools}
         labels[case_results.REPORT_TOOL]='통합 보고서'
+        labels.setdefault('statistics_tool','측정 데이터 분석 (이전 기록)')  # 단계 8: 도구는 없고 옛 기록만
         for tree in (self.input_tree,self.result_tree):
             tree.delete(*tree.get_children())
         for n,(p,ok) in enumerate(zip(self.input_rows,present)):

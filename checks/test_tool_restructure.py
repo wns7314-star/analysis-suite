@@ -19,6 +19,9 @@
 단계 7 차이 영역: 두 장 겹쳐 비교 화면에서 [다르게 보이는 영역 표시]를 켜면 정렬된 두 장의 차이 윤곽과 면적률이
 나오고, 민감도를 바꾸면 따라 바뀌며(위치를 옮기면 다시 계산), 캡처를 저장할 수 있다. ‘차이 있음’ 판정이 아니라
 ‘다르게 보이는 영역’임과 ‘정렬 상태에 따라 면적률이 달라질 수 있습니다’를 함께 적는다. 캡처는 1페이지 요약 대표 이미지.
+단계 8 코드 정리: 여러 장 측정값 비교의 통계 판정 엔진(9종 상태·p·CI)과 측정 데이터 분석 도구 본체를 지우고, 옛 기록만
+읽기 전용으로 남긴다(허브 ‘이전 측정 데이터 분석 기록 있음’·파일 열기·통합보고서/PPT 옛 기록, 구 그룹비교 결론). 메뉴·화면·
+가이드 어디에도 p·CI·Δ 판정 문구가 없다. 설치본 예제 확인은 측정값 자동 읽기의 정상·불량 비교표 예제로 바뀐다.
 """
 import json
 import os
@@ -51,8 +54,9 @@ class MenuRestructure(unittest.TestCase):
         self.assertEqual(titles["comparison"], "두 장 겹쳐 비교")
         comparison = next(t for t in tools if t.id == "comparison")
         self.assertNotIn("여러 장", comparison.description)
-        # the measurement-analysis module stays installed (old records, read only) but is not offered
-        self.assertTrue(next(t for t in tools if t.id == "statistics_tool").hidden)
+        # 단계 8: 측정 데이터 분석 도구는 삭제됨 — 메뉴에 나오지 않고(숨김 항목으로도 없음),
+        # 옛 기록은 CleanupStage8 검사가 읽기 전용으로 계속 확인한다
+        self.assertNotIn("statistics_tool", [t.id for t in tools])
 
     def test_hub_cards_and_menu(self):
         from suite import case_results
@@ -89,7 +93,10 @@ class MenuRestructure(unittest.TestCase):
             (old / "재현기록.json").write_text(json.dumps({"chart": {}, "rows": 3}, ensure_ascii=False), "utf-8")
             status = case_results.case_status(case)
             self.assertTrue(status["statistics_tool"]["done"])
-            self.assertIn("statistics_tool", [t for t in case_results.CONCLUSION_ORDER])
+            # 단계 8(뮤즈 83·132번): 결론 순서에서는 빠지고, 옛 기록은 ‘있음’으로 계속 보임 (보호 의도: 옛 건이 오류 없이 열리고
+            # 옛 기록이 사라지지 않음 — 결론 순서에 남아 있는지 대신 표시를 확인)
+            self.assertNotIn("statistics_tool", case_results.CONCLUSION_ORDER)
+            self.assertEqual(status["statistics_tool"]["summary"], "이전 측정 데이터 분석 기록 있음 (1건)")
             root = tk_root()
             try:
                 hub = Hub(root, Path(t))
@@ -2021,6 +2028,148 @@ class SideBySideFont(unittest.TestCase):
             self.skipTest("이 PC에 한글 글꼴 없음")
         self.assertGreater(font.getbbox("정상")[2], 0)
         self.assertNotEqual(font.getmask("정").getbbox(), font.getmask("상").getbbox())
+
+
+
+# ---------------------------------------------------------------- 단계 8: 코드 정리 (옛 기록은 읽기 전용)
+
+OLD_RECORD = {"chart": {"mode": "기술 요약", "y": "CD", "unit": "nm", "n": 6}, "config": {"question": "분포 보기"},
+              "metrics": [["평균", 101.2]], "notes": [], "tables": []}
+
+JARGON = ("p값", "p =", "p=", "p<", "신뢰구간", "95% CI", " CI", "Δ", "경향", "차이 불명확", "유의확률", "유의하")
+
+
+class CleanupStage8(unittest.TestCase):
+
+    def test_engines_are_gone_and_old_record_readers_stay(self):
+        gone = ["modules/statistics_tool/" + n for n in ("panel.py", "data_input.py", "data_stats.py", "data_charts.py",
+                                                         "data_report.py", "guide.json", "module.json", "examples")]
+        gone += ["modules/comparison/group_compare.py", "modules/comparison/group_panel.py", "suite/inference.py"]
+        for rel in gone:
+            self.assertFalse((ROOT / rel).exists(), rel)
+        for rel in ("modules/statistics_tool/data_verdict.py", "suite/plain.py"):
+            self.assertTrue((ROOT / rel).is_file(), rel)
+        listed = (ROOT / "SOURCE_FILES.txt").read_text("utf-8")
+        for rel in gone:
+            self.assertNotIn(rel, listed)
+
+    def test_no_statistics_tool_in_the_menu_or_the_conclusions(self):
+        from suite import case_results
+        from suite.core import discover
+        tools = discover()[0]
+        self.assertNotIn("statistics_tool", [t.id for t in tools])
+        self.assertNotIn("statistics_tool", case_results.CONCLUSION_ORDER)
+
+    def test_old_statistics_record_is_read_only(self):
+        from openpyxl import load_workbook
+        from pptx import Presentation
+        from suite import case_pptx, case_results
+        from suite.core import Project
+        with tempfile.TemporaryDirectory() as t:
+            case = Project.create(t, "옛 분석")
+            old = case.output_dir("statistics_tool") / "20261201_090000"
+            old.mkdir(parents=True)
+            rec = old / "재현기록.json"
+            rec.write_text(json.dumps(OLD_RECORD, ensure_ascii=False), "utf-8")
+            before = rec.read_bytes()
+            status = case_results.case_status(case)
+            self.assertEqual(status["statistics_tool"]["summary"], "이전 측정 데이터 분석 기록 있음 (1건)")
+            self.assertNotIn("statistics_tool", [k for k in case_results.CONCLUSION_ORDER])
+            self.assertIn(rec, [p for p, _tool, _w in case.results()])            # 결과 목록에서 파일 열기
+            self.assertIn("데이터 분석", load_workbook(case_results.build_report(case)).sheetnames)   # 옛 기록 표시 유지
+            deck = Presentation(case_pptx.build_pptx(case))
+            self.assertTrue(any("측정 데이터 분석" in sh.text_frame.text for sl in deck.slides for sh in sl.shapes
+                                if sh.has_text_frame))
+            self.assertEqual(rec.read_bytes(), before)                             # 지우거나 고치지 않음
+
+    def test_no_verdict_jargon_on_menus_or_guides(self):
+        from suite.core import discover
+        tools = [t for t in discover()[0] if not t.hidden]
+        texts = []
+        for tool in tools:
+            texts += [tool.title, getattr(tool, "description", "") or ""]
+            guide = ROOT / "modules" / tool.id / "guide.json"
+            if guide.is_file():
+                texts.append(json.dumps(json.loads(guide.read_text("utf-8")), ensure_ascii=False))
+        joined = "\n".join(texts)
+        for word in JARGON + ("도구 재편 진행 중",):
+            self.assertNotIn(word, joined, word)
+
+    def test_no_verdict_jargon_on_the_new_screens(self):
+        for rel in ("modules/comparison/pair_panel.py", "modules/comparison/pair_compare.py",
+                    "modules/ocr/compare_view.py", "modules/ocr/tag_compare.py", "modules/ocr/one_page.py",
+                    "modules/comparison/panel.py"):
+            text = (ROOT / rel).read_text("utf-8")
+            strings = " ".join(__import__("re").findall(r"'[^'\n]*'|\"[^\"\n]*\"", text))
+            for word in ("p값", "신뢰구간", "95% CI", "Δ", "차이 불명확", "유의확률"):
+                self.assertNotIn(word, strings, (rel, word))
+
+    def test_overlay_screen_still_reads_the_old_normal_defect_lists(self):
+        """옛 여러 장 비교에서 정한 정상부·불량부 목록(.여러장비교_작업.json)은 두 장 겹쳐 비교가 계속 읽음 (엔진 없이)."""
+        import gc
+        import tkinter as tk
+        from unittest.mock import patch
+        sys.path[:0] = [str(ROOT / "modules" / "comparison"), str(ROOT / "modules" / "metrology")]
+        import pair_panel
+        from suite.core import Project
+        self.addCleanup(gc.collect)
+        footer = patch.object(pair_panel.pc, "footer_scale", lambda image: None)
+        footer.start()
+        self.addCleanup(footer.stop)
+        with tempfile.TemporaryDirectory() as t:
+            case = Project.create(t, "옛 목록")
+            img = Path(t) / "img"
+            img.mkdir()
+            a, b = region_images(img)
+            case.add_inputs([a, b])
+            state = case.output_dir("comparison") / ".여러장비교_작업.json"
+            state.write_text(json.dumps({"schema": 1, "entries": [{"path": str(a), "side": "normal"},
+                                                                  {"path": str(b), "side": "defect"}]}), "utf-8")
+            root = tk_root()
+            try:
+                frame = tk.Frame(root)
+                frame.pack(fill="both", expand=True)
+                p = pair_panel.PairPanel(frame, case)
+                root.update()
+                self.assertEqual(p.file_sides(), ["normal", "defect"])
+                p.close()
+            finally:
+                root.destroy()
+
+    def test_old_many_image_records_keep_the_confirmed_one_as_the_headline(self):
+        """옛 여러 장 비교 기록(읽기 전용): 나중의 관찰 기록이 먼저 확정된 판정을 가리지 않음 (전 GroupScreen b2 검사의 기록 쪽 보호)."""
+        from suite import case_results
+        confirmed = {"saved": "2026-01-01", "observed_only": False}
+        observed = {"saved": "2026-01-02", "observed_only": True}
+        self.assertIs(case_results.representative_group([confirmed, observed]), confirmed)
+        self.assertIs(case_results.representative_group([observed]), observed)
+        self.assertIsNone(case_results.representative_group([]))
+
+    def test_package_example_is_the_comparison_table(self):
+        """설치본 확인(--check-examples): 첫 분석 건·두 번째 분석 건에서 측정값 자동 읽기 예제가 비교표를 만든다."""
+        import gc
+        import tkinter as tk
+        from suite import boot
+        self.addCleanup(gc.collect)
+        with tempfile.TemporaryDirectory() as t:
+            out = Path(t) / "examples.json"
+            root = tk.Tk()
+            try:
+                boot.check_examples(root, out)
+            except SystemExit:          # 실패해도 기록은 남음 — 아래 단언이 어느 값이 틀렸는지 보여 준다
+                pass
+            data = json.loads(out.read_text("utf-8"))
+        self.assertNotEqual(data["first"]["case_id"], data["second"]["case_id"])
+        for key in ("first", "second"):
+            v = data[key]
+            self.assertEqual(v["active_case"], v["case_id"])
+            self.assertEqual((v["rows"], len(v["columns"])), (8, 3))      # 이미지 8장 · 항목 3개
+            self.assertTrue(v["file"].endswith("정상불량_비교표_예제.json"))
+            self.assertTrue(v["file"].startswith(str(ROOT)))
+            self.assertEqual(v["normal"], 4)
+            self.assertEqual(v["defect"], 4)
+            self.assertTrue(v["conclusion"].startswith("높이 1: 정상 "))
+        self.assertTrue(data["ok"])
 
 
 if __name__ == "__main__":

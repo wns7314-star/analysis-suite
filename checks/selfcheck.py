@@ -1082,7 +1082,7 @@ class Acceptance(unittest.TestCase):
         receipt=self.root/'startup.json'
         cmd=[str(BASE/'AnalysisSuite.exe')] if os.name=='nt' else [sys.executable,str(BASE/'start.py')]
         subprocess.run(cmd+['--check-launcher',str(receipt)],check=True,timeout=45)
-        self.assertTrue({'image','ocr','eds','metrology','comparison','statistics_tool'} <= set(json.loads(receipt.read_text('utf-8'))['tools']))
+        self.assertTrue({'image','ocr','eds','metrology','comparison'} <= set(json.loads(receipt.read_text('utf-8'))['tools']))  # 단계 8: statistics_tool 삭제
 
     def test_main_window_project_selection(self):
         import tkinter as tk
@@ -1298,20 +1298,19 @@ class Acceptance(unittest.TestCase):
             self.assertEqual(post('history'),[])
 
 
-from test_data_analysis import MeasurementAnalysis, MeasurementPanel
-from test_comparison import ComparisonMath, OverlayComparison, OverlayPairRules, GroupComparison, GroupComparisonScreen, GroupScreenLayout
+from test_comparison import ComparisonMath, OverlayComparison, OverlayPairRules
 from test_metrology import MetrologyGeometry, MetrologyWorkflow, GreenMarkerCalibration, SourceProtection
-from test_data_accuracy import (SameNameImages, GroupReadings, EDSColumnsAndReports, StatisticsInput, SixteenBitImages,
-                                OutputsKeepEarlierFiles, StandaloneOCRExcel, GroupReadingsAccounted, StatisticsDecimals,
+from test_data_accuracy import (SameNameImages, EDSColumnsAndReports, SixteenBitImages,
+                                OutputsKeepEarlierFiles, StandaloneOCRExcel,
                                 ReadingStates, PlacementBoundaries)
-from test_judgement import Rules, ComparisonTool, AnalysisTool, Round2, Round3, Round4, Round5, Round6
-from test_ux_p0 import PairDefaults, InstrumentLabels, ExternalResults, GroupScreen, OneClickAnalysis, PairedOnlyWhenConfirmed, PairEvidence, StatisticsCheckboxes, OcrTableLayouts  # noqa: E402
+from test_ux_p0 import PairDefaults, InstrumentLabels, ExternalResults, OcrTableLayouts  # noqa: E402
+# 단계 8: 측정 데이터 분석·여러 장 비교 엔진 전용 검사(test_judgement·test_data_analysis 등)는 엔진과 함께 삭제
 # 2026-12-14 회사 PC 테스트 후기 버그 수정: Excel 열 · 소수점 · EDS 저장/이력 · 도움말
 from test_pc_bugfixes import ExcelColumns, DecimalPoint, SaveWhere, HistoryOpens, GuideWording  # noqa: E402
 from test_tool_restructure import MenuRestructure, TagRules, ReviewScreenTags, TagsSavedAndRestored, PairScreenTidy, \
     ComparisonTable, ComparisonScreen, ReviewListFits, \
-    CriteriaJudgement, CriteriaMemory, CriteriaScreen, ComparisonExcel, ComparisonRecord, RecordFollowsTheExcel, HubComparisonTable, OnePageSummary, OnePageMemos, OnePageButton, ReportTableSection, RegionRules, RegionEdge, RegionScreen, RegionGuide, SideBySideFont
-from test_user_flow import Verdicts, CaseResults, HubFlow, NoReferenceCycles, Warmup
+    CriteriaJudgement, CriteriaMemory, CriteriaScreen, ComparisonExcel, ComparisonRecord, RecordFollowsTheExcel, HubComparisonTable, OnePageSummary, OnePageMemos, OnePageButton, ReportTableSection, RegionRules, RegionEdge, RegionScreen, RegionGuide, SideBySideFont, CleanupStage8
+from test_user_flow import CaseResults, HubFlow, NoReferenceCycles, Warmup
 
 if __name__=='__main__':
     import faulthandler

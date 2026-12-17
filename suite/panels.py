@@ -111,8 +111,6 @@ class Session:
         self.frame.grid_remove()
 
     def busy(self):
-        if self.tool.id == 'statistics_tool':
-            return self.app.busy
         worker = getattr(self.app, 'worker', None)
         if self.tool.id == 'ocr' and self.app.cancel_button.instate(['!disabled']):
             return True

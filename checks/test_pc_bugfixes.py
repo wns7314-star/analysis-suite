@@ -485,128 +485,11 @@ class DecimalPoint(unittest.TestCase):
         self.assertEqual({d.detection_id: d.review_required for d in r.detections},
                          {"d1": True, "d2": True, "d3": True, "d4": True, "d5": False, "d6": False})
 
-    def test_comparison_asks_when_another_image_has_the_point(self):
-        """비교 도구 확인 단계: 정상 2.494 µm · 불량 2494 µm(같은 항목) → 불량 값은 소수점 확인 전까지 쓰지 않음."""
-        sys.path.insert(0, str(ROOT / "checks"))
-        import group_compare as gc
-        from test_comparison import entry
-        with tempfile.TemporaryDirectory() as t:
-            es = [entry("normal", "N1.png", [(2.494, "µm", 300, 200)], t),
-                  entry("normal", "N2.png", [(2.51, "µm", 301, 201)], t),
-                  entry("defect", "D1.png", [(2494, "µm", 300, 200)], t)]
-            items, values, _ = gc.align(es, 0)
-            key = items[0]["key"]
-            self.assertTrue(values[2][key]["review"], values[2])
-            v, why = gc.usable_value(values, {}, 2, items[0], es[2])
-            self.assertIn("소수점 자리만 다름", why)
-            self.assertFalse(values[0][key]["review"] or values[1][key]["review"])
 
-    def test_comparison_check_step_counts_decimal_reasons(self):
-        """보완 ①-2: 비교 도구 확인 바가 소수점 사유도 ‘확인 필요 n건’으로 세고, [값 확인]으로 그 값으로 가며,
-        확인 창에 실제 사유(소수점 자리)를 보여 줌. (수정 전: 소수점 사유는 세지 않아 바가 안 뜸)"""
-        import tkinter as tk
-        import group_compare as gc
-        import group_panel
-        from suite.core import Project
-        sys.path.insert(0, str(ROOT / "checks"))
-        from test_comparison import entry
-        with tempfile.TemporaryDirectory() as t:
-            project = Project.create(Path(t) / "case", "소수점")
-            root = tk.Tk()
-            root.geometry("1320x850")
-            try:
-                frame = tk.Frame(root)
-                frame.pack(fill="both", expand=True)
-                g = group_panel.GroupPanel(frame, project)
-                g.state["entries"] = [entry("normal", "N1.png", [(2.494, "µm", 300, 200)], t),
-                                      entry("normal", "N2.png", [(2.51, "µm", 301, 201)], t),
-                                      entry("defect", "D1.png", [(2494, "µm", 300, 200)], t)]
-                g.persist()
-                g.refresh()
-                root.update()
-                self.assertEqual(len(g.unsure_values()), 1)
-                text = g.review_text.get()
-                self.assertIn("확인 필요 1건", text)
-                self.assertIn("소수점", text)
-                self.assertTrue(g.review_bar.winfo_ismapped())
-                self.assertEqual(g.review_button.cget("text"), "값 확인")
-                g.review_button.invoke()
-                root.update()
-                self.assertEqual(g.value_tree.selection(), ("2",))
-                item = g.items[0]
-                self.assertIn("소수점", g.review_reason(2, item))
-            finally:
-                root.destroy()
 
-    def test_not_comparable_because_values_wait_for_a_check_says_so(self):
-        """피클 UX: 확인 전 값 때문에 비교가 안 될 때 결론 사유가 ‘같은 순번의 측정값이 없음’이 아니라 ‘확인 전 값 n개’ —
-        [값 확인]으로 이어짐. (수정 전: 같은 순번 값이 없다고 잘못 설명)"""
-        import group_compare as gc
-        sys.path.insert(0, str(ROOT / "checks"))
-        from test_comparison import entry
-        with tempfile.TemporaryDirectory() as t:
-            es = [entry("normal", "N1.png", [(2.494, "µm", 300, 200)], t),
-                  entry("defect", "D1.png", [(2494, "µm", 300, 200)], t)]
-            for e in es:
-                e["detections"][0]["review"] = True
-            items, values, _ref = gc.align(es)
-            for design in ("unconfirmed", "image"):
-                _results, concl = gc.analyze(es, items, values, design=design)
-                text = " ".join(str(v) for k, v in concl.items() if isinstance(v, str))
-                self.assertNotIn("같은 순번", text, concl)
-                self.assertIn("확인 전 값 2개", text, concl)
 
-    def test_item_table_scrolls_sideways_instead_of_being_cut(self):
-        """피클 UX: 1320×850 화면에서 ‘측정 항목’ 표 오른쪽(정상·불량 평균, 단위, 뺀 값)이 잘려 보이지 않던 것 — 가로
-        스크롤바로 끝까지 볼 수 있음. (수정 전: 가로 스크롤 없음)"""
-        import tkinter as tk
-        import group_panel
-        from suite.core import Project
-        with tempfile.TemporaryDirectory() as t:
-            project = Project.create(Path(t) / "case", "표")
-            root = tk.Tk()
-            root.geometry("1320x850")
-            try:
-                frame = tk.Frame(root)
-                frame.pack(fill="both", expand=True)
-                g = group_panel.GroupPanel(frame, project)
-                root.update()
-                self.assertTrue(str(g.item_tree.cget("xscrollcommand")))
-                self.assertTrue(g.item_xscroll.winfo_ismapped())
-            finally:
-                root.destroy()
 
-    def test_large_numbers_are_written_without_exponents(self):
-        """피클 UX: µm→nm 환산한 큰 값이 ‘2.49e+06’ 같은 지수로 보이지 않음 — 2494000 그대로(편집 창에서도 다시 읽힘)."""
-        import group_compare as gc
-        self.assertEqual(gc.num(2494000.0), "2494000")
-        self.assertEqual(gc.num(123456.7, 2), "123456.7")
-        self.assertEqual(float(gc.num(2494000.0, 6).replace(",", ".")), 2494000.0)
-        self.assertEqual(gc.num(0.0004), "0.0004")
 
-    def test_golden_set_no_decimal_lost_without_a_warning(self):
-        """골든 세트(합성, 실제 RapidOCR): 흐린 1·2 px 소수점 + JPEG. 측정값 자동 읽기·비교 도구 모두 — 소수점이 빠진
-        값이 경고 없이 포함되는 경우 0건, 판독을 통째로 잃는 경우 0건. (수정 전: 이 세트에서 누락 29·무경고 오판 7)"""
-        from measurement_ocr_v2 import RapidOCREngine, scan_image, ImageIdentity
-        import group_compare as gc
-        values = [("2.494", "µm"), ("0.835", "µm"), ("1.07", "µm"), ("12.5", "nm"), ("345.6", "nm"), ("3.21", "µm")]
-        engine = RapidOCREngine()
-        problems = []
-        with tempfile.TemporaryDirectory() as t:
-            for size, dot, shade, quality in ((14, 1, 110, 60), (16, 1, 150, 60), (20, 1, 110, 60), (20, 2, 90, 50)):
-                path = faint_point_image(Path(t) / f"g{size}_{dot}_{shade}.jpg", values, size, dot, shade, quality)
-                read = {d.point_name: d for d in scan_image(ImageIdentity(path, "g", 1), engine).detections}
-                compared = gc.scan(path, engine)["detections"]
-                for k, (value, unit) in enumerate(values):
-                    d = read.get(f"H{k + 1}")
-                    if d is None:
-                        problems.append(("판독 없음", path.name, value))
-                    elif d.value_text != value and d.included and not d.review_required:
-                        problems.append(("무경고 오판", path.name, value, d.value_text))
-                    c = next((c for c in compared if c["name"] == f"H{k + 1}"), None)
-                    if c is not None and c["text"] != value and c["included"] and not c["review"]:
-                        problems.append(("비교 도구 무경고 오판", path.name, value, c["text"]))
-        self.assertEqual(problems, [])
 
 
 
@@ -632,14 +515,6 @@ class GuideWording(unittest.TestCase):
         self.assertEqual((f"{diff:+.4g}", f"{pct:+.1f}%"), ("+41", "+13.6%"))
         self.assertIn(f"Depth {a:.4g} → {b:.4g} nm ({diff:+.4g} nm, {pct:+.1f}%)", example)
 
-    def test_statistics_guide_lists_the_real_conclusions(self):
-        text = json.dumps(self.guide("statistics_tool"), ensure_ascii=False)
-        self.assertNotIn("우연으로 보기 어려운", text)
-        step = " ".join(self.guide("statistics_tool")["steps"][2])
-        self.assertIn("범주 비율을 비교하면 ‘연관 있음 / 차이 불명확’", step)   # 차이 불명확: only there
-        for label in ("차이 있음", "실무적으로 동등", "판단 불가", "Δ 확인 필요", "판단 보류"):
-            self.assertIn(label, step)
-        self.assertIn("판단 보류", self.guide("statistics_tool")["example"])
 
     def test_reading_guide_says_what_the_plain_reasons_say(self):
         """결론 읽는 법(통계 도구 결과 탭)과 쉬운 이유(plain)가 같은 규칙: 차이 있음은 95% CI 0 미포함 + 90% CI ±Δ 밖."""
@@ -652,8 +527,7 @@ class GuideWording(unittest.TestCase):
         self.assertIn("95% CI)가 0을 포함", why_unclear)
         self.assertIn("95% CI가 0을 포함", guide.split(plain.INCONCLUSIVE + ":")[1].split("·")[0])
         self.assertIn(plain.DELTA_PENDING, guide)
-        panel = (ROOT / "modules" / "statistics_tool" / "panel.py").read_text("utf-8")
-        self.assertIn("text=READING_GUIDE", panel)          # the tool shows this very text
+        # 단계 8: 이 글을 보여 주던 측정 데이터 분석 화면은 삭제됨 — 옛 기록 설명에 쓰는 plain 규칙만 확인
 
 
 if __name__ == "__main__":

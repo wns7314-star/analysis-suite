@@ -812,7 +812,7 @@ def _fmt(v, digits=3):
 
 
 # Which result answers the question first: judgments, then composition, then measurements.
-CONCLUSION_ORDER = ["statistics_tool", "comparison", "eds", "metrology", "ocr", "image"]
+CONCLUSION_ORDER = ["comparison", "eds", "metrology", "ocr", "image"]   # 단계 8: 측정 데이터 분석은 옛 기록 표시만
 
 
 def conclusions(status, titles=None):
@@ -875,14 +875,10 @@ def case_status(project):
         else:
             summary = "영상 관찰 기록"
     put("comparison", len(cmp_records) + len(groups) + len(overlays) + len(tables), summary)
+    # 측정 데이터 분석 도구는 없어짐(단계 8): 옛 기록은 지우지 않고 ‘있음’만 — 파일은 결과 목록에서 열고, 결론은 통합
+    # 보고서·PPT의 옛 기록 칸에서 (data_verdict, 읽기 전용)
     didov = didov_records(project)
-    if didov:
-        try:
-            v = verdict_module().verdict(didov[-1])
-            summary = f"[{v['label']}] {v['headline']}"
-        except Exception:
-            summary = f"분석 {len(didov)}건"
-    put("statistics_tool", len(didov), summary if didov else "")
+    put("statistics_tool", len(didov), f"이전 측정 데이터 분석 기록 있음 ({len(didov)}건)" if didov else "")
     return status
 
 

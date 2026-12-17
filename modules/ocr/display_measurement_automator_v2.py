@@ -1383,6 +1383,34 @@ class MeasurementAutomatorApp:
             self.compare_view = ComparisonView(page, self.results, self.template, on_close=page.destroy,
                                                criteria_file=default_criteria_file(), on_summary=self._save_summary)
 
+    EXAMPLE = Path(__file__).resolve().parent / "examples" / "정상불량_비교표_예제.json"
+
+    def load_example(self) -> Path:
+        """예제(합성, 회사 자료 아님): 같은 패널의 정상부·불량부 4쌍 · 항목 3개 — 읽은 뒤의 결과처럼 열고 [정상]/[불량]과
+        패널 번호까지 붙여 바로 비교표를 볼 수 있게 한다. 그림은 임시 폴더에 만든다(분석 건에는 등록하지 않음)."""
+        import tempfile
+        from PIL import Image
+        from measurement_ocr_v2 import Box, ImageScanResult, MeasurementDetection, file_sha256
+        data = json.loads(self.EXAMPLE.read_text("utf-8"))
+        folder = Path(tempfile.mkdtemp(prefix="측정값_예제_"))
+        results = []
+        for n, entry in enumerate(data["images"], 1):
+            path = folder / entry["file"]
+            Image.new("RGB", (1000, 800), (110, 110, 110)).save(path)
+            detections = [MeasurementDetection(f"{path.stem}-{k}", Box(120 + 260 * (k - 1), 390, 80, 20), 1000, 800,
+                                               order=k, value_text=f"{value:g}", unit=data.get("unit", "nm"),
+                                               confidence=.99)
+                          for k, value in enumerate(entry["values"], 1)]
+            results.append(ImageScanResult(path, path.stem, n, 1000, 800, detections=detections,
+                                           source_sha256=file_sha256(path)))
+        self.events.put(("done", results))
+        self._poll_events()
+        for result, entry in zip(self.results, data["images"]):
+            result.tag, result.panel = entry.get("tag", ""), entry.get("panel", "")
+        self.status_var.set(f"예제 · {self.EXAMPLE.name} · 이미지 {len(self.results)}장 (정상·불량 표시됨) — "
+                            "[정상·불량 비교]로 비교표를 보세요")
+        return self.EXAMPLE
+
     def _save_summary(self, view) -> None:
         """[1페이지 요약]: A4 한 장 HTML을 결과 폴더에 저장하고 연다 (허브 결과 목록에도 등록)."""
         import datetime
