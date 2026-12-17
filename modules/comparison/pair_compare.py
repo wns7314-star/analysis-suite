@@ -122,7 +122,8 @@ def difference(a_image, aligned, mask, threshold):
     ga = np.asarray(a_image.convert('L'), dtype=np.int16)
     gb = np.asarray(aligned.convert('L'), dtype=np.int16)
     import cv2
-    m = np.asarray(mask) > 0
+    # Where both images really exist: B's edge row, blended with the black fill by the resampling, is left out too
+    m = cv2.erode((np.asarray(mask) > 0).astype(np.uint8), np.ones((3, 3), np.uint8)) > 0
     m[int(m.shape[0] * (1 - FOOTER)):] = False
     # A light blur keeps noise and one-pixel misalignment from counting as a difference — over the compared pixels
     # only (Dot 단계 7 검토: blurring first let the black outside B spread a false difference into the edge; the
