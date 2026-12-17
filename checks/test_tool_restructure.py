@@ -44,6 +44,12 @@ def tk_root():
 class MenuRestructure(unittest.TestCase):
     """단계 1: 메뉴·허브 순서."""
 
+    def tearDown(self):
+        # 테스트마다 허브(Tk)를 새로 만들므로, 그 Tk 객체는 만든 주 스레드에서 바로 정리
+        # (다음 테스트의 읽기 스레드에서 정리되면 Tcl_AsyncDelete로 프로세스가 멈춤)
+        import gc
+        gc.collect()
+
     def test_modules_order_and_titles(self):
         from suite.core import discover
         tools, errors = discover()
