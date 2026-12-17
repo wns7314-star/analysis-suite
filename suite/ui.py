@@ -273,7 +273,10 @@ class Hub:
                 ok=status.get(tool_id,{}).get('done')
                 self.tool_tree.item(tool_id,text=('✓ ' if ok else '   ')+titles[tool_id],tags=('done',) if ok else ())
         self.metrics[2].set(f'{done}/{len(self.step_cards)}')
-        self.counts.set(f'원본 {self.metrics[0].get()}개 · 저장 결과 {self.metrics[1].get()}개 · 완료 단계 {done}/{len(self.step_cards)}')
+        # 단계 8: 측정 데이터 분석은 카드가 없어도 옛 기록이 있으면 허브 요약 줄에 ‘있음 (N건)’을 계속 보임
+        legacy=status.get('statistics_tool',{}).get('summary','') if 'statistics_tool' not in self.step_cards else ''
+        self.counts.set(f'원본 {self.metrics[0].get()}개 · 저장 결과 {self.metrics[1].get()}개 · 완료 단계 {done}/{len(self.step_cards)}'
+                        +(' · '+legacy if legacy else ''))
         self.next_text.set('다음 할 일 · '+case_results.next_step(self.project,status))
         self.report_button.configure(state='normal' if done else 'disabled')
 

@@ -114,6 +114,8 @@ class MenuRestructure(unittest.TestCase):
                 hub.update_progress()
                 root.update()
                 self.assertNotIn("진행 현황을 읽지 못했습니다", hub.status.get())
+                # 피클 권장 A(뮤즈 지시): 카드가 없어도 허브 요약 줄에 옛 기록 ‘있음 (N건)’이 실제로 보임
+                self.assertIn("이전 측정 데이터 분석 기록 있음 (1건)", hub.counts.get())
                 self.assertFalse(hub.status.get().startswith("등록 오류"))
             finally:
                 root.destroy()
@@ -2063,6 +2065,17 @@ class CleanupStage8(unittest.TestCase):
             listed = source_list.read_text("utf-8")
             for rel in gone:
                 self.assertNotIn(rel, listed)
+
+    def test_start_page_has_no_removed_tools_or_p_value_guidance(self):
+        """배포본 시작하기.html(피클 권장 B): 없어진 두 도구의 사용법과 p값 판정 안내가 남지 않고, 현재 흐름을 안내."""
+        page = (ROOT / "시작하기.html").read_text("utf-8")
+        for gone in ("<td>측정 데이터 분석</td>", "<td>정상·불량 이미지 비교</td>", "<h2>측정 데이터 분석</h2>",
+                     "여러 장 측정값 비교’ 탭", "무엇을 알고 싶나요", "판단 요약", "p값", "t-검정", "Kruskal", "ANOVA",
+                     "공정능력", "DIDOV", "6개 단계", "데이터 분석 판단"):
+            self.assertNotIn(gone, page)
+        for now in ("<td>두 장 겹쳐 비교</td>", "<h2>정상·불량 여러 장 비교</h2>", "<h2>두 장 겹쳐 비교</h2>",
+                    "5개 도구", "이전 측정 데이터 분석 기록 있음 (N건)"):
+            self.assertIn(now, page)
 
     def test_no_statistics_tool_in_the_menu_or_the_conclusions(self):
         from suite import case_results

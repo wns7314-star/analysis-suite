@@ -627,6 +627,14 @@ MUTATIONS = [
      '            result.tag, result.panel = entry.get("tag", ""), entry.get("panel", "")',
      '            result.tag, result.panel = "", entry.get("panel", "")',
      ["test_tool_restructure.CleanupStage8.test_package_example_is_the_comparison_table"]),
+    ("허브 요약 줄에 옛 기록 표시 빠짐 (재편 8 보완 A)", "suite/ui.py",
+     "                        +(' · '+legacy if legacy else ''))",
+     "                        )",
+     ["test_tool_restructure.MenuRestructure.test_an_old_case_with_old_records_opens_without_errors"]),
+    ("시작하기에 옛 측정 데이터 분석 안내가 돌아옴 (재편 8 보완 B)", "시작하기.html",
+     '<h2>예전 버전의 기록</h2>',
+     '<h2>측정 데이터 분석</h2><p>Welch t-검정 p값으로 판정합니다.</p><h2>예전 버전의 기록</h2>',
+     ["test_tool_restructure.CleanupStage8.test_start_page_has_no_removed_tools_or_p_value_guidance"]),
 ]
 
 
