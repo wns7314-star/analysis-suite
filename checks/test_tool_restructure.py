@@ -44,6 +44,10 @@ def tk_root():
 class MenuRestructure(unittest.TestCase):
     """단계 1: 메뉴·허브 순서."""
 
+    def tearDown(self):
+        import gc
+        gc.collect()        # Tk 객체를 주 스레드에서 정리 (다른 스레드의 GC가 지우면 Tcl_AsyncDelete로 멈춤)
+
     def test_modules_order_and_titles(self):
         from suite.core import discover
         tools, errors = discover()
@@ -115,6 +119,24 @@ class MenuRestructure(unittest.TestCase):
                 root.update()
                 self.assertNotIn("진행 현황을 읽지 못했습니다", hub.status.get())
                 self.assertFalse(hub.status.get().startswith("등록 오류"))
+                # 피클 #139 권장 A: 옛 기록 ‘있음’이 허브 화면(진행 줄)에 실제로 보임 — case_status 문자열만으로는 못 잡았음
+                self.assertIn("이전 측정 데이터 분석 기록 있음 (1건)", hub.counts.get())
+            finally:
+                root.destroy()
+
+    def test_a_case_without_old_records_shows_no_old_record_note(self):
+        from suite.core import Project
+        from suite.ui import Hub
+        with tempfile.TemporaryDirectory() as t:
+            case = Project.create(t, "새 건")
+            root = tk_root()
+            try:
+                hub = Hub(root, Path(t))
+                hub.reload_projects(case.id)
+                root.update()
+                hub.update_progress()
+                self.assertNotIn("이전 측정 데이터 분석", hub.counts.get())
+                self.assertIn("완료 단계 0/5", hub.counts.get())
             finally:
                 root.destroy()
 
@@ -2146,6 +2168,15 @@ class CleanupStage8(unittest.TestCase):
                 p.close()
             finally:
                 root.destroy()
+
+    def test_start_page_has_no_removed_tools_or_verdict_wording(self):
+        """피클 #139 권장 B: 배포본 시작하기.html에 삭제된 두 도구 사용법과 p값 판정 안내가 남지 않음."""
+        page = (ROOT / "시작하기.html").read_text("utf-8")
+        for word in JARGON + ("여러 장 측정값 비교", "Welch", "Kruskal", "ANOVA", "t-검정", "판단 요약",
+                              "무엇을 알고 싶나요", "분석 요청", "DIDOV/", "6개 단계", "측정 데이터 분석</td>"):
+            self.assertNotIn(word, page, word)
+        for still in ("두 장 겹쳐 비교", "측정값 자동 읽기", "정상·불량 비교표", "1페이지 요약", "이전 측정 데이터 분석 기록"):
+            self.assertIn(still, page, still)
 
     def test_old_many_image_records_keep_the_confirmed_one_as_the_headline(self):
         """옛 여러 장 비교 기록(읽기 전용): 나중의 관찰 기록이 먼저 확정된 판정을 가리지 않음 (전 GroupScreen b2 검사의 기록 쪽 보호)."""

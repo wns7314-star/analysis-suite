@@ -273,7 +273,9 @@ class Hub:
                 ok=status.get(tool_id,{}).get('done')
                 self.tool_tree.item(tool_id,text=('✓ ' if ok else '   ')+titles[tool_id],tags=('done',) if ok else ())
         self.metrics[2].set(f'{done}/{len(self.step_cards)}')
-        self.counts.set(f'원본 {self.metrics[0].get()}개 · 저장 결과 {self.metrics[1].get()}개 · 완료 단계 {done}/{len(self.step_cards)}')
+        old_note=status.get('statistics_tool',{}).get('summary','') if status.get('statistics_tool',{}).get('done') else ''  # 단계 8: 도구는 없고 옛 기록 ‘있음’만
+        self.counts.set(f'원본 {self.metrics[0].get()}개 · 저장 결과 {self.metrics[1].get()}개 · 완료 단계 {done}/{len(self.step_cards)}'
+                        +(f' · {old_note}' if old_note else ''))
         self.next_text.set('다음 할 일 · '+case_results.next_step(self.project,status))
         self.report_button.configure(state='normal' if done else 'disabled')
 

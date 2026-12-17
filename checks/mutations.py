@@ -627,6 +627,10 @@ MUTATIONS = [
      '            result.tag, result.panel = entry.get("tag", ""), entry.get("panel", "")',
      '            result.tag, result.panel = "", entry.get("panel", "")',
      ["test_tool_restructure.CleanupStage8.test_package_example_is_the_comparison_table"]),
+    ("허브에 옛 측정 데이터 분석 기록 표시 없음 (재편 8, 피클 #139 A)", "suite/ui.py",
+     "                        +(f' · {old_note}' if old_note else ''))",
+     "                        +'')",
+     ["test_tool_restructure.MenuRestructure.test_an_old_case_with_old_records_opens_without_errors"]),
 ]
 
 
