@@ -230,7 +230,7 @@ class Hub:
         steps=dict((tool,group) for group,tool in case_results.STEPS)
         order={tool:i for i,(_,tool) in enumerate(case_results.STEPS)}
         groups=[]
-        for tool in sorted(self.tools,key=lambda t:(order.get(t.id,99),t.order,t.title)):
+        for tool in sorted((t for t in self.tools if not t.hidden),key=lambda t:(order.get(t.id,99),t.order,t.title)):
             group=steps.get(tool.id,'기타')
             if group not in groups:
                 groups.append(group)
@@ -273,7 +273,9 @@ class Hub:
                 ok=status.get(tool_id,{}).get('done')
                 self.tool_tree.item(tool_id,text=('✓ ' if ok else '   ')+titles[tool_id],tags=('done',) if ok else ())
         self.metrics[2].set(f'{done}/{len(self.step_cards)}')
-        self.counts.set(f'원본 {self.metrics[0].get()}개 · 저장 결과 {self.metrics[1].get()}개 · 완료 단계 {done}/{len(self.step_cards)}')
+        old_note=status.get('statistics_tool',{}).get('summary','') if status.get('statistics_tool',{}).get('done') else ''  # 단계 8: 도구는 없고 옛 기록 ‘있음’만
+        self.counts.set(f'원본 {self.metrics[0].get()}개 · 저장 결과 {self.metrics[1].get()}개 · 완료 단계 {done}/{len(self.step_cards)}'
+                        +(f' · {old_note}' if old_note else ''))
         self.next_text.set('다음 할 일 · '+case_results.next_step(self.project,status))
         self.report_button.configure(state='normal' if done else 'disabled')
 
@@ -398,6 +400,7 @@ class Hub:
         self.tabs.tab(1,text=f'분석 결과 ({len(self.result_rows)})')
         labels={t.id:t.title for t in self.tools}
         labels[case_results.REPORT_TOOL]='통합 보고서'
+        labels.setdefault('statistics_tool','측정 데이터 분석 (이전 기록)')  # 단계 8: 도구는 없고 옛 기록만
         for tree in (self.input_tree,self.result_tree):
             tree.delete(*tree.get_children())
         for n,(p,ok) in enumerate(zip(self.input_rows,present)):
@@ -442,8 +445,10 @@ class Hub:
         if self.active:
             self.active.hide()
         self.overview.grid_remove()
-        tool=self.selected_tool()
-        self.guide.select(self.tools,tool.id if tool else None)
+        # the guide of the tool in use — also one kept off the menu while it is open (its old records)
+        tool=self.active.tool if self.active else self.selected_tool()
+        shown=[t for t in self.tools if not t.hidden or (tool and t.id==tool.id)]
+        self.guide.select(shown,tool.id if tool else None)
         self.guide.grid(row=0,column=0,sticky='nsew')
         self.guide.tkraise()
         self.guide.selector.focus_set()
@@ -534,18 +539,21 @@ class Hub:
         elif self.project and row and self.tool_tree.selection()!=(row,):
             self.tool_tree.selection_set(row)
 
-    def choose_tool(self):
-        selected=self.tool_tree.selection()
-        if selected and selected[0].startswith('group:'):
-            self.tool_tree.selection_remove(selected[0])
-            return
-        tool=self.selected_tool()
-        self.tool_description()
+    def choose_tool(self,tool=None):
+        """Open the tool chosen in the menu — or the one given (a tool kept off the menu, e.g. for its old records)."""
+        if tool is None:
+            selected=self.tool_tree.selection()
+            if selected and selected[0].startswith('group:'):
+                self.tool_tree.selection_remove(selected[0])
+                return
+            tool=self.selected_tool()
+            self.tool_description()
         if not tool:
             return
         if not self.project:
             self.status.set('먼저 새 분석 건을 만들거나 기존 분석 건을 선택하세요.')
-            self.tool_tree.selection_remove(tool.id)
+            if self.tool_tree.exists(tool.id):
+                self.tool_tree.selection_remove(tool.id)
             return
         self.hide_guide()
         if not tool.panel_entry:

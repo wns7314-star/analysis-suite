@@ -75,7 +75,7 @@ jobs:
           $r = Get-Content $out -Encoding utf8 | ConvertFrom-Json
           if ($r.first.case_id -eq $r.second.case_id) { throw "the two projects are the same project" }
           foreach ($k in "first","second") {
-            if ($r.$k.rows -ne 24 -or $r.$k.columns.Count -ne 5) { throw "$k case: example table is $($r.$k.rows) x $($r.$k.columns.Count), not 24 x 5" }
+            if ($r.$k.rows -ne 8 -or $r.$k.columns.Count -ne 3) { throw "$k case: example is $($r.$k.rows) images x $($r.$k.columns.Count) items, not 8 x 3" }
             if ($r.$k.active_case -ne $r.$k.case_id) { throw "$k case: the hub showed another project" }
             if (-not $r.$k.file.StartsWith($app)) { throw "$k case: example not read from the unpacked package: $($r.$k.file)" }
           }

@@ -414,21 +414,11 @@ class FieldFixes(unittest.TestCase):
         return image.filter(ImageFilter.GaussianBlur(0.8))
 
     def test_t6_left_edge_value_keeps_its_first_digit(self):
-        """T6: x=0에 붙은 저대비·흐린 123.4 nm이 23.4 nm로 잘리지 않음 (OCR 도구와 그룹 비교 모두)."""
+        """T6: x=0에 붙은 저대비·흐린 123.4 nm이 23.4 nm로 잘리지 않음 (측정값 자동 읽기 — 여러 장 비교 엔진은 단계 8에서 삭제)."""
         result = self.scan(self.left_edge_image(), "left_edge")
         found = [(d.value_text, d.unit) for d in result.included_detections]
         self.assertIn(("123.4", "nm"), found, self.report(result))
         self.assertNotIn(("23.4", "nm"), found, self.report(result))
-        import sys
-        sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "comparison"))
-        import group_compare
-        with tempfile.TemporaryDirectory() as tmp:
-            path = Path(tmp) / "left_edge.png"
-            self.left_edge_image().save(path)
-            read = group_compare.scan(path, self.engine)
-        values = [(d["text"], d["unit"]) for d in read["detections"] if d["included"]]
-        self.assertIn(("123.4", "nm"), values, read)
-        self.assertNotIn(("23.4", "nm"), values, read)
 
     def test_t6_leading_digit_conflict_is_never_settled_quietly(self):
         """T6: 같은 자리·같은 단위에서 앞자리만 다른 두 판독(23.4 / 123.4)은 어느 순서로 와도 긴 쪽을 보이고 확인 필요."""

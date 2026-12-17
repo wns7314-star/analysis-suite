@@ -44,6 +44,19 @@ from measurement_ocr_v2 import (
 )
 from PIL import Image, ImageOps, ImageTk
 
+import image_tags
+
+
+def default_criteria_file():
+    """지난 기준: 이 PC 전체 (항목명 + 단위) — 비교 화면과 Excel 비교표가 같은 파일을 쓴다."""
+    from tag_compare import default_criteria_file as where
+    return where()
+
+
+def CriteriaStore(path):
+    from tag_compare import CriteriaStore as store
+    return store(path)
+
 
 def open_path(path: Path) -> None:
     if sys.platform.startswith("win"):
@@ -226,28 +239,54 @@ class ReviewDialog:
         paned.add(left, weight=2)
         paned.add(right, weight=3)
 
-        image_columns = ("use", "status", "sample", "seq", "count", "file")
+        # 도구 재편 단계 2: [정상]/[불량] — one click in the list's 정상/불량 cell (again: cleared, the other: replaced),
+        # or several images at once with the buttons below; the panel number pairs a normal and a defect image
+        self._build_tag_bar(left)
+        list_area = ttk.Frame(left)
+        list_area.pack(side="top", fill="both", expand=True)
+        # the file name right after 사용, then the tags: which picture was tagged reads off the row (피클 V1)
+        image_columns = ("use", "file", "normal", "defect", "panel", "status", "sample", "seq", "count")
         self.image_tree = ttk.Treeview(
-            left, columns=image_columns, show="headings", selectmode="browse"
+            list_area, columns=image_columns, show="headings", selectmode="extended"
         )
         image_headings = {
             "use": "사용",
             "status": "상태",
+            "normal": "정상",
+            "defect": "불량",
+            "panel": "패널",
             "sample": "시료",
             "seq": "순번",
             "count": "검출",
             "file": "파일명",
         }
-        image_widths = {"use": 48, "status": 85, "sample": 85, "seq": 52, "count": 52, "file": 220}
+        image_widths = {"use": 40, "status": 76, "normal": 60, "defect": 60, "panel": 100, "sample": 64,
+                        "seq": 40, "count": 40, "file": 150}
+        try:   # ‘패널 99 · 확인’ whole with the PC's own list font (피클 V2: ‘쌍’ showed as ‘상’)
+            import tkinter.font as tkfont
+            listfont = ttk.Style().lookup("Treeview", "font") or "TkDefaultFont"
+            font = (tkfont.nametofont(listfont) if isinstance(listfont, str) and listfont.startswith("Tk")
+                    else tkfont.Font(font=listfont))
+            image_widths["panel"] = max(image_widths["panel"], font.measure("패널 99 · 확인") + 18)
+        except Exception:
+            pass
         for column in image_columns:
             self.image_tree.heading(column, text=image_headings[column])
-            self.image_tree.column(column, width=image_widths[column], stretch=column == "file")
-        image_scroll = ttk.Scrollbar(left, orient="vertical", command=self.image_tree.yview)
-        self.image_tree.configure(yscrollcommand=image_scroll.set)
-        self.image_tree.pack(side="left", fill="both", expand=True)
-        image_scroll.pack(side="right", fill="y")
+            self.image_tree.column(column, width=image_widths[column], stretch=column == "file",
+                                   anchor="center" if column in ("normal", "defect") else "w")
+        self.image_tree.tag_configure("tag_normal", background="#E6F0FB")
+        self.image_tree.tag_configure("tag_defect", background="#FBE7E5")
+        image_scroll = ttk.Scrollbar(list_area, orient="vertical", command=self.image_tree.yview)
+        self.image_xscroll = ttk.Scrollbar(list_area, orient="horizontal", command=self.image_tree.xview)
+        self.image_tree.configure(yscrollcommand=image_scroll.set, xscrollcommand=self.image_xscroll.set)
+        list_area.columnconfigure(0, weight=1)
+        list_area.rowconfigure(0, weight=1)
+        self.image_tree.grid(row=0, column=0, sticky="nsew")
+        image_scroll.grid(row=0, column=1, sticky="ns")
+        self.image_xscroll.grid(row=1, column=0, sticky="ew")
         self.image_tree.bind("<<TreeviewSelect>>", self._on_image_select)
-        self.image_tree.bind("<Double-1>", lambda _event: self._toggle_image())
+        self.image_tree.bind("<Button-1>", self._image_click)
+        self.image_tree.bind("<Double-1>", self._image_double_click)
 
         preview_frame = ttk.LabelFrame(right, text="원본 미리보기 · 검출 위치")
         right.columnconfigure(0, weight=1)
@@ -404,22 +443,28 @@ class ReviewDialog:
         except Exception:
             unplaced = {}
         for index, result in enumerate(self.results):
+            tag = getattr(result, "tag", "")
             self.image_tree.insert(
                 "",
                 "end",
                 iid=str(index),
                 values=(
                     "예" if result.selected else "아니오",
+                    result.path.name,
+                    self._tag_cell(result, image_tags.NORMAL),
+                    self._tag_cell(result, image_tags.DEFECT),
+                    image_tags.panel_label(self.results, index),
                     self._image_state(index, unplaced),
                     result.sample_id,
                     result.image_index,
                     len(result.detections),
-                    result.path.name,
                 ),
+                tags=("tag_normal",) if tag == image_tags.NORMAL else ("tag_defect",) if tag == image_tags.DEFECT else (),
             )
-        for iid in selected_iids:
-            if self.image_tree.exists(iid):
-                self.image_tree.selection_set(iid)
+        keep = [iid for iid in selected_iids if self.image_tree.exists(iid)]
+        if keep:
+            self.image_tree.selection_set(keep)
+        self._update_tag_summary()
 
     def _refresh_detection_tree(self) -> None:
         for item in self.detection_tree.get_children():
@@ -457,11 +502,156 @@ class ReviewDialog:
         selection = self.image_tree.selection()
         if not selection:
             return
-        index = int(selection[0])
+        focus = self.image_tree.focus()
+        index = int(focus) if focus in selection else int(selection[0])
         # Rebuilding the image list queues another selection event. Do not
         # clear the selected measurement unless the user changed the image.
         if index != self.current_result_index:
             self._show_result(index)
+        self._show_tag_help(index)
+
+    # ------------------------------------------------------------ [정상]/[불량] · 패널 번호 (도구 재편 단계 2)
+
+    TAG_HELP = ("목록의 정상·불량 칸을 한 번 누르면 정해지고, 다시 누르면 풀립니다. 같은 패널의 정상·불량은 같은 패널 "
+                "번호를, 다른 패널이면 비워 두세요. 태그가 없어도 측정표·Excel은 그대로입니다.")
+
+    def _build_tag_bar(self, left) -> None:
+        bar = ttk.Frame(left, padding=(0, 6, 0, 0))
+        bar.pack(side="bottom", fill="x")
+        self.tag_summary_var = tk.StringVar(left)
+        self.tag_warning_var = tk.StringVar(left)
+        self.tag_hint_var = tk.StringVar(left, value=self.TAG_HELP)
+        self.panel_var = tk.StringVar(left)
+        ttk.Label(bar, textvariable=self.tag_summary_var, font=("맑은 고딕", 10, "bold")).grid(
+            row=0, column=0, columnspan=6, sticky="w")
+        ttk.Label(bar, text="선택한 이미지", width=12).grid(row=1, column=0, sticky="w", pady=(4, 0))
+        self.tag_buttons = {}
+        for k, tag in enumerate(image_tags.TAGS):
+            button = ttk.Button(bar, text=tag, width=7, command=lambda t=tag: self.tag_selected(t))
+            button.grid(row=1, column=1 + k, sticky="w", padx=(0, 4), pady=(4, 0))
+            self.tag_buttons[tag] = button
+        ttk.Label(bar, text="패널 번호", width=12).grid(row=2, column=0, sticky="w", pady=(4, 0))
+        self.panel_box = ttk.Spinbox(bar, from_=1, to=999, increment=1, width=6, textvariable=self.panel_var)
+        self.panel_box.grid(row=2, column=1, sticky="w", pady=(4, 0))
+        self.panel_box.bind("<Return>", lambda _e: self.apply_panel())
+        self.panel_apply_button = ttk.Button(bar, text="적용", width=7, command=self.apply_panel)
+        self.panel_apply_button.grid(row=2, column=2, sticky="w", padx=(0, 4), pady=(4, 0))
+        self.panel_clear_button = ttk.Button(bar, text="비우기", width=7, command=self.clear_panel)
+        self.panel_clear_button.grid(row=2, column=3, sticky="w", pady=(4, 0))
+        self.tag_warning_label = ttk.Label(bar, textvariable=self.tag_warning_var, foreground="#B54708",
+                                           wraplength=360)
+        self.tag_warning_label.grid(row=3, column=0, columnspan=6, sticky="w", pady=(4, 0))
+        self.tag_hint_label = ttk.Label(bar, textvariable=self.tag_hint_var, foreground="#555555", wraplength=360)
+        self.tag_hint_label.grid(row=4, column=0, columnspan=6, sticky="w")
+
+        def fit(event):   # the text wraps inside the list's width, whatever it is (피클 V3: cut at ‘…풀립니’)
+            width = max(120, event.width - 8)
+            self.tag_warning_label.configure(wraplength=width)
+            self.tag_hint_label.configure(wraplength=width)
+        bar.bind("<Configure>", fit)
+
+    def _tag_cell(self, result, tag) -> str:
+        """‘● 정상’ (정해짐) · ‘○ 정상’ · ‘○ 정상?’ (파일명 제안 — 눌러야 정해짐)."""
+        if getattr(result, "tag", "") == tag:
+            return f"● {tag}"
+        if not getattr(result, "tag", "") and image_tags.suggest_from_name(result.path.name) == tag:
+            return f"○ {tag}?"
+        return f"○ {tag}"
+
+    def _selected_rows(self) -> list[int]:
+        rows = sorted(int(iid) for iid in self.image_tree.selection())
+        return rows or ([self.current_result_index] if self.results else [])
+
+    def _update_tag_summary(self) -> None:
+        self.tag_summary_var.set(image_tags.summary(self.results))
+        self.tag_warning_var.set("\n".join(f"⚠ {w}" for w in image_tags.warnings(self.results)))
+
+    def _show_tag_help(self, index: int) -> None:
+        if not (0 <= index < len(self.results)):
+            return
+        result = self.results[index]
+        offer = image_tags.next_panel_suggestion(self.results, index)
+        self.panel_var.set(result.panel or offer)
+        hint = image_tags.suggest_from_name(result.path.name)
+        if offer:
+            self.tag_hint_var.set(f"앞의 정상 이미지가 패널 {offer}입니다 — 같은 패널이면 [적용]을 누르세요 "
+                                  "(다른 패널이면 그대로 두세요).")
+        elif hint and not result.tag:
+            self.tag_hint_var.set(f"파일명 기준 {hint}? — 맞으면 목록의 ‘{hint}’ 칸이나 [{hint}]을 누르세요. "
+                                  "누르기 전에는 정해지지 않습니다.")
+        else:
+            self.tag_hint_var.set(self.TAG_HELP)
+
+    def _tags_changed(self, focus: int | None = None) -> None:
+        self._refresh_image_tree()
+        if focus is not None:
+            self._show_tag_help(focus)
+
+    def toggle_tag(self, index: int, tag: str) -> None:
+        """One image: the same tag again clears it, the other replaces it."""
+        result = self.results[index]
+        result.tag = "" if result.tag == tag else tag
+        self._tags_changed(index)
+
+    def tag_selected(self, tag: str) -> None:
+        """Every selected image gets the tag; when all already have it, pressing again clears them."""
+        rows = self._selected_rows()
+        if not rows:
+            return
+        clear = all(self.results[i].tag == tag for i in rows)
+        for i in rows:
+            self.results[i].tag = "" if clear else tag
+        self._tags_changed(rows[0])
+
+    def apply_panel(self) -> None:
+        try:
+            panel = image_tags.normalize_panel(self.panel_var.get())
+        except ValueError as exc:
+            self.tag_hint_var.set(f"{exc}. 다른 패널이면 [비우기]를 누르세요.")
+            return
+        rows = self._selected_rows()
+        for i in rows:
+            self.results[i].panel = panel
+        self._tags_changed(rows[0] if rows else None)
+
+    def clear_panel(self) -> None:
+        rows = self._selected_rows()
+        for i in rows:
+            self.results[i].panel = ""
+        self._tags_changed(rows[0] if rows else None)
+        self.panel_var.set("")
+
+    def _tag_column_at(self, event) -> tuple[int, str] | None:
+        tree = self.image_tree
+        if tree.identify_region(event.x, event.y) != "cell":
+            return None
+        row = tree.identify_row(event.y)
+        number = tree.identify_column(event.x)        # '#3' — the n-th shown column
+        try:
+            column = tree["columns"][int(number.lstrip("#")) - 1]
+        except (ValueError, IndexError):
+            return None
+        if not row or column not in ("normal", "defect"):
+            return None
+        return int(row), image_tags.NORMAL if column == "normal" else image_tags.DEFECT
+
+    def _image_click(self, event) -> str | None:
+        hit = self._tag_column_at(event)
+        if hit is None:
+            return None
+        index, tag = hit
+        self.image_tree.selection_set(str(index))
+        self.image_tree.focus(str(index))
+        if index != self.current_result_index:
+            self._show_result(index)
+        self.toggle_tag(index, tag)
+        return "break"
+
+    def _image_double_click(self, event) -> str | None:
+        if self._tag_column_at(event) is not None:   # the second of two quick clicks on a tag cell is a tag click too
+            return self._image_click(event)
+        self._toggle_image()
+        return None
 
     def _show_result(self, index: int) -> None:
         self.current_result_index = index
@@ -784,7 +974,8 @@ class ReviewDialog:
 
 
 class MeasurementAutomatorApp:
-    def __init__(self, root: tk.Tk, *, output_dir=None, on_export=None, project_name=None) -> None:
+    def __init__(self, root: tk.Tk, *, output_dir=None, on_export=None, project_name=None, project_dir=None) -> None:
+        self.project_dir = project_dir       # 분석 건 폴더: 1페이지 요약에 두 장 겹쳐 비교 캡처·EDS 한 줄을 넣을 때
         self.output_dir = output_dir
         self.project_name = project_name
         self.on_export = on_export
@@ -888,6 +1079,10 @@ class MeasurementAutomatorApp:
         self.review_button.pack(side="right")
         self.export_button = ttk.Button(bottom, text="Excel 저장", command=self._export, state="disabled")
         self.export_button.pack(side="right", padx=(0, 6))
+        # 도구 재편 단계 3: the normal/defect comparison of the tagged images (its own screen)
+        self.compare_button = ttk.Button(bottom, text="정상·불량 비교", command=self._open_compare, state="disabled")
+        self.compare_button.pack(side="right", padx=(0, 6))
+        self.compare_view = None
 
     # Same cell sizes as the image→Excel tool's "Excel 저장 설정".
     SIZE_PRESETS = {
@@ -1084,6 +1279,10 @@ class MeasurementAutomatorApp:
                 if self.template is not None:
                     for result in self.results:
                         order_result_by_template(result, self.template)
+                try:
+                    restored = image_tags.restore_tags(self.output_dir, self.results)
+                except Exception:
+                    restored = 0
                 failed = sum(bool(result.error) for result in self.results)
                 candidates = sum(result.selected for result in self.results)
                 values = sum(len(result.detections) for result in self.results)
@@ -1091,11 +1290,13 @@ class MeasurementAutomatorApp:
                 self.status_var.set(
                     f"검사 완료 · 후보 이미지 {candidates}장 · 위치 {values}개 · 실패 {failed}장"
                     + (f" · 확인 필요 {review}장(노란 줄)" if review else "")
+                    + (f" · 지난번 정상/불량 태그 {restored}장 복원" if restored else "")
                 )
                 self.scan_button.configure(state="normal")
                 self.cancel_button.configure(state="disabled")
                 self.review_button.configure(state="normal")
                 self.export_button.configure(state="normal")
+                self.compare_button.configure(state="normal")
                 active = False
             elif kind == "error":
                 messagebox.showerror("검사 실패", str(event[1]), parent=self.root)
@@ -1153,8 +1354,102 @@ class MeasurementAutomatorApp:
             for detection in result.included_detections
         )
         unplaced = sum(unassigned_counts(self.results, self.template).values())
+        saved = ""
+        try:
+            image_tags.save_tags(self.output_dir, self.results)   # 다시 열면 복원 (분석 건의 측정값 자동 읽기 폴더)
+        except OSError as exc:
+            saved = f" · 태그 저장 실패({exc})"
         self.status_var.set(f"검토 반영 완료 · 남은 확인 필요 {unresolved}개"
-                            + (f" · 열 미배정 {unplaced}개" if unplaced else ""))
+                            + (f" · 열 미배정 {unplaced}개" if unplaced else "")
+                            + f" · {image_tags.summary(self.results)}" + saved
+                            + (" · [정상·불량 비교]에서 비교표를 볼 수 있습니다"
+                               if any(r.selected and r.tag == image_tags.NORMAL for r in self.results)
+                               and any(r.selected and r.tag == image_tags.DEFECT for r in self.results) else ""))
+
+    def _open_compare(self) -> None:
+        """정상·불량 비교 화면 — 태그가 없으면 표시하는 법 한 줄만."""
+        from compare_view import ComparisonView
+        if not self.results:
+            return
+        if isinstance(self.root, (tk.Tk, tk.Toplevel)):
+            window = tk.Toplevel(self.root)
+            window.title("정상·불량 비교")
+            window.geometry("1000x820")
+            self.compare_view = ComparisonView(window, self.results, self.template, on_close=window.destroy,
+                                               criteria_file=default_criteria_file(), on_summary=self._save_summary)
+        else:
+            from suite.panels import detail_page
+            page = detail_page(self.root, "정상·불량 비교")
+            self.compare_view = ComparisonView(page, self.results, self.template, on_close=page.destroy,
+                                               criteria_file=default_criteria_file(), on_summary=self._save_summary)
+
+    EXAMPLE = Path(__file__).resolve().parent / "examples" / "정상불량_비교표_예제.json"
+
+    def load_example(self) -> Path:
+        """예제(합성, 회사 자료 아님): 같은 패널의 정상부·불량부 4쌍 · 항목 3개 — 읽은 뒤의 결과처럼 열고 [정상]/[불량]과
+        패널 번호까지 붙여 바로 비교표를 볼 수 있게 한다. 그림은 임시 폴더에 만든다(분석 건에는 등록하지 않음)."""
+        import tempfile
+        from PIL import Image
+        from measurement_ocr_v2 import Box, ImageScanResult, MeasurementDetection, file_sha256
+        data = json.loads(self.EXAMPLE.read_text("utf-8"))
+        folder = Path(tempfile.mkdtemp(prefix="측정값_예제_"))
+        results = []
+        for n, entry in enumerate(data["images"], 1):
+            path = folder / entry["file"]
+            Image.new("RGB", (1000, 800), (110, 110, 110)).save(path)
+            detections = [MeasurementDetection(f"{path.stem}-{k}", Box(120 + 260 * (k - 1), 390, 80, 20), 1000, 800,
+                                               order=k, value_text=f"{value:g}", unit=data.get("unit", "nm"),
+                                               confidence=.99)
+                          for k, value in enumerate(entry["values"], 1)]
+            results.append(ImageScanResult(path, path.stem, n, 1000, 800, detections=detections,
+                                           source_sha256=file_sha256(path)))
+        self.events.put(("done", results))
+        self._poll_events()
+        for result, entry in zip(self.results, data["images"]):
+            result.tag, result.panel = entry.get("tag", ""), entry.get("panel", "")
+        self.status_var.set(f"예제 · {self.EXAMPLE.name} · 이미지 {len(self.results)}장 (정상·불량 표시됨) — "
+                            "[정상·불량 비교]로 비교표를 보세요")
+        return self.EXAMPLE
+
+    def _save_summary(self, view) -> None:
+        """[1페이지 요약]: A4 한 장 HTML을 결과 폴더에 저장하고 연다 (허브 결과 목록에도 등록)."""
+        import datetime
+        import one_page
+        capture, eds = None, ""
+        if self.project_dir:
+            try:
+                from suite import case_results
+                from suite.core import Project
+                capture, eds = case_results.one_page_extras(Project(self.project_dir))
+            except Exception:
+                capture, eds = None, ""
+        now = datetime.datetime.now()
+        try:
+            text = one_page.build(view.summary_data(), title=self.project_name or "정상·불량 비교",
+                                  date=now.strftime("%Y-%m-%d %H:%M"), capture=capture, eds=eds)
+            if self.output_dir:
+                folder = Path(self.output_dir)
+                folder.mkdir(parents=True, exist_ok=True)
+                path = folder / f"1페이지요약_{now:%Y%m%d_%H%M%S}.html"
+                k = 2
+                while path.exists():
+                    path = folder / f"1페이지요약_{now:%Y%m%d_%H%M%S}_{k}.html"
+                    k += 1
+            else:
+                chosen = filedialog.asksaveasfilename(parent=self.root, title="1페이지 요약 저장",
+                                                      defaultextension=".html", filetypes=[("HTML", "*.html")],
+                                                      initialfile=f"1페이지요약_{now:%Y%m%d_%H%M%S}.html")
+                if not chosen:
+                    return
+                path = Path(chosen)
+            path.write_text(text, "utf-8")
+        except Exception as exc:
+            messagebox.showerror("1페이지 요약 저장 실패", str(exc), parent=self.root)
+            return
+        if self.on_export:
+            self.on_export(path)
+        self.status_var.set(f"1페이지 요약 저장 · {path}")
+        open_path(path)
 
     def _load_template(self) -> None:
         selected = filedialog.askopenfilename(
@@ -1239,18 +1534,24 @@ class MeasurementAutomatorApp:
                 overwrite=True,
                 compact=not self.detailed_excel_var.get(),
                 image_cell=image_cell,
+                criteria=CriteriaStore(default_criteria_file()),   # 비교표 화면에서 넣은 이 PC의 기준 그대로
             )
         except Exception as exc:
             messagebox.showerror("Excel 저장 실패", str(exc), parent=self.root)
             return
         if self.on_export:
             self.on_export(summary.output_path)
+            if summary.comparison_record:
+                self.on_export(summary.comparison_record)       # 허브 결과 목록에서 열 수 있게
         self.status_var.set(
             f"Excel 저장 완료 · 이미지 {summary.selected_images}장 · 측정값 {summary.measurement_count}개"
+            + (" · 정상·불량 비교표 포함" if summary.comparison_record else "")
         )
+        table = (f"\n\n‘정상·불량 비교표’ 시트(막대그래프 포함)를 함께 넣고, 비교 기록을 남겼습니다.\n"
+                 f"{summary.comparison_record}" if summary.comparison_record else "")
         if messagebox.askyesno(
             "저장 완료",
-            f"Excel 파일을 저장했습니다.\n\n{summary.output_path}\n\n지금 폴더를 열까요?",
+            f"Excel 파일을 저장했습니다.\n\n{summary.output_path}{table}\n\n지금 폴더를 열까요?",
             parent=self.root,
         ):
             open_path(summary.output_path.parent)

@@ -21,13 +21,13 @@ from .core import BASE, IMAGE_TYPES
 from .safe_output import check_output
 
 STEPS = [
-    # (group label, tool id) - the order a structure analysis usually follows.
-    ("정리", "image"),
+    # (group label, tool id) - 도구 재편 2026-12-16: 두 장 겹쳐 비교가 맨 앞, 측정값 자동 읽기가 둘째.
+    # 측정 데이터 분석(statistics_tool)은 메뉴에서 빠짐 — 옛 기록은 case_status·결론에서 계속 읽음.
+    ("비교", "comparison"),
     ("측정", "ocr"),
-    ("측정", "metrology"),
     ("성분", "eds"),
-    ("비교·판단", "comparison"),
-    ("비교·판단", "statistics_tool"),
+    ("측정", "metrology"),
+    ("정리", "image"),
 ]
 REPORT_TOOL = "report"
 OCR_SHEET = "측정 데이터"
@@ -37,7 +37,7 @@ VALUE_HEADER = re.compile(r"^(?P<name>.+?)\s*\((?P<unit>[^()]+)\)$")
 OCR_TAIL = {"판독상태", "검토 필요 수", "소요시간(초)", "원본 경로"}
 # columns of an OCR export that are about the row, never a measured value — wherever they stand
 OCR_META = OCR_TAIL | {"시료번호", "파일명", "이미지 순번", "데이터 이미지", "측정 이미지", ROW_ID,
-                       "단위", "비고", "오류", "패널", "위치", "열 미배정 값"}
+                       "단위", "비고", "오류", "패널", "위치", "열 미배정 값", "구분"}
 
 
 def _module(name, folder):
@@ -504,6 +504,75 @@ def group_comparison_records(project):
     return out
 
 
+def _table_excel_unchanged(data):
+    """The record speaks for its Excel only while that Excel is the one it was saved with (다츠 단계 5 검토 94번:
+    the same file saved again without the table kept showing the old conclusion). An Excel moved or deleted
+    cannot be compared: the record is kept as it was."""
+    excel, sha = Path(str(data.get("excel") or "")), str(data.get("excel_sha256") or "")
+    if not sha or not str(data.get("excel") or "") or not excel.is_file():
+        return True
+    try:
+        return file_sha256(excel) == sha
+    except OSError:
+        return True
+
+
+def table_records(project):
+    """정상·불량 비교표 기록 (측정값 자동 읽기가 Excel과 함께 남기는 비교표기록.json, 도구 재편 단계 5), oldest first.
+    The newer flow for normal vs defect; the old 그룹비교기록.json records are still read as they are."""
+    out = []
+    for path in _files(project, "ocr", "*/비교표기록.json"):
+        data = _json(path)
+        if isinstance(data, dict) and data.get("kind") == "tag_table" and isinstance(data.get("headline"), str) \
+                and data["headline"] and data.get("current", True) is not False and _table_excel_unchanged(data):
+            data["_path"] = path
+            data["_folder"] = path.parent
+            out.append(data)
+    return out
+
+
+def one_page():
+    return _module("one_page", "ocr")
+
+
+TABLE_TITLE = "정상·불량 비교표"
+
+
+def one_page_extras(project):
+    """1페이지 요약의 대표 이미지·EDS 한 줄 (시안 5절): (capture, eds).
+    capture = (설명, 그림) — 가장 최근 두 장 겹쳐 비교의 캡처(나란히 그림)가 있으면, 없으면 None.
+    eds = EDS 비교 결과(불량부 비교)가 있으면 성분 차이 한 줄, 없으면 ''."""
+    capture = None
+    # 단계 7: [캡처 저장]한 다르게 보이는 영역 캡처가 있으면 그것이 대표 (가장 최근 것)
+    captures = [(p, d) for p in _files(project, "comparison", "*/차이영역캡처.json")
+                for d in [_json(p)] if isinstance(d, dict) and d.get("kind") == "region_capture"]
+    for path, data in reversed(captures):
+        picture = path.parent / "차이영역_캡처.png"
+        if picture.is_file():
+            pct = data.get("changed_percent")
+            area = f"{pct:.1f}%" if isinstance(pct, (int, float)) else "면적 계산 불가"
+            roles = data.get("roles") if isinstance(data.get("roles"), dict) else {}
+            a_label, b_label = roles.get("a_label") or "A", roles.get("b_label") or "B"
+            capture = (f"다르게 보이는 영역 {area} · {a_label} {(data.get('a') or {}).get('file', '')} / "
+                       f"{b_label} {(data.get('b') or {}).get('file', '')} — 차이 판정이 아닙니다 · "
+                       f"{data.get('caution') or '정렬 상태에 따라 면적률이 달라질 수 있습니다'}", picture)
+            break
+    overlays = overlay_records(project) if capture is None else []
+    if overlays:
+        rec = overlays[-1]
+        picture = rec["_folder"] / "나란히.png"
+        if picture.is_file():
+            roles = overlay_roles(rec)
+            # 각 그림의 역할 이름을 함께 (피클 #115 ④: A=불량·B=정상이면 제목에 정상·불량 말이 빠졌음)
+            capture = (f"{roles['title']} · {roles['a_label']} {(rec.get('a') or {}).get('file', '')} / "
+                       f"{roles['b_label']} {(rec.get('b') or {}).get('file', '')}", picture)
+    eds = ""
+    comparisons = [d for d in eds_records(project) if "comparisons" in d]
+    if comparisons:
+        eds = "EDS 성분 비교 · " + eds_summary(comparisons[-1])
+    return capture, eds
+
+
 def representative_group(groups):
     """The record that speaks for the many-image comparison: the newest confirmed verdict; an observation record
     (‘관찰값만 저장’, no verdict) only when there is no confirmed one — a later observation never hides a verdict."""
@@ -743,7 +812,7 @@ def _fmt(v, digits=3):
 
 
 # Which result answers the question first: judgments, then composition, then measurements.
-CONCLUSION_ORDER = ["statistics_tool", "comparison", "eds", "metrology", "ocr", "image"]
+CONCLUSION_ORDER = ["comparison", "eds", "metrology", "ocr", "image"]   # 단계 8: 측정 데이터 분석은 옛 기록 표시만
 
 
 def conclusions(status, titles=None):
@@ -776,14 +845,26 @@ def case_status(project):
     cmp_records = comparison_records(project)
     groups = group_comparison_records(project)
     overlays = overlay_records(project)
+    tables = table_records(project)
     summary = ""
-    newest = max([(r["_folder"].stat().st_mtime, kind, r) for kind, records in
-                  (("group", groups[-1:]), ("overlay", overlays[-1:]), ("pair", cmp_records[-1:])) for r in records],
+
+    def saved(record):
+        return record["_path"].stat().st_mtime if "_path" in record else record["_folder"].stat().st_mtime
+
+    newest = max([(saved(r), kind, r) for kind, records in
+                  (("table", tables[-1:]), ("group", groups[-1:]), ("overlay", overlays[-1:]),
+                   ("pair", cmp_records[-1:])) for r in records],
                  key=lambda x: x[0], default=None)
-    if newest and newest[1] == "group":
+
+    def group_line():
         lead = representative_group(groups)
-        summary = " · ".join(x for x in (lead["conclusion"].get("headline", ""),
-                                         observation_note(groups, lead)) if x)
+        return " · ".join(x for x in (lead["conclusion"].get("headline", ""), observation_note(groups, lead)) if x)
+
+    # 정상·불량 비교: 비교표 기록과 구 여러장 비교 기록이 둘 다 있으면 최신 저장이 대표, 다른 쪽은 보조로 (시안 7절)
+    if newest and newest[1] == "table":
+        summary = tables[-1]["headline"] + (f" · 보조(이전 여러장 비교): {group_line()}" if groups else "")
+    elif newest and newest[1] == "group":
+        summary = group_line() + (f" · 보조(비교표): {tables[-1]['headline']}" if tables else "")
     elif newest and newest[1] == "overlay":
         summary = overlay_summary(overlays[-1])
     elif cmp_records:
@@ -793,15 +874,11 @@ def case_status(project):
                        + (f" ({_fmt(c.get('percent'), 1)}%)" if c.get("percent") is not None else ""))
         else:
             summary = "영상 관찰 기록"
-    put("comparison", len(cmp_records) + len(groups) + len(overlays), summary)
+    put("comparison", len(cmp_records) + len(groups) + len(overlays) + len(tables), summary)
+    # 측정 데이터 분석 도구는 없어짐(단계 8): 옛 기록은 지우지 않고 ‘있음’만 — 파일은 결과 목록에서 열고, 결론은 통합
+    # 보고서·PPT의 옛 기록 칸에서 (data_verdict, 읽기 전용)
     didov = didov_records(project)
-    if didov:
-        try:
-            v = verdict_module().verdict(didov[-1])
-            summary = f"[{v['label']}] {v['headline']}"
-        except Exception:
-            summary = f"분석 {len(didov)}건"
-    put("statistics_tool", len(didov), summary if didov else "")
+    put("statistics_tool", len(didov), f"이전 측정 데이터 분석 기록 있음 ({len(didov)}건)" if didov else "")
     return status
 
 
@@ -1111,6 +1188,42 @@ def build_report(project, titles=None, purpose=None):
                 if picture.is_file():
                     c.write(r_i + 1, 0, "최근 비교 이미지", h2)
                     c.insert_image(r_i + 2, 0, str(picture), {"x_scale": 0.55, "y_scale": 0.55})
+
+            # 5a. 정상·불량 비교표 (측정값 자동 읽기의 태그 비교, 단계 6): 1페이지 요약과 같은 결론·표·주의
+            tables = table_records(project)
+            if tables:
+                rec = tables[-1]
+                t = book.add_worksheet(TABLE_TITLE)
+                t.set_column(0, 0, 22)
+                t.set_column(1, 4, 15)
+                t.set_column(5, 5, 12)
+                t.set_column(6, 6, 42)
+                t.write(0, 0, f"{TABLE_TITLE} (차이 = 불량 − 정상) · 정상 {rec.get('normal_images', 0)}장 · "
+                              f"불량 {rec.get('defect_images', 0)}장", h2)
+                over_f = book.add_format({"bold": True, "font_color": "#C0392B", "text_wrap": True})
+                r_i = 1
+                for item in rec.get("items") or []:
+                    over = (item.get("judgement") or {}).get("level") == "over"
+                    t.write(r_i, 0, ("[기준 초과] " if over else "") + item.get("conclusion", ""),
+                            over_f if over else book.add_format({"bold": True}))
+                    r_i += 1
+                r_i += 1
+                for col, name in enumerate(one_page().HEADS):
+                    t.write(r_i, col, name, head)
+                r_i += 1
+                over_cell = book.add_format({"border": 1, "text_wrap": True, "bold": True, "font_color": "#C0392B"})
+                for level, cells in one_page().table(rec):
+                    for col, v in enumerate(cells):
+                        t.write_string(r_i, col, v, over_cell if level == "over" else cell)
+                    r_i += 1
+                r_i += 1
+                for line in rec.get("badges") or []:
+                    t.write(r_i, 0, line, book.add_format({"font_color": "#B54708"}))
+                    r_i += 1
+                for line in rec.get("notes") or []:
+                    t.write(r_i, 0, line, note)
+                    r_i += 1
+                _print_setup(t, 1)
 
             # 5c. two images of the same place
             overlays = overlay_records(project)

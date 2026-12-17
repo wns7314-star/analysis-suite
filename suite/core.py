@@ -53,6 +53,7 @@ class Tool:
     entry: Path
     order: int
     panel_entry: Path | None = None
+    hidden: bool = False   # installed but not offered in the menu (old records stay readable)
 
 
 def discover(directory=BASE / 'modules'):
@@ -75,7 +76,8 @@ def discover(directory=BASE / 'modules'):
                 panel = (manifest.parent / data['panel_entry']).resolve()
                 if not panel.is_relative_to(manifest.parent.resolve()) or panel.suffix != '.py' or not panel.is_file():
                     raise ValueError('패널 실행 파일 경로를 확인하세요.')
-            found.append(Tool(key, data['title'], data['version'], data['description'], runtime, entry, int(data.get('order',100)),panel))
+            found.append(Tool(key, data['title'], data['version'], data['description'], runtime, entry, int(data.get('order',100)),panel,
+                              bool(data.get('hidden', False))))
         except (ValueError, KeyError, TypeError, OSError) as exc:
             errors.append(f'{manifest.parent.name} · {exc}')
     return sorted(found,key=lambda m:(m.order,m.title)), errors

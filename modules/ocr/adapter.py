@@ -6,7 +6,7 @@ from display_measurement_automator_v2 import MeasurementAutomatorApp
 
 def build(context,root):
     project=Project(context['project_dir'])
-    app=MeasurementAutomatorApp(root,project_name=context["name"],output_dir=context['output_dir'],on_export=output_callback(project,'ocr',root))
+    app=MeasurementAutomatorApp(root,project_name=context["name"],output_dir=context['output_dir'],on_export=output_callback(project,'ocr',root),project_dir=context['project_dir'])
     app._add_paths([Path(p) for p in context['inputs']])
     if hasattr(root,"title"):
         root.title(f"{context['name']} · 측정값 자동 읽기")

@@ -343,6 +343,30 @@ def build_pptx(project, titles=None, purpose=None):
                 _table(s, MARGIN, BODY_TOP, BODY_W, ["정상부", "불량부", "항목", "정상", "불량", "차이(불량−정상)", "단위"],
                        chunk, widths=[2.6, 2.6, 1.4, 1.1, 1.1, 1.6, 0.8])
 
+    # 5a. 정상·불량 비교표 (단계 6): 1페이지 요약과 같은 결론·표·주의
+    tables = cr.table_records(project)
+    if tables:
+        rec = tables[-1]
+        rows = cr.one_page().table(rec)
+        lines = [(("[기준 초과] " if (i.get("judgement") or {}).get("level") == "over" else "") + i.get("conclusion", ""),
+                  dict(size=11, bold=True, color=RED if (i.get("judgement") or {}).get("level") == "over" else INK))
+                 for i in rec.get("items") or []]
+        s = deck.slide(cr.TABLE_TITLE,
+                       f"정상 {rec.get('normal_images', 0)}장 · 불량 {rec.get('defect_images', 0)}장을 항목별로 비교"
+                       " (차이 = 불량 − 정상, 확인 필요 값은 빼고 계산)", rec.get("headline", ""))
+        text_h = Inches(0.3) * min(len(lines), 4)
+        _text(s, MARGIN, BODY_TOP, BODY_W, text_h, lines[:4])
+        shown = rows[:8]
+        table_top = BODY_TOP + text_h + Inches(0.15)
+        _table(s, MARGIN, table_top, BODY_W, list(cr.one_page().HEADS), [c for _l, c in shown],
+               widths=[2.0, 1.6, 1.6, 1.5, 1.0, 1.2, 3.4], size=10)
+        badges = list(rec.get("badges") or [])
+        if len(rows) > len(shown):
+            badges.insert(0, f"항목 {len(rec.get('items') or [])}개 중 일부만 표시 — 전체는 통합보고서 Excel")
+        if badges:
+            _text(s, MARGIN, SLIDE_H - Inches(0.45) - Inches(0.26) * len(badges[:3]), BODY_W,
+                  Inches(0.26) * len(badges[:3]), [(b, dict(size=10, color=AMBER)) for b in badges[:3]])
+
     # 5c. two images of the same place
     overlays = cr.overlay_records(project)
     if overlays:

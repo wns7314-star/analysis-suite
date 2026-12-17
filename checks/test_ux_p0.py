@@ -29,7 +29,41 @@ from suite.boot import setup_runtime  # noqa: E402
 setup_runtime()
 from PIL import Image  # noqa: E402
 from suite.core import Project  # noqa: E402
-import group_compare as gc  # noqa: E402
+import hashlib as _hashlib  # noqa: E402
+import json as _json  # noqa: E402
+
+
+class gc:
+    """단계 8: 여러 장 비교 엔진(group_compare)은 삭제됨. 두 장 겹쳐 비교가 아직 읽는 옛 정상·불량 목록
+    (.여러장비교_작업.json, schema 1)을 검사에서 직접 만들기 위한 최소 도우미 — 프로그램 코드가 아님."""
+    STATE_FILE = '.여러장비교_작업.json'
+
+    @staticmethod
+    def file_digest(path):
+        return _hashlib.sha256(Path(path).read_bytes()).hexdigest()
+
+    @staticmethod
+    def load_state(project):
+        try:
+            data = _json.loads((project.output_dir('comparison') / gc.STATE_FILE).read_text('utf-8'))
+            if data.get('schema') == 1:
+                return data
+        except (OSError, ValueError):
+            pass
+        return dict(schema=1, entries=[], names={}, edits={}, reference=None)
+
+    @staticmethod
+    def save_state(project, state):
+        folder = project.output_dir('comparison')
+        folder.mkdir(parents=True, exist_ok=True)
+        (folder / gc.STATE_FILE).write_text(_json.dumps(state, ensure_ascii=False), 'utf-8')
+
+
+def included_values(result):
+    """측정값 자동 읽기 결과 중 포함된 값 (예전 여러 장 비교 입력과 같은 변환: 숫자·단위가 있는 포함 항목)."""
+    from measurement_ocr_v2 import normalize_unit
+    return sorted((d.numeric_value, normalize_unit(d.unit) or d.unit) for d in result.detections
+                  if d.included and d.numeric_value is not None and d.unit)
 
 
 def entry(side, path, value):
@@ -96,20 +130,19 @@ class PairDefaults(unittest.TestCase):
         return record, rows, excel, slides
 
     def test_p0_1_roles_set_after_the_tool_opened(self):
-        """입력 순서 N1·N2·D1, 비교 화면을 먼저 연 뒤 여러 장 탭에서 N1/N2=정상, D1=불량 → 겹쳐 비교를 처음 열면 N1/D1.
-        화면·CSV·JSON·통합 Excel·PPT 모두 정상 A N1 / 불량 B D1, 차이 = 불량 B − 정상 A."""
+        """입력 순서 N1·N2·D1, 비교 화면을 연 뒤 화면에서 B=D1을 고르고 A·B 옆 [정상]/[불량]을 누름 → 정상 A N1 / 불량 B D1.
+        화면·CSV·JSON·통합 Excel·PPT 모두 정상 A N1 / 불량 B D1, 차이 = 불량 B − 정상 A.
+        (도구 재편 단계 1, 2026-12-16: 역할은 여러 장 탭 대신 두 장 겹쳐 비교 화면에서 정함 — 뮤즈 결정 (A).
+        누르기 전에는 A·B 역할 미확인으로 비교.)"""
         from unittest.mock import patch as _patch
         with tempfile.TemporaryDirectory() as t:
             t, project, (n1, n2, d1) = self.case(t, ['N1', 'N2', 'D1'])
             root, hub, app = self.open_tool(t, project)
             try:
-                g = app.group
-                with _patch.object(g, 'start_reading', lambda *a, **k: None):
-                    g.add('normal', [str(n1), str(n2)])
-                    g.add('defect', [str(d1)])
-                root.update()
-                app.tabs.select(1); root.update()
                 p = app.pair
+                self.assertEqual((p.titles['a'].cget('text'), p.titles['b'].cget('text')), ('A (역할 미확인)', 'B (역할 미확인)'))
+                p.pickers['b'].current(2); p.choose('b'); root.update()
+                p.set_role('a', 'normal'); p.set_role('b', 'defect'); root.update()
                 self.assertEqual((p.a.path.name, p.b.path.name), ('N1.png', 'D1.png'))
                 self.assertEqual((p.pickers['a'].get(), p.pickers['b'].get()), ('[정상] 1. N1.png', '[불량] 3. D1.png'))
                 self.assertEqual((p.titles['a'].cget('text'), p.titles['b'].cget('text')), ('정상 A', '불량 B'))
@@ -123,6 +156,31 @@ class PairDefaults(unittest.TestCase):
                 self.assertIn('불량 B − 정상 A', excel[0][0])
                 self.assertEqual(excel[4][2:5], ['정상 A', '불량 B', '차이 (불량 B − 정상 A)'])
                 self.assertIn('정상 A N1.png', slides)
+            finally:
+                with _patch('tkinter.messagebox.askyesno', return_value=True):
+                    hub.request_close()
+                try:
+                    root.destroy()
+                except tk.TclError:
+                    pass
+
+    def test_p0_1_roles_known_after_the_tool_opened_pick_n1_d1(self):
+        """입력 순서 N1·N2·D1, 비교 화면을 먼저 연 뒤(역할 없음: A N1 · B N2) 정상/불량이 정해지면(이전 정상부·불량부
+        목록 — 단계 2 이후에는 측정값 자동 읽기 태그) 다시 보일 때 사용자가 고르지 않은 칸은 N1/D1로 바뀜."""
+        from unittest.mock import patch as _patch
+        with tempfile.TemporaryDirectory() as t:
+            t, project, (n1, n2, d1) = self.case(t, ['N1', 'N2', 'D1'])
+            root, hub, app = self.open_tool(t, project)
+            try:
+                p = app.pair
+                self.assertEqual((p.a.path.name, p.b.path.name), ('N1.png', 'N2.png'))
+                state = gc.load_state(project)
+                state['entries'] = [dict(side=s, path=str(f), status='pending') for s, f in
+                                    (('normal', n1), ('normal', n2), ('defect', d1))]
+                gc.save_state(project, state)
+                app.show_pair(); root.update()
+                self.assertEqual((p.a.path.name, p.b.path.name), ('N1.png', 'D1.png'))
+                self.assertEqual((p.titles['a'].cget('text'), p.titles['b'].cget('text')), ('정상 A', '불량 B'))
             finally:
                 with _patch('tkinter.messagebox.askyesno', return_value=True):
                     hub.request_close()
@@ -239,8 +297,7 @@ class InstrumentLabels(unittest.TestCase):
             self.assertFalse(d.included, (d.raw_text, d.note))
             self.assertIn('장비 정보', d.note)
         self.assertNotIn(('30.00', 'µm'), [(d.value_text, d.unit) for d in result.included_detections])
-        read = gc.scan(sample, engine)
-        self.assertNotIn(30.0, [d['value'] for d in read['detections'] if d['included']])
+        self.assertNotIn(30.0, [v for v, _u in included_values(result)])
 
     def test_p0_2_instrument_names_anywhere(self):
         """이름 붙은 장비 설정값(Mag, WD, EHT, Detector, HFW …)은 장비 정보; ‘Spot-1’·‘Size’·‘CD’ 같은 측정 라벨은 아님."""
@@ -272,7 +329,7 @@ class InstrumentLabels(unittest.TestCase):
                 sheet = load_workbook(out).worksheets[0]
                 excel = sorted(c.value for row in sheet.iter_rows(min_row=2, max_row=2) for c in row
                                if isinstance(c.value, (int, float)))
-            group = sorted((d['value'], d['unit']) for d in gc.scan(path, engine)['detections'] if d['included'])
+            group = included_values(result)   # 단계 8: 여러 장 비교 엔진 삭제 — 같은 변환을 OCR 결과에서 직접
             self.assertEqual(hashlib.sha256(path.read_bytes()).hexdigest(), digest)
         return result, excel, group
 
@@ -326,7 +383,7 @@ class InstrumentLabels(unittest.TestCase):
             else:
                 sheet = load_workbook(out).worksheets[0]
                 excel = sorted((h.value, c.value) for h, c in zip(sheet[1], sheet[2]) if isinstance(c.value, (int, float)))
-            group = sorted((d['value'], d['unit']) for d in gc.scan(path, engine)['detections'] if d['included'])
+            group = included_values(result)   # 단계 8: 여러 장 비교 엔진 삭제 — 같은 변환을 OCR 결과에서 직접
         return result, excel, group
 
     def test_p0_2b_same_value_is_not_the_same_item(self):
@@ -492,351 +549,10 @@ class ExternalResults(unittest.TestCase):
                 self.assertIn(r.path.name, text)
 
 
-class GroupScreen(unittest.TestCase):
-    """Three normal and three defect images, one measurement (CD), clearly different."""
-
-    def panel(self, t):
-        import group_panel
-        project = Project.create(Path(t) / 'case', '여러 장')
-        root = tk.Tk()
-        root.geometry('1320x850')
-        frame = tk.Frame(root)
-        frame.pack(fill='both', expand=True)
-        g = group_panel.GroupPanel(frame, project)
-        es = [entry('normal', Path(t) / f'정상_{i}.png', v) for i, v in enumerate((100.0, 101.0, 99.5))]
-        es += [entry('defect', Path(t) / f'불량_{i}.png', v) for i, v in enumerate((110.0, 111.0, 109.5))]
-        g.state['entries'] = es
-        g.persist()
-        g.refresh()
-        root.update()
-        return root, g
-
-    def test_p0_4_no_save_without_a_real_verdict(self):
-        """설계 미확정 · Δ 확인 필요만 있으면 저장 버튼이 꺼지고 이유가 보임; 확정 판정이 생기면 켜짐."""
-        with tempfile.TemporaryDirectory() as t:
-            root, g = self.panel(t)
-            try:
-                self.assertEqual(g.results[0]['level'], 'design')
-                self.assertTrue(g.save_button.instate(['disabled']))
-                self.assertIn('독립 단위', g.save_why.get())
-                g.design_choice.set(gc.DESIGNS['image']); g.choose_design(); root.update()
-                self.assertEqual(g.results[0]['level'], 'pending')
-                self.assertTrue(g.save_button.instate(['disabled']))
-                self.assertIn('Δ', g.save_why.get())
-                g.confirm_deltas({g.items[0]['id']: 2.0}); root.update()
-                self.assertIn(g.results[0]['level'], ('diff', 'equiv', 'unclear'))
-                self.assertFalse(g.save_button.instate(['disabled']))
-                self.assertEqual(g.save_why.get(), '')
-            finally:
-                root.destroy()
-
-    def observed_files(self, folder, project):
-        """The observed-only save opened again: its Excel, record, the case report sheet, the progress summary,
-        the slide text."""
-        from openpyxl import load_workbook
-        from suite import case_results as cr
-        from suite.case_pptx import build_pptx
-        from pptx import Presentation
-        book = load_workbook(next(folder.glob('*.xlsx')))
-        record = json.loads((folder / gc.RECORD).read_text('utf-8'))
-        report = load_workbook(cr.build_report(project))['정상·불량 여러장 비교']
-        status = cr.case_status(project)['comparison']
-        deck = Presentation(build_pptx(project))
-        slides = ' '.join(sh.text_frame.text for sl in deck.slides for sh in sl.shapes if sh.has_text_frame)
-        return book, record, report, status, slides
-
-    def test_p0_8_observed_only_save(self):
-        """판정 전(설계 미확정 · Δ 미확인)에도 [관찰값만 저장 (판정 없음)]으로 중간 저장: 확정 판정 저장 버튼은 그대로 꺼짐,
-        이름 끝 ‘_관찰값만’, 결론 시트 첫 줄 고지, p·신뢰구간·판정 없음, 통합 보고서·진행 현황·PPT에 ‘관찰 기록(판정 없음)’."""
-        note = '판정 전 관찰 기록입니다 · p·신뢰구간·판정이 없습니다'
-        with tempfile.TemporaryDirectory() as t:
-            root, g = self.panel(t)
-            try:
-                for design in ('unconfirmed', 'image'):          # design not set · design set but Δ not confirmed
-                    if design == 'image':
-                        g.design_choice.set(gc.DESIGNS['image']); g.choose_design(); root.update()
-                    self.assertTrue(g.save_button.instate(['disabled']), design)
-                    self.assertFalse(g.observed_button.instate(['disabled']), design)
-                    self.assertEqual(g.observed_button.cget('text'), '관찰값만 저장 (판정 없음)')
-                    right = root.winfo_rootx() + root.winfo_width()
-                    for b in (g.observed_button, g.save_button):     # both in the 1320 px window, not cut
-                        self.assertTrue(b.winfo_ismapped())
-                        self.assertLessEqual(b.winfo_rootx() + b.winfo_width(), right)
-                        self.assertGreaterEqual(b.winfo_width(), b.winfo_reqwidth() - 1)
-                    folder = g.save_observed()
-                    root.update()
-                    self.assertIsNotNone(folder, g.status.get())
-                    self.assertTrue(folder.name.endswith('_관찰값만'), folder.name)
-                    self.assertTrue(g.save_button.instate(['disabled']), design)     # never opened by this
-                    xlsx = next(folder.glob('*.xlsx'))
-                    self.assertTrue(xlsx.stem.endswith('_관찰값만'), xlsx.name)
-                    book, record, report, status, slides = self.observed_files(folder, g.project)
-                    first = book['결론']['A1'].value
-                    self.assertEqual(first, note, design)
-                    table = book['항목별 비교']
-                    heads = [c.value for c in table[1]]
-                    for row in table.iter_rows(min_row=2, values_only=True):
-                        if not row[0]:
-                            continue
-                        for name in ('95% CI 하한', '95% CI 상한', '90% CI 하한', '90% CI 상한', 'p값'):
-                            self.assertIn(row[heads.index(name)], (None, ''), (design, name, row))
-                        self.assertEqual(row[heads.index('판정')], '관찰 기록(판정 없음)', row)
-                    self.assertTrue(record['observed_only'])
-                    self.assertEqual(record['design']['state'], '관찰 기록(판정 없음)')
-                    self.assertTrue(record['conclusion']['headline'].startswith('관찰 기록(판정 없음)'),
-                                    record['conclusion']['headline'])
-                    self.assertTrue(all(r.get('p') is None and not r.get('ci95') for r in record['results']))
-                    self.assertIn('관찰 기록(판정 없음)', str(report['A2'].value))
-                    self.assertIn('관찰 기록(판정 없음)', json.dumps(status, ensure_ascii=False, default=str))
-                    self.assertIn('관찰 기록(판정 없음)', slides)
-                    for word in ('차이 있음', '실무적으로 동등', '판단 불가'):
-                        self.assertNotIn(word, str(report['A2'].value))
-            finally:
-                root.destroy()
-
-    def test_b2_confirmed_verdict_stays_the_headline(self):
-        """B-2: 확정 판정 저장 뒤 관찰값만 저장(더 최신)을 눌러도 진행 현황·통합 보고서(요약 A3·비교 시트)·PPT의 대표
-        결론은 확정 판정 — 관찰 기록은 보조로만. 이때 [관찰값만 저장]은 먼저 묻고, ‘아니요’면 저장하지 않음.
-        관찰 기록만 있을 때는 그것이 대표."""
-        import group_panel
-        from openpyxl import load_workbook
-        from suite import case_results as cr
-        from suite.case_pptx import build_pptx
-        from pptx import Presentation
-        with tempfile.TemporaryDirectory() as t:
-            root, g = self.panel(t)
-            asked = []
-            answer = [False]
-            original = group_panel.messagebox.askyesno
-            group_panel.messagebox.askyesno = lambda *a, **k: asked.append(a) or answer[0]
-            try:
-                g.design_choice.set(gc.DESIGNS['image']); g.choose_design(); root.update()
-                g.confirm_deltas({g.items[0]['id']: 2.0}); root.update()
-                self.assertFalse(g.save_button.instate(['disabled']))
-                # a verdict can be saved now: the observed save asks first; ‘no’ saves nothing
-                self.assertIsNone(g.save_observed())
-                self.assertEqual(len(asked), 1)
-                self.assertIn('확정 판정', ' '.join(map(str, asked[0])))
-                self.assertEqual(cr.group_comparison_records(g.project), [])
-                confirmed = g.save()
-                self.assertIsNotNone(confirmed)
-                verdict = json.loads((confirmed / gc.RECORD).read_text('utf-8'))['conclusion']['headline']
-                self.assertFalse(verdict.startswith('관찰 기록'), verdict)
-                time.sleep(1.1)                                  # the observation record is newer on disk
-                answer[0] = True
-                observed = g.save_observed()
-                self.assertIsNotNone(observed)
-                self.assertEqual(len(asked), 2)
-                self.assertGreater(observed.stat().st_mtime, confirmed.stat().st_mtime)
-                status = cr.case_status(g.project)['comparison']
-                text = json.dumps(status, ensure_ascii=False, default=str)
-                self.assertIn(verdict, text)
-                book = load_workbook(cr.build_report(g.project))
-                summary = ' '.join(str(c.value) for row in book['요약'].iter_rows() for c in row if c.value)
-                self.assertIn(verdict, summary)
-                sheet = book['정상·불량 여러장 비교']
-                self.assertIn(verdict, str(sheet['A2'].value))
-                self.assertNotIn('관찰 기록(판정 없음) —', str(sheet['A2'].value))
-                self.assertIn('관찰 기록(판정 없음)', str(sheet['A1'].value))   # the later observation, as a side note
-                deck = Presentation(build_pptx(g.project))
-                slides = ' '.join(sh.text_frame.text for sl in deck.slides for sh in sl.shapes if sh.has_text_frame)
-                self.assertIn(verdict, slides)
-            finally:
-                group_panel.messagebox.askyesno = original
-                root.destroy()
-
-    def test_p0_8_observed_button_needs_a_reading(self):
-        """판독된 비교 결과가 없으면 [관찰값만 저장]도 꺼짐."""
-        import group_panel
-        with tempfile.TemporaryDirectory() as t:
-            project = Project.create(Path(t) / 'case', '빈 비교')
-            root = tk.Tk()
-            root.geometry('1320x850')
-            try:
-                frame = tk.Frame(root)
-                frame.pack(fill='both', expand=True)
-                g = group_panel.GroupPanel(frame, project)
-                g.refresh()
-                root.update()
-                self.assertTrue(g.observed_button.instate(['disabled']))
-                self.assertTrue(g.save_button.instate(['disabled']))
-            finally:
-                root.destroy()
-
-    def test_p0_5_one_click_independent_unit(self):
-        """독립 단위 미확정: 결론 칸의 [사진 1장 = 서로 다른 패널]을 누르면 바로 다시 계산되어 판정 칸이 바뀜; 콤보는 안 잘림."""
-        with tempfile.TemporaryDirectory() as t:
-            root, g = self.panel(t)
-            try:
-                self.assertEqual(g.item_tree.set(g.items[0]['key'], 'verdict'), '설계 미확정')
-                self.assertTrue(g.design_bar.winfo_ismapped())
-                buttons = {b.cget('text'): b for b in g.design_bar.winfo_children() if hasattr(b, 'invoke')}
-                self.assertIn('사진 1장 = 서로 다른 패널', buttons)
-                self.assertIn('같은 폴더 = 같은 패널', buttons)
-                buttons['사진 1장 = 서로 다른 패널'].invoke(); root.update()
-                self.assertEqual(g.state.get('design'), 'image')
-                self.assertEqual(g.design_choice.get(), gc.DESIGNS['image'])
-                self.assertNotEqual(g.item_tree.set(g.items[0]['key'], 'verdict'), '설계 미확정')
-                self.assertFalse(g.design_bar.winfo_ismapped())
-                g.confirm_deltas({g.items[0]['id']: 2.0}); root.update()
-                self.assertEqual(g.item_tree.set(g.items[0]['key'], 'verdict'), '차이 있음')
-                longest = max(len(v) for v in gc.DESIGNS.values())
-                self.assertGreaterEqual(int(g.design_box.cget('width')), longest)
-                self.assertGreaterEqual(g.design_box.winfo_width(), g.design_box.winfo_reqwidth() - 2)
-            finally:
-                root.destroy()
-
-    def test_p0_6_delta_batch_and_unconfirmed_value_banner(self):
-        """Δ 미확인 항목이 있으면 [Δ 일괄 확인] 배너 → 팝업의 제안값을 한 번에 확정; ‘?’ 값이 빠지면 경고 배너와 이동 버튼."""
-        with tempfile.TemporaryDirectory() as t:
-            root, g = self.panel(t)
-            try:
-                g.design_choice.set(gc.DESIGNS['image']); g.choose_design(); root.update()
-                self.assertTrue(g.delta_bar.winfo_ismapped())
-                self.assertIn('Δ 확인 필요 1개', g.delta_text.get())
-                g.delta_button.invoke(); root.update()
-                popup = g.delta_popup
-                self.assertIsNotNone(popup)
-                key = g.items[0]['id']
-                self.assertEqual(float(popup.values[key].get()), g.results[0]['delta'])   # the suggestion, editable
-                popup.ok.invoke(); root.update()
-                self.assertTrue(g.results[0]['delta_confirmed'])
-                self.assertIn(g.results[0]['level'], ('diff', 'equiv', 'unclear'))
-                self.assertFalse(g.delta_bar.winfo_ismapped())
-                self.assertFalse(g.review_bar.winfo_ismapped())
-                # an unsure reading (‘?’) is left out of the comparison: say so, and go to it
-                e = g.entries()[4]
-                e['detections'][0]['review'] = True
-                g.refresh(); root.update()
-                self.assertTrue(g.review_bar.winfo_ismapped())
-                # 2026-12-15 보완 ①-2: 확인 단계 문구가 ‘확인 필요 n건 (종류별)’로 바뀜 — 빠진 값 수를 알리는 뜻은 그대로
-                self.assertEqual(g.review_text.get(), '확인 필요 1건 (판독 확인 1건) — 확인 전 값 1개가 비교에서 빠져 있습니다')
-                g.review_button.invoke(); root.update()
-                self.assertEqual(g.value_tree.selection(), ('4',))
-            finally:
-                root.destroy()
 
 
-class OneClickAnalysis(unittest.TestCase):
-    def test_p0_7_one_press_reads_and_analyses(self):
-        """파일만 고르고 ‘분석 요청’ 1번: 표 구조를 읽고 이어서 분석해 결과 탭으로 감. Δ 칸 옆에 뜻·제안값 안내와
-        [제안값으로 다시 분석]: 제안값을 Δ 칸에 넣고 다시 분석(사용자가 확인한 Δ로 판정)."""
-        from suite.ui import Hub
-        from data_stats import PAIR
-        with tempfile.TemporaryDirectory() as d:
-            path = Path(d)
-            case = Project.create(path, '분석 1클릭')
-            case.add_inputs([BASE / 'checks/samples/DIDOV/paired.csv'])
-            root = tk.Tk()
-            hub = Hub(root, path)
-            hub.reload_projects(case.id)
-            root.update()
-            try:
-                hub.tool_tree.selection_set('statistics_tool'); root.update()
-                app = hub.active.app
-                self.assertIsNone(app.table)
-                app.runbutton.invoke()
-                self.assertTrue(wait(root, lambda: app.result is not None), app.status.get())
-                self.assertNotEqual(app.var['mode'].get(), PAIR)         # numbers alone never pair (P0-7 2차)
-                self.assertFalse(app.result['test']['paired'])
-                self.assertEqual(app.tabs.select(), str(app.verdict_tab))
-                self.assertIn('기준 평균의 5%', app.delta_help.cget('text'))
-                self.assertEqual(app.result['test']['delta_note'][:3], '제안값')
-                suggested = app.result['test']['delta']
-                app.suggest_button.invoke()
-                self.assertTrue(wait(root, lambda: not app.busy and app.result is not None
-                                     and app.result['test']['delta_note'] == '사용자 지정'), app.status.get())
-                self.assertAlmostEqual(app.result['test']['delta'], suggested, places=6)
-                self.assertNotEqual(app.var['delta'].get(), '')
-            finally:
-                root.destroy()
 
 
-class PairedOnlyWhenConfirmed(unittest.TestCase):
-    """P0-7: 정상·불량이 같은 번호(P1~P5)를 다시 썼다고 같은 패널로 짝짓지 않음; Δ 확인과 설계 확인은 따로."""
-
-    ROWS = ([('P%d' % i, '정상', v) for i, v in enumerate(('0.100', '0.120', '0.140', '0.160', '0.180'), 1)]
-            + [('P%d' % i, '불량', v) for i, v in enumerate(('0.102', '0.123', '0.143', '0.164', '0.185'), 1)])
-
-    def setUp(self):
-        from suite.ui import Hub
-        self.dir = tempfile.TemporaryDirectory()
-        path = Path(self.dir.name)
-        csv_path = path / 'reused_numbers.csv'
-        csv_path.write_text('Panel ID,구분,CD (µm)\n' + ''.join(f'{a},{b},{c}\n' for a, b, c in self.ROWS), 'utf-8-sig')
-        case = Project.create(path, '번호 재사용')
-        case.add_inputs([csv_path])
-        self.root = tk.Tk()
-        self.hub = Hub(self.root, path)
-        self.hub.reload_projects(case.id)
-        self.root.update()
-        self.hub.tool_tree.selection_set('statistics_tool')
-        self.root.update()
-        self.app = self.hub.active.app
-
-    def tearDown(self):
-        try:
-            self.root.destroy()
-        except tk.TclError:
-            pass
-        self.dir.cleanup()
-
-    def run_once(self):
-        app = self.app
-        before = app.result
-        app.runbutton.invoke()
-        self.assertTrue(wait(self.root, lambda: not app.busy and app.result is not None and app.result is not before),
-                        app.status.get())
-        from data_verdict import verdict
-        return app.result, verdict(app.result)
-
-    def test_p0_7_reused_numbers_are_not_pairs(self):
-        from data_stats import PAIR, GROUP
-        app = self.app
-        r, v = self.run_once()                                   # one press: read + descriptive statistics
-        self.assertEqual(app.var['mode'].get(), GROUP)
-        self.assertIn(app.var['id'].get(), ('', '(없음)', None) + (('(없음)',) if True else ()))
-        self.assertFalse(r['test']['paired'])
-        self.assertFalse(r['test']['design']['independent'])
-        self.assertNotEqual(v['label'], '실무적으로 동등')
-        app.var['delta'].set('0.007')                            # Δ 7 nm, in the table's unit (µm)
-        r, v = self.run_once()
-        self.assertNotEqual(v['label'], '실무적으로 동등', v)
-        self.assertFalse(r['test']['paired'])
-        # ‘제안값으로 다시 분석’ confirms only Δ — never the design
-        app.var['delta'].set('')
-        r, v = self.run_once()
-        app.suggest_button.invoke()
-        self.assertTrue(wait(self.root, lambda: not app.busy and app.result['test']['delta_note'] == '사용자 지정'))
-        self.assertFalse(app.result['test']['paired'])
-        self.assertFalse(app.result['test']['design']['independent'])
-        self.assertFalse(app.var['paired'].get() or app.var['independent'].get())
-        # the user confirms independent panels: Welch, Δ 0.007 µm → 판단 불가
-        app.var['independent'].set(True)
-        app.var['delta'].set('0.007')
-        r, v = self.run_once()
-        self.assertTrue(r['test']['design']['independent'])
-        self.assertFalse(r['test']['paired'])
-        self.assertEqual(v['label'], '판단 불가', v)
-        # the same Δ written as 7 nm (unit set to nm) gives the same verdict
-        app.var['unit'].set('nm'); app.var['delta'].set('7')
-        r2, v2 = self.run_once()
-        self.assertEqual(v2['label'], '판단 불가')
-        self.assertAlmostEqual(r['test']['delta'], r2['test']['delta'], places=9)   # 0.007 µm and 7 nm: one Δ
-        self.assertEqual(r['verdict'] if 'verdict' in r else v['label'], v2['label'] if 'verdict' not in r else r2['verdict'])
-
-    def test_p0_7_confirmed_pairs_still_pair(self):
-        """대조: 사용자가 대응 설계를 확인하면(같은 패널을 정상·불량으로 측정) 대응 분석, Δ 0.007 µm."""
-        from data_stats import PAIR
-        app = self.app
-        self.run_once()
-        app.var['paired'].set(True); app.pairing_changed()
-        self.assertEqual((app.var['mode'].get(), app.var['id'].get()), (PAIR, 'Panel ID'))
-        app.var['delta'].set('0.007')
-        r, v = self.run_once()
-        self.assertTrue(r['test']['paired'])
-        self.assertEqual(r['test']['delta_note'], '사용자 지정')
-        self.assertEqual(v['label'], '실무적으로 동등', v)
 
 
 class OcrTableLayouts(unittest.TestCase):
@@ -897,160 +613,8 @@ class OcrTableLayouts(unittest.TestCase):
                 self.assertEqual({k: line[k] for k in approved}, approved, layout)
 
 
-class StatisticsCheckboxes(unittest.TestCase):
-    """기본 창 1320×850(및 1366·1440 노트북 폭): 설정의 두 체크박스(독립 시료·대응 분석)가 창 안에 잘림 없이 보이고
-    눌러짐 — 대응 분석은 이 체크박스로만 허용되므로 보이지 않으면 대응 분석 자체를 못 함."""
-
-    def test_both_checkboxes_inside_the_default_window(self):
-        from suite.ui import Hub
-        for width, height in ((1320, 850), (1366, 768), (1440, 900)):
-            with self.subTest(f'{width}x{height}'), tempfile.TemporaryDirectory() as t:
-                path = Path(t)
-                case = Project.create(path, '창 폭')
-                root = tk.Tk()
-                try:
-                    root.geometry(f'{width}x{height}+0+0')
-                    hub = Hub(root, path)
-                    root.geometry(f'{width}x{height}+0+0')
-                    hub.reload_projects(case.id)
-                    hub.tool_tree.selection_set('statistics_tool')
-                    root.update()
-                    app = hub.active.app
-                    app.panel_shown()
-                    root.update()
-                    boxes = {}
-                    stack = [app.frame if hasattr(app, 'frame') else root]
-                    while stack:
-                        w = stack.pop()
-                        stack.extend(w.winfo_children())
-                        if w.winfo_class() == 'TCheckbutton':
-                            boxes[str(w.cget('text'))] = w
-                    right = root.winfo_rootx() + root.winfo_width()
-                    for key in ('각 행이 서로 다른 시료', '같은 패널을 정상·불량으로 짝지어 측정함 (대응 분석)'):
-                        w = next(b for text, b in boxes.items() if text.startswith(key))
-                        self.assertTrue(w.winfo_ismapped(), key)
-                        self.assertLessEqual(w.winfo_rootx() + w.winfo_width(), right,
-                                             (key, w.winfo_rootx(), w.winfo_width(), right))
-                        self.assertGreaterEqual(w.winfo_width(), w.winfo_reqwidth() - 1, key)   # not cut
-                    paired = next(b for text, b in boxes.items() if '대응 분석' in text and text.startswith('같은'))
-                    paired.invoke()
-                    root.update()
-                    self.assertTrue(app.var['paired'].get())
-                finally:
-                    root.destroy()
 
 
-class PairEvidence(unittest.TestCase):
-    """P0-7 3차: 대응 분석은 계산 직전의 한 검증(data_stats.paired_design)을 거침 — 기본 화면·고급 설정·정량 비교 기록·Δ 버튼.
-    서로 다른 패널 정상 [100,120,140,160,180], 불량 [102,123,144,165,184] nm, 번호 P1~P5 재사용."""
-
-    NORMAL = (100, 120, 140, 160, 180)
-    DEFECT = (102, 123, 144, 165, 184)
-
-    def setUp(self):
-        from suite.ui import Hub
-        self.dir = tempfile.TemporaryDirectory()
-        path = Path(self.dir.name)
-        self.csv = path / 'different_panels.csv'
-        self.csv.write_text('Panel ID,구분,CD (nm)\n' + ''.join(
-            f'P{i},정상,{a}\nP{i},불량,{b}\n' for i, (a, b) in enumerate(zip(self.NORMAL, self.DEFECT), 1)), 'utf-8-sig')
-        self.case = Project.create(path, '다른 패널')
-        self.case.add_inputs([self.csv])
-        m = dict(mode='CD', axis='가로', unit='nm', points=[[0, 0], [100, 0]])
-        for i, (a, b) in enumerate(zip(self.NORMAL, self.DEFECT), 1):
-            folder = self.case.output_dir('comparison') / f'비교_{i}'
-            folder.mkdir()
-            side = lambda name, value, sha: dict(image=f'{name}.png', sha256=sha * 64, frame=1,
-                                                 measurement=dict(m, value=value))
-            (folder / '비교기록.json').write_text(json.dumps(dict(
-                normal=side(f'N{i}', a, 'ABCDE'[i - 1]), defect=side(f'D{i}', b, 'FGHIJ'[i - 1]), delta=b - a)), 'utf-8')
-        self.root = tk.Tk()
-        self.hub = Hub(self.root, path)
-        self.hub.reload_projects(self.case.id)
-        self.root.update()
-        self.hub.tool_tree.selection_set('statistics_tool')
-        self.root.update()
-        self.app = self.hub.active.app
-
-    def tearDown(self):
-        try:
-            self.root.destroy()
-        except tk.TclError:
-            pass
-        self.dir.cleanup()
-
-    def run_once(self):
-        from data_verdict import verdict
-        app, before = self.app, self.app.result
-        app.runbutton.invoke()
-        self.assertTrue(wait(self.root, lambda: not app.busy and app.result is not None and app.result is not before),
-                        app.status.get())
-        return app.result, verdict(app.result)
-
-    def use(self, source):
-        app = self.app
-        BUNDLE_CMP = sys.modules[type(app).__module__].BUNDLE_CMP     # the statistics panel's own module
-        app.panel_shown()
-        app.source.set(BUNDLE_CMP if source == 'records' else str(self.csv.resolve()))
-        app.source_change()
-        self.assertTrue(app.files.get(app.source.get()), (source, list(app.files)))
-
-    def not_equivalent_without_design(self, source, advanced=False):
-        """Δ=7 nm confirmed, no design confirmed: never ‘실무적으로 동등’, never paired."""
-        from data_stats import PAIR
-        app = self.app
-        self.use(source)
-        r, v = self.run_once()
-        if advanced:                             # 고급 설정: 분석 종류=대응 비교, 대응 키를 직접 고름
-            app.var['mode'].set(PAIR)
-            app.var['id'].set(app.pair_key)
-        app.var['delta'].set('7')
-        if source == 'records':
-            app.var['unit'].set('nm')
-        r, v = self.run_once()
-        self.assertFalse(r['test']['paired'], (source, advanced))
-        self.assertNotEqual(v['label'], '실무적으로 동등', (source, advanced, v))
-        self.assertEqual(r['test']['delta_note'], '사용자 지정')
-        return r
-
-    def test_p0_7_csv_basic_screen(self):
-        self.not_equivalent_without_design('csv')
-
-    def test_p0_7_csv_advanced_settings(self):
-        from data_stats import PAIR_UNCONFIRMED
-        r = self.not_equivalent_without_design('csv', advanced=True)
-        self.assertIn(PAIR_UNCONFIRMED, r['notes'])
-
-    def test_p0_7_comparison_records(self):
-        """정량 비교 기록의 쌍 ID(항목을 나란히 비교한 기록)는 같은 패널 반복 측정의 증거가 아님."""
-        r = self.not_equivalent_without_design('records', advanced=True)
-        self.assertEqual(self.app.pair_key, '쌍 ID')
-
-    def test_p0_7_delta_button_confirms_only_delta(self):
-        app = self.app
-        self.use('csv')
-        r, v = self.run_once()
-        app.suggest_button.invoke()
-        self.assertTrue(wait(self.root, lambda: not app.busy and app.result['test']['delta_note'] == '사용자 지정'))
-        self.assertFalse(app.result['test']['paired'])
-        self.assertFalse(app.result['test']['design']['independent'])
-
-    def test_p0_7_independent_is_inconclusive_and_paired_still_pairs(self):
-        """독립 설계 확인 → Welch, Δ 7 nm → ‘판단 불가’ · 대응 설계 확인(같은 번호 = 같은 패널) → 대응 분석."""
-        app = self.app
-        self.use('csv')
-        self.run_once()
-        app.var['independent'].set(True)
-        app.var['delta'].set('7')
-        r, v = self.run_once()
-        self.assertTrue(r['test']['design']['independent'])
-        self.assertFalse(r['test']['paired'])
-        self.assertEqual(v['label'], '판단 불가', v)
-        app.var['independent'].set(False)
-        app.var['paired'].set(True); app.pairing_changed()
-        r, v = self.run_once()
-        self.assertTrue(r['test']['paired'])
-        self.assertAlmostEqual(r['effect'], 3.6, places=6)
 
 
 if __name__ == '__main__':

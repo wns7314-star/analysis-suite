@@ -17,9 +17,9 @@ def setup_runtime():
 
 def check_examples(root,out):
     """The installed package itself, as a user starts it: in a first case and in a second case switched to,
-    '예제로 해보기' of the measurement analysis tool shows the bundled table.  Writes the result to out and exits 1
-    when either case did not show it."""
-    import time
+    the measurement reader's bundled example (synthetic normal/defect pairs, 도구 재편 단계 8 — the old measurement
+    analysis example went with that tool) opens with its [정상]/[불량] marks and makes the comparison table.
+    Writes the result to out and exits 1 when either case did not show it."""
     from tempfile import TemporaryDirectory
     from .core import Project,write_json
     from .ui import Hub
@@ -30,21 +30,20 @@ def check_examples(root,out):
             case=Project.create(scratch,name)
             hub.reload_projects(case.id)
             root.update()
-            hub.tool_tree.selection_set('statistics_tool')
+            hub.choose_tool(next(t for t in hub.tools if t.id=='ocr'))
             root.update()
             app=hub.active.app
-            app.try_example()
-            end=time.monotonic()+60
-            while time.monotonic()<end and (app.table is None or app.busy):
-                root.update()
-                time.sleep(.05)
-            table=app.table
-            found[key]=dict(case=name,case_id=case.id,
-                            active_case=getattr(hub.project,'id',None),source=app.source.get(),status=app.status.get(),
-                            columns=list(table.columns) if table else [],rows=len(table.rows) if table else 0,
-                            file=(table.source or {}).get('file','') if table else '')
+            example=app.load_example()
+            import tag_compare
+            result=tag_compare.compare(app.results,app.template)
+            found[key]=dict(case=name,case_id=case.id,active_case=getattr(hub.project,'id',None),
+                            status=app.status_var.get(),rows=len(app.results),
+                            columns=[item.label for item in result.items],file=str(example),
+                            normal=result.normal_images,defect=result.defect_images,
+                            conclusion=result.items[0].conclusion if result.items else '')
         root.destroy()
-    ok=(all(v['rows']>0 and v['source'].startswith('예제 · ') and v['active_case']==v['case_id'] for v in found.values())
+    ok=(all(v['rows']==8 and len(v['columns'])==3 and v['normal']==4 and v['defect']==4
+            and v['status'].startswith('예제 · ') and v['active_case']==v['case_id'] for v in found.values())
         and found['first']['case_id']!=found['second']['case_id'])
     write_json(out,dict(ok=ok,**found))
     if not ok:

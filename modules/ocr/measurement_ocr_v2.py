@@ -210,6 +210,10 @@ class ImageScanResult:
     # which original was read: its SHA-256 when it was read (the same bytes the reading used) and the frame
     source_sha256: str = ""
     frame: int = 1
+    # 도구 재편 단계 2: what the user said this image is ('정상' | '불량' | '') and its panel number ('' = another
+    # panel) — set only on the review screen, never guessed (see image_tags)
+    tag: str = ""
+    panel: str = ""
 
     @property
     def included_detections(self) -> list[MeasurementDetection]:
@@ -353,6 +357,7 @@ class ExportSummary:
     review_count: int
     column_count: int
     sha256: str
+    comparison_record: Path | None = None    # 비교표기록.json (정상·불량 태그가 양쪽 다 있을 때만)
 
 
 def normalize_unit(unit: str) -> str:
@@ -2598,10 +2603,13 @@ def _write_workbook(
     template: MeasurementTemplate | None,
     compact: bool = True,
     image_cell: tuple[float, float] | None = None,
+    comparison=None,
+    criteria=None,
 ) -> tuple[int, int, int]:
     """image_cell = (column width, row height) puts each measured image in the first column,
-    with its values beside it (same cell sizes as the image→Excel tool)."""
-    counts = _write_workbook_cells(path, results, template, compact, image_cell)
+    with its values beside it (same cell sizes as the image→Excel tool).
+    comparison (tag_compare.Comparison, ready) adds the 정상·불량 비교표 sheet right after 측정 데이터."""
+    counts = _write_workbook_cells(path, results, template, compact, image_cell, comparison, criteria)
     if image_cell:
         _fit_images_to_cells(path, image_cell[1])
     return counts
@@ -2645,6 +2653,16 @@ def _fit_images_to_cells(path: Path, row_height: float) -> None:
 
 
 READING_SHEET = "판독 상태"
+COMPARISON_SHEET = "정상·불량 비교표"   # only when images are tagged 정상 and 불량 (도구 재편 단계 5)
+
+
+def _tag_compare():
+    try:
+        import tag_compare
+    except ImportError:          # imported as part of a package: the OCR folder is where tag_compare lives
+        sys.path.insert(0, str(Path(__file__).resolve().parent))
+        import tag_compare
+    return tag_compare
 COLUMN_CHECK_SHEET = "열 배정 검토"   # readings kept out of every column, one per line (only when there are any)
 ROW_ID = "행 ID"   # one per row of 측정 데이터, in the row itself: it moves with the row when the sheet is sorted
 READING_HEADERS = ["측정 데이터 행", "열 머리글", "판독 ID", "수치", "단위", "상태", "사유", ROW_ID]   # 승인 · 재확인 · 미매칭
@@ -2662,6 +2680,8 @@ def _write_workbook_cells(
     template: MeasurementTemplate | None,
     compact: bool = True,
     image_cell: tuple[float, float] | None = None,
+    comparison=None,
+    criteria=None,
 ) -> tuple[int, int, int]:
     try:
         import xlsxwriter
@@ -2767,7 +2787,9 @@ def _write_workbook_cells(
             f"{column.label} ({units[column.key][0]})"
             for column in columns
         ]
-        tail = ([] if compact else ["판독상태", "검토 필요 수", "소요시간(초)", "원본 경로"]) + [ROW_ID]
+        # 도구 재편 단계 2: 구분·패널 only when the user tagged or numbered an image (an untagged Excel stays as it was)
+        tag_cols = ["구분", "패널"] if any(getattr(r, "tag", "") or getattr(r, "panel", "") for r in selected) else []
+        tail = ([] if compact else ["판독상태", "검토 필요 수", "소요시간(초)", "원본 경로"]) + tag_cols + [ROW_ID]
         # readings kept out of every column (weak placement): shown in their own row, right after the values, so a
         # row that looks short says why — only when there are any (the usual layout stays as it was)
         unplaced_of = [[d for d in sorted(r.included_detections, key=lambda item: item.order) if not d.column_key]
@@ -2861,6 +2883,13 @@ def _write_workbook_cells(
                 sheet.write_number(row, tail_start + 1, result_review, center)
                 sheet.write_number(row, tail_start + 2, result.elapsed_seconds, center)
                 sheet.write_string(row, tail_start + 3, str(result.path), normal)
+            if tag_cols:
+                tag_at = tail_start + len(tail) - 1 - len(tag_cols)
+                for k, text in enumerate((getattr(result, "tag", ""), getattr(result, "panel", ""))):
+                    if text:
+                        sheet.write_string(row, tag_at + k, text, center)
+                    else:
+                        sheet.write_blank(row, tag_at + k, None, center)
             sheet.write_string(row, tail_start + len(tail) - 1, row_ids[row - 1], normal)
 
         average_row = len(selected) + 1
@@ -2915,11 +2944,17 @@ def _write_workbook_cells(
         if not compact:
             sheet.set_column(tail_start, tail_start + 2, 15)
             sheet.set_column(tail_start + 3, tail_start + 3, 60)
+        if tag_cols:
+            sheet.set_column(tail_start + len(tail) - 1 - len(tag_cols), tail_start + len(tail) - 2, 9)
         sheet.freeze_panes(1, data_start)
         sheet.autofilter(0, 0, len(selected), len(headings) - 1)
         sheet.hide_gridlines(2)
         sheet.set_landscape()
         sheet.fit_to_pages(1, 0)
+
+        if comparison is not None:
+            # 정상·불량 비교표: 화면 비교표와 같은 수치 + 막대그래프 (도구 재편 단계 5) — 태그가 없으면 만들지 않음
+            _tag_compare().write_sheet(workbook, comparison, criteria)
 
         if extra:
             # one line per reading left out of the columns: which row, what was read, why — to place it by hand
@@ -3225,6 +3260,7 @@ def verify_xlsx(path: str | os.PathLike[str]) -> None:
             full = ["측정 데이터", READING_SHEET, "전체 검출 목록", "검토 필요", "설정 정보", "원본 식별"]
             allowed = (full, [n for n in full if n != "설정 정보"])
             allowed += tuple([x[0], COLUMN_CHECK_SHEET, *x[1:]] for x in allowed)
+            allowed += tuple([x[0], COMPARISON_SHEET, *x[1:]] for x in allowed)
             if names not in allowed:
                 raise MeasurementError(f"시트 검증 실패: {names}")
     except zipfile.BadZipFile as exc:
@@ -3241,7 +3277,9 @@ def export_excel(
     overwrite: bool = False,
     compact: bool = True,
     image_cell: tuple[float, float] | None = None,
+    criteria=None,
 ) -> ExportSummary:
+    """criteria: 이 PC의 기준(tag_compare.CriteriaStore) — 비교표 시트·기록의 기준·판정. 없으면 숫자만."""
     destination = Path(output_path).expanduser()
     if destination.suffix.lower() != ".xlsx":
         destination = destination.with_suffix(".xlsx")
@@ -3254,15 +3292,32 @@ def export_excel(
     )
     os.close(handle)
     temporary = Path(temporary_name)
+    comparison = judge_by = None
+    if any(getattr(r, "tag", "") for r in results):
+        tc = _tag_compare()
+        comparison = tc.compare(results, template)
+        judge_by = tc.criteria_for(criteria)
+        if not comparison.ready:              # 한쪽 태그만: 비교표 없음 (태그 없는 Excel과 같음)
+            comparison = None
     try:
         measurement_count, review_count, column_count = _write_workbook(
-            temporary, results, template, compact=compact, image_cell=image_cell
+            temporary, results, template, compact=compact, image_cell=image_cell,
+            comparison=comparison, criteria=judge_by,
         )
         verify_xlsx(temporary)
         os.replace(temporary, destination)
     finally:
         if temporary.exists():
             temporary.unlink()
+    record_path = None
+    sha256 = file_sha256(destination)
+    tc = _tag_compare()
+    if comparison is not None:
+        data = tc.record(comparison, results, judge_by, destination)
+        data["excel_sha256"] = sha256
+        record_path = tc.save_record(tc.record_folder(destination), data)
+    else:
+        tc.retire_record(destination)      # 이 Excel의 옛 비교표기록은 남기되 지금 결론이 아님으로
     selected_images = sum(result.selected and not result.error for result in results)
     return ExportSummary(
         output_path=destination,
@@ -3270,5 +3325,6 @@ def export_excel(
         measurement_count=measurement_count,
         review_count=review_count,
         column_count=column_count,
-        sha256=file_sha256(destination),
+        sha256=sha256,
+        comparison_record=record_path,
     )

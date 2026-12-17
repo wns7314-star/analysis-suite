@@ -34,8 +34,7 @@ EXCLUDE = {
 EXCLUDE_DIRS = {"tools/": "빌드 도구 (고지문은 runtime에 따로 복사)"}
 REQUIRED = (
     "시작하기.html", "모듈_추가.md", "modules/ocr/README_사용방법.md",
-    "modules/statistics_tool/examples/예제1_정상불량_CD비교.csv",
-    "modules/statistics_tool/examples/예제2_시간순_CD변화.csv",
+    "modules/ocr/examples/정상불량_비교표_예제.json",
     "start.py", "run_module.py", "suite/ui.py", "suite/safe_output.py", "checks/selfcheck.py",
 )
 

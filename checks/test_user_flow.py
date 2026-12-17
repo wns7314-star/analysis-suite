@@ -114,13 +114,11 @@ def make_case(root, *, ocr=True, didov=False, eds=False):
                           [("LotA", "LotA_01.png", 428.0, None), ("LotA", "LotA_02.png", None, 2.35),
                            ("LotB", "LotB_01.png", 431.5, None)], {p.name: p for p in images})
     if didov:
-        from test_data_analysis import paired
-        from data_charts import choices, render
-        from data_report import export
-
-        r = paired()
-        kind = choices(r)[0]
-        export(case, r, render(r, kind), kind)
+        # 단계 8: 분석 엔진이 없어 옛 형식의 기록(재현기록.json)을 그대로 둔다 — 허브·보고서는 읽기만 함
+        from test_tool_restructure import OLD_RECORD
+        old = case.output_dir("statistics_tool") / "20261201_090000"
+        old.mkdir(parents=True)
+        (old / "재현기록.json").write_text(json.dumps(OLD_RECORD, ensure_ascii=False), "utf-8")
     if eds:
         data = {"schema": 1, "comparisons": [{
             "sample_id": "d1",
@@ -132,40 +130,6 @@ def make_case(root, *, ocr=True, didov=False, eds=False):
     return case, images
 
 
-class Verdicts(unittest.TestCase):
-    def test_modes_match_analysis_module(self):
-        import data_stats
-        import data_verdict
-
-        self.assertEqual(
-            data_stats.MODES,
-            (data_verdict.DIST, data_verdict.GROUP, data_verdict.PAIR, data_verdict.CORR,
-             data_verdict.TIME, data_verdict.MAP, data_verdict.CROSS, data_verdict.MATRIX),
-        )
-
-    def test_known_answers(self):
-        from data_verdict import verdict, CLEAR, CALM, HOLD
-        from test_data_analysis import dataset, run, paired
-        from data_stats import GROUP, DIST
-
-        v = verdict(paired())
-        self.assertEqual((v["level"], v["label"]), (CLEAR, "차이 있음"))
-        self.assertIn("-20 nm (95% CI", v["headline"])
-        self.assertIn("대응 t", v["headline"])
-        self.assertIn("기준 차이 있음", v["headline"])
-        same = run(dataset(["설비", "Y"], [("A", 100), ("A", 104), ("A", 99), ("B", 101), ("B", 99), ("B", 103)]),
-                   GROUP, ["Y"], x="설비", independent=True)
-        self.assertIn(verdict(same)["label"], ("Δ 미설정", "Δ 확인 필요"))   # no confirmed Δ: no verdict
-        same = run(dataset(["설비", "Y"], [("A", 100), ("A", 104), ("A", 99), ("B", 101), ("B", 99), ("B", 103)]),
-                   GROUP, ["Y"], x="설비", independent=True, delta="10")
-        self.assertEqual(verdict(same)["level"], CALM)
-        not_independent = run(dataset(["설비", "Y"], [("A", 100), ("A", 101), ("B", 104), ("B", 105)]), GROUP, ["Y"], x="설비")
-        self.assertEqual(verdict(not_independent)["level"], HOLD)
-        spec = run(dataset(["P", "Y"], [(i, v) for i, v in enumerate([100, 101, 99, 106, 100, 94])]),
-                   DIST, ["Y"], LSL="95", USL="105")
-        v = verdict(spec)
-        self.assertEqual(v["label"], "규격 이탈 있음")
-        self.assertIn("2개", v["headline"])
 
 
 class CaseResults(unittest.TestCase):
@@ -220,27 +184,15 @@ class CaseResults(unittest.TestCase):
                 titles.append(texts[0])
                 purposes.append(next(t for t in texts if t.startswith("결론 · ")))
             self.assertEqual(titles, ["패널 이물 A-01 분석 결과 요약", "사진·측정값", "측정값 (자동 읽기)",
-                                      "EDS 성분 비교 · 불량부 d1", "측정 데이터 분석 · CD (nm)"])
-            self.assertTrue(purposes[0].startswith("결론 · [차이 있음]"), purposes[0])
+                                      "EDS 성분 비교 · 불량부 d1", "측정 데이터 분석 · CD"])   # 단계 8: 옛 기록(OLD_RECORD)의 y 이름 그대로
+            # 단계 8: 측정 데이터 분석은 결론 순서에서 빠짐 — 첫 장 결론은 EDS, 옛 기록 슬라이드는 저장된 그대로
+            self.assertTrue(purposes[0].startswith("결론 · 불량부 1개 비교"), purposes[0])
             self.assertIn("목적 · 이물 원인 확인", purposes[0])
-            self.assertTrue(purposes[-1].startswith("결론 · [차이 있음]"))
+            self.assertTrue(purposes[-1].startswith("결론 · [요약] CD"), purposes[-1])
             pictures = [sh for sh in deck.slides[1].shapes if sh.shape_type == 13]
             self.assertEqual(len(pictures), 3)
             self.assertEqual(path.suffix, ".pptx")
 
-    def test_didov_result_in_report(self):
-        with tempfile.TemporaryDirectory() as d:
-            case, _ = make_case(Path(d), ocr=False, didov=True)
-            status = case_results.case_status(case)
-            self.assertTrue(status["statistics_tool"]["summary"].startswith("[차이 있음]"))
-            from openpyxl import load_workbook
-
-            book = load_workbook(case_results.build_report(case))
-            self.assertIn("데이터 분석", book.sheetnames)
-            self.assertNotIn("측정값 (OCR)", book.sheetnames)
-            self.assertTrue(str(book["데이터 분석"]["A2"].value).startswith("[차이 있음]"))
-            html = next(case.output_dir("statistics_tool").glob("*/분석보고서.html")).read_text("utf-8")
-            self.assertIn("판단 요약", html)
 
     def test_image_excel_with_values_in_same_workbook(self):
         import excel_image_organizer_final_ux as organizer
@@ -308,10 +260,11 @@ class HubFlow(unittest.TestCase):
                 hub.reload_projects(case.id)
                 root.update()
                 groups = [hub.tool_tree.item(i, "text") for i in hub.tool_tree.get_children()]
-                self.assertEqual([g.split()[-1] for g in groups], ["정리", "측정", "성분", "비교·판단"])
+                # 도구 재편 단계 1 (2026-12-16): 비교(두 장 겹쳐 비교)가 맨 앞, 측정 데이터 분석 메뉴 없음
+                self.assertEqual([g.split()[-1] for g in groups], ["비교", "측정", "성분", "정리"])
                 self.assertTrue(hub.tool_tree.item("ocr", "text").startswith("✓"))
                 self.assertFalse(hub.tool_tree.item("image", "text").startswith("✓"))
-                self.assertEqual(hub.metrics[2].get(), "2/6")
+                self.assertEqual(hub.metrics[2].get(), "2/5")   # 단계 수 6 → 5 (측정 데이터 분석 메뉴 제외)
                 self.assertEqual(str(hub.report_button.cget("state")), "normal")
                 # Group rows are labels, not tools.
                 hub.tool_tree.selection_set("group:정리")
