@@ -78,6 +78,25 @@ class MenuRestructure(unittest.TestCase):
                 self.assertEqual(menu[0], "comparison")
                 self.assertNotIn("statistics_tool", menu)
                 self.assertFalse(hub.tool_tree.exists("statistics_tool"))
+                # 단계 8 뒤에는 설치된 숨김 도구가 없으므로, module.json의 hidden 규칙(설치돼 있어도 메뉴에 안 보임)은
+                # 숨김 도구 하나를 끼워 넣어 확인 (변이 '메뉴에서 뺀 도구가 다시 보임' 보호 의도 유지)
+                import dataclasses
+                from unittest import mock
+                import suite.ui as suite_ui
+                real_discover = suite_ui.discover
+
+                def with_hidden():
+                    tools, errors = real_discover()
+                    extra = dataclasses.replace(tools[0], id="hidden_old_tool", title="숨긴 옛 도구", hidden=True)
+                    return tools + [extra], errors
+
+                with mock.patch.object(suite_ui, "discover", with_hidden):
+                    hub.reload_tools()
+                root.update()
+                self.assertIn("hidden_old_tool", [t.id for t in hub.tools])
+                self.assertFalse(hub.tool_tree.exists("hidden_old_tool"))
+                menu = [i for g in hub.tool_tree.get_children() for i in hub.tool_tree.get_children(g)]
+                self.assertEqual(menu[0], "comparison")
             finally:
                 root.destroy()
 
