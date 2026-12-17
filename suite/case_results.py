@@ -551,8 +551,10 @@ def one_page_extras(project):
         if picture.is_file():
             pct = data.get("changed_percent")
             area = f"{pct:.1f}%" if isinstance(pct, (int, float)) else "면적 계산 불가"
-            capture = (f"다르게 보이는 영역 {area} · {(data.get('a') or {}).get('file', '')} / "
-                       f"{(data.get('b') or {}).get('file', '')} — 차이 판정이 아닙니다 · "
+            roles = data.get("roles") if isinstance(data.get("roles"), dict) else {}
+            a_label, b_label = roles.get("a_label") or "A", roles.get("b_label") or "B"
+            capture = (f"다르게 보이는 영역 {area} · {a_label} {(data.get('a') or {}).get('file', '')} / "
+                       f"{b_label} {(data.get('b') or {}).get('file', '')} — 차이 판정이 아닙니다 · "
                        f"{data.get('caution') or '정렬 상태에 따라 면적률이 달라질 수 있습니다'}", picture)
             break
     overlays = overlay_records(project) if capture is None else []
@@ -561,8 +563,9 @@ def one_page_extras(project):
         picture = rec["_folder"] / "나란히.png"
         if picture.is_file():
             roles = overlay_roles(rec)
-            capture = (f"{roles['title']} · {(rec.get('a') or {}).get('file', '')} / "
-                       f"{(rec.get('b') or {}).get('file', '')}", picture)
+            # 각 그림의 역할 이름을 함께 (피클 #115 ④: A=불량·B=정상이면 제목에 정상·불량 말이 빠졌음)
+            capture = (f"{roles['title']} · {roles['a_label']} {(rec.get('a') or {}).get('file', '')} / "
+                       f"{roles['b_label']} {(rec.get('b') or {}).get('file', '')}", picture)
     eds = ""
     comparisons = [d for d in eds_records(project) if "comparisons" in d]
     if comparisons:

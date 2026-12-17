@@ -1498,7 +1498,9 @@ class OnePageSummary(unittest.TestCase):
             conclusions = view.conclusion_texts()
         finally:
             root.destroy()
-        expect = [[r[0].strip(), r[2], r[3], r[4], r[5], r[7], r[8]] for r in screen]
+        # 쌍 줄은 화면의 비고(‘차이 평균 · N쌍’)를 이름 칸에 함께 적는다 (피클 #115 ①) — 숫자는 화면 그대로
+        expect = [[r[0].strip() + (f" · {r[6]}" if r[0].strip().startswith("└") else ""), r[2], r[3], r[4], r[5],
+                   r[7], r[8]] for r in screen]
         self.assertEqual(html_table(html)[1:], expect)
         for line in conclusions:
             self.assertIn(line, html)
@@ -1547,6 +1549,87 @@ class OnePageSummary(unittest.TestCase):
         text = json.dumps(guide["steps"], ensure_ascii=False)
         self.assertIn("[1페이지 요약]", text)
         self.assertIn("A4 한 장", text)
+
+
+class OnePageMemos(unittest.TestCase):
+    """단계 7과 함께 (뮤즈 120번): 피클 #115 비차단 메모 ①~④."""
+
+    def setUp(self):
+        ocr_paths()
+        import tag_compare
+        import one_page
+        self.tc, self.op = tag_compare, one_page
+        self.temp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.temp.cleanup)
+        self.d = Path(self.temp.name)
+
+    def data(self, rows, store=None):
+        return self.tc.record(self.tc.compare(rows), rows, self.tc.criteria_for(store))
+
+    def test_1_pair_row_says_what_it_is(self):
+        html = self.op.build(self.data(stage5_rows(self.d)), title="A", date="2026-12-17")
+        pair = [r for r in html_table(html) if r[0].startswith("└")]
+        self.assertEqual(len(pair), 1)
+        self.assertEqual(pair[0][0], "└ 같은 패널 쌍 · 차이 평균 · 1쌍")
+        self.assertEqual(pair[0][3], "+29")
+
+    def test_2_badge_and_text_are_apart(self):
+        import re
+        store = self.tc.CriteriaStore(self.d / "기준.json")
+        store.set("높이 1", "nm", self.tc.Criterion.tolerance(20))
+        html = self.op.build(self.data(stage5_rows(self.d), store), title="A", date="2026-12-17")
+        line = re.search(r'<li class="over">(.*?)</li>', html, re.S).group(1)
+        self.assertTrue(re.sub(r"<[^>]+>", "", line).startswith("기준 초과 높이 1:"))   # 복사·화면 읽기에서도 띄어 씀
+
+    def test_3_many_items_stay_on_one_page(self):
+        from measurement_ocr_v2 import MeasurementDetection, Box
+        rows = stage5_rows(self.d)
+        for r in rows:
+            for k in range(2, 11):                           # 항목 10개
+                r.detections.append(MeasurementDetection(f"{r.path.stem}-{k}", Box(10 * k, 100, 8, 8), 1000, 800,
+                                                         order=k, value_text="100", unit="nm", confidence=.99))
+        data = self.data(rows)
+        self.assertEqual(len(data["items"]), 10)
+        html = self.op.build(data, title="A", date="2026-12-17")
+        items = [r for r in html_table(html)[1:] if not r[0].startswith("└")]
+        self.assertEqual(len(items), self.op.MAX_ITEMS)
+        self.assertEqual(self.op.MAX_ITEMS, 8)
+        self.assertIn(f"항목 10개 중 8개만 표시 — 전체는 Excel ‘정상·불량 비교표’ 시트", html)
+        self.assertLessEqual(html.count('<li class="'), self.op.MAX_ITEMS)
+
+    def test_3_over_items_come_first_when_cut(self):
+        from measurement_ocr_v2 import MeasurementDetection, Box
+        rows = stage5_rows(self.d)
+        for r in rows:
+            for k in range(2, 11):
+                value = "100" if k != 10 or r.tag != "불량" else "190"
+                r.detections.append(MeasurementDetection(f"{r.path.stem}-{k}", Box(10 * k, 100, 8, 8), 1000, 800,
+                                                         order=k, value_text=value, unit="nm", confidence=.99))
+        result = self.tc.compare(rows)
+        last = result.items[-1]
+        store = self.tc.CriteriaStore(self.d / "기준.json")
+        store.set(last.label, "nm", self.tc.Criterion.tolerance(5))
+        html = self.op.build(self.data(rows, store), title="A", date="2026-12-17")
+        self.assertIn(last.label, [r[0] for r in html_table(html)[1:]])    # 잘려도 기준 초과 항목은 남음
+
+    def test_4_reversed_roles_keep_the_words(self):
+        import json as _json
+        from PIL import Image
+        from suite import case_results
+        from suite.core import Project
+        case = Project.create(self.d, "역순")
+        ov = case.output_dir("comparison") / "20261217_100000"
+        ov.mkdir()
+        Image.new("RGB", (40, 20)).save(ov / "나란히.png")
+        sys.path[:0] = [str(ROOT / "modules" / "comparison"), str(ROOT / "modules" / "metrology")]
+        import pair_compare
+        roles = pair_compare.role_model({"a": "defect", "b": "normal"})
+        (ov / "겹쳐비교기록.json").write_text(_json.dumps({"kind": "overlay", "a": {"file": "D1.png"},
+                                                         "b": {"file": "N1.png"}, "roles": roles}), "utf-8")
+        capture, _eds = case_results.one_page_extras(case)
+        self.assertIn("불량 A", capture[0])
+        self.assertIn("정상 B", capture[0])
+        self.assertIn("D1.png", capture[0])
 
 
 class OnePageButton(unittest.TestCase):
