@@ -1839,6 +1839,53 @@ class RegionRules(unittest.TestCase):
             self.assertNotIn(word, text + self.pc.REGION_NOTE + self.pc.ALIGN_CAUTION)
 
 
+class RegionEdge(unittest.TestCase):
+    """단계 7 보완 (Dot 125번): 같은 그림을 옮겨 겹치면 다르게 보이는 영역은 0 — 겹치지 않은 검은 바탕이 경계로 번지면 안 됨."""
+
+    def setUp(self):
+        from PIL import Image
+        sys.path[:0] = [str(ROOT / "modules" / "comparison"), str(ROOT / "modules" / "metrology")]
+        import pair_compare
+        self.pc = pair_compare
+        self.temp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.temp.cleanup)
+        d = Path(self.temp.name)
+        for name in ("a.png", "b.png"):
+            Image.new("RGB", (320, 240), (220, 220, 220)).save(d / name)
+        self.a = self.pc.open_picture(d / "a.png")
+        self.b = self.pc.open_picture(d / "b.png")
+
+    def test_same_picture_moved_is_zero(self):
+        import numpy as np
+        for offset in ((20.0, 0.0), (-13.0, 7.0), (20.5, 3.3)):
+            for sens in (70, 90, 99):
+                r = self.pc.region(self.a, self.b, 1.0, offset, sens)
+                self.assertEqual(round(r.percent, 1), 0.0, (offset, sens, r.percent))
+                self.assertFalse((np.asarray(r.outline) > 0).any(), (offset, sens))
+
+    def test_real_difference_at_the_edge_is_still_found(self):
+        from PIL import Image, ImageDraw
+        d = Path(self.temp.name)
+        b = Image.new("RGB", (320, 240), (220, 220, 220))
+        ImageDraw.Draw(b).rectangle((20, 40, 59, 79), fill=(40, 40, 40))   # 겹친 부분의 왼쪽 끝 가까이 진짜 차이
+        b.save(d / "b.png")
+        self.b = self.pc.open_picture(d / "b.png")
+        r = self.pc.region(self.a, self.b, 1.0, (20.0, 0.0), 90)            # B의 그 네모는 A의 x 40~79에 옴
+        self.assertGreater(r.percent, 1.5)
+
+    def test_capture_and_summary_say_zero(self):
+        import json as _json
+        from PIL import Image
+        from suite.core import Project
+        from suite import case_results
+        case = Project.create(self.temp.name, "같은 그림")
+        folder, r = self.pc.save_capture(case, self.a, self.b, 1.0, (20.0, 0.0), 90)
+        rec = _json.loads((folder / self.pc.CAPTURE_RECORD).read_text("utf-8"))
+        self.assertEqual(round(rec["changed_percent"], 1), 0.0)
+        capture, _eds = case_results.one_page_extras(case)
+        self.assertIn("다르게 보이는 영역 0.0%", capture[0])
+
+
 class RegionScreen(unittest.TestCase):
     """단계 7: 두 장 겹쳐 비교 화면 — 토글·민감도·면적률·캡처 저장, 1페이지 요약 대표 이미지로 연결."""
 

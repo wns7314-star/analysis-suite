@@ -121,11 +121,16 @@ def difference(a_image, aligned, mask, threshold):
     left out the footer; and their share of the compared area in %."""
     ga = np.asarray(a_image.convert('L'), dtype=np.int16)
     gb = np.asarray(aligned.convert('L'), dtype=np.int16)
+    import cv2
     m = np.asarray(mask) > 0
     m[int(m.shape[0] * (1 - FOOTER)):] = False
-    # A light blur keeps noise and one-pixel misalignment from counting as a difference.
-    import cv2
-    diff = cv2.GaussianBlur(np.abs(ga - gb).astype(np.uint8), (5, 5), 0)
+    # A light blur keeps noise and one-pixel misalignment from counting as a difference — over the compared pixels
+    # only (Dot 단계 7 검토: blurring first let the black outside B spread a false difference into the edge; the
+    # same picture moved 20 px read 0.3 %). Normalised: each pixel is the mean difference of its compared neighbours.
+    weight = m.astype(np.float32)
+    raw = np.abs(ga - gb).astype(np.float32) * weight
+    total = cv2.GaussianBlur(weight, (5, 5), 0)
+    diff = cv2.GaussianBlur(raw, (5, 5), 0) / np.maximum(total, 1e-6)
     changed = (diff > threshold) & m
     area = int(m.sum())
     return changed, (changed.sum() / area * 100 if area else None)
