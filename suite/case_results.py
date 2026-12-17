@@ -543,7 +543,19 @@ def one_page_extras(project):
     capture = (설명, 그림) — 가장 최근 두 장 겹쳐 비교의 캡처(나란히 그림)가 있으면, 없으면 None.
     eds = EDS 비교 결과(불량부 비교)가 있으면 성분 차이 한 줄, 없으면 ''."""
     capture = None
-    overlays = overlay_records(project)
+    # 단계 7: [캡처 저장]한 다르게 보이는 영역 캡처가 있으면 그것이 대표 (가장 최근 것)
+    captures = [(p, d) for p in _files(project, "comparison", "*/차이영역캡처.json")
+                for d in [_json(p)] if isinstance(d, dict) and d.get("kind") == "region_capture"]
+    for path, data in reversed(captures):
+        picture = path.parent / "차이영역_캡처.png"
+        if picture.is_file():
+            pct = data.get("changed_percent")
+            area = f"{pct:.1f}%" if isinstance(pct, (int, float)) else "면적 계산 불가"
+            capture = (f"다르게 보이는 영역 {area} · {(data.get('a') or {}).get('file', '')} / "
+                       f"{(data.get('b') or {}).get('file', '')} — 차이 판정이 아닙니다 · "
+                       f"{data.get('caution') or '정렬 상태에 따라 면적률이 달라질 수 있습니다'}", picture)
+            break
+    overlays = overlay_records(project) if capture is None else []
     if overlays:
         rec = overlays[-1]
         picture = rec["_folder"] / "나란히.png"

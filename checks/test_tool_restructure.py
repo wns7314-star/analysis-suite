@@ -16,6 +16,9 @@
 단계 6 1페이지 요약: 비교 화면의 [1페이지 요약] 한 번으로 A4 한 장 HTML — 제목·날짜, 결론(기준 초과 강조), 비교표
 축소판(화면과 같은 수치), 대표 이미지(정상 1·불량 1, 두 장 겹쳐 비교 캡처가 있으면 그것), 주의 배지, EDS 비교가 있으면
 성분 차이 한 줄. 통합보고서(Excel)·PPT에도 같은 내용의 비교표 섹션.
+단계 7 차이 영역: 두 장 겹쳐 비교 화면에서 [다르게 보이는 영역 표시]를 켜면 정렬된 두 장의 차이 윤곽과 면적률이
+나오고, 민감도를 바꾸면 따라 바뀌며(위치를 옮기면 다시 계산), 캡처를 저장할 수 있다. ‘차이 있음’ 판정이 아니라
+‘다르게 보이는 영역’임과 ‘정렬 상태에 따라 면적률이 달라질 수 있습니다’를 함께 적는다. 캡처는 1페이지 요약 대표 이미지.
 """
 import json
 import os
@@ -1679,6 +1682,215 @@ class ReportTableSection(unittest.TestCase):
         deck = Presentation(case_pptx.build_pptx(self.case))
         self.assertFalse(any("정상·불량 비교표" in shape.text_frame.text for s in deck.slides for shape in s.shapes
                              if shape.has_text_frame))
+
+
+
+# ---------------------------------------------------------------- 단계 7: 차이 영역 표시 (두 장 겹쳐 비교)
+
+def region_images(folder, blob=(150, 90, 40, 40), size=(320, 240)):
+    """A: 회색 바탕에 무늬(정렬용) · B: 같은 그림에 밝은 네모 하나 더 — 다르게 보이는 영역은 그 네모 하나."""
+    from PIL import Image, ImageDraw
+    a = Image.new("RGB", size, (90, 90, 90))
+    d = ImageDraw.Draw(a)
+    for k in range(0, size[0], 40):
+        d.rectangle((k + 5, 20, k + 15, 60), fill=(160, 160, 160))
+    b = a.copy()
+    x, y, w, h = blob
+    ImageDraw.Draw(b).rectangle((x, y, x + w - 1, y + h - 1), fill=(240, 240, 240))
+    pa, pb = Path(folder) / "정상_A.png", Path(folder) / "불량_B.png"
+    a.save(pa)
+    b.save(pb)
+    return pa, pb
+
+
+class RegionRules(unittest.TestCase):
+    """단계 7: 차이 영역 계산 — 윤곽·면적률·민감도 (합성 자료)."""
+
+    def setUp(self):
+        sys.path[:0] = [str(ROOT / "modules" / "comparison"), str(ROOT / "modules" / "metrology")]
+        import pair_compare
+        self.pc = pair_compare
+        self.temp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.temp.cleanup)
+        self.a_path, self.b_path = region_images(self.temp.name)
+        self.a = self.pc.open_picture(self.a_path)
+        self.b = self.pc.open_picture(self.b_path)
+
+    def region(self, sensitivity, offset=(0.0, 0.0)):
+        return self.pc.region(self.a, self.b, 1.0, offset, sensitivity)
+
+    def test_area_ratio_matches_the_blob(self):
+        r = self.region(70)
+        compared = 320 * int(240 * (1 - self.pc.FOOTER))
+        self.assertAlmostEqual(r.percent, 40 * 40 / compared * 100, delta=0.6)     # ≈ 2.6 %
+        self.assertEqual(r.threshold, self.pc.sensitivity_threshold(70))
+
+    def test_outline_is_the_edge_not_the_inside(self):
+        import numpy as np
+        r = self.region(70)
+        line = np.asarray(r.outline) > 0
+        self.assertTrue(line[90:130, 145:195].any())                 # 네모 둘레에 선
+        self.assertFalse(line[105:115, 165:175].any())               # 네모 한가운데는 비움(윤곽만)
+        self.assertFalse(line[:80, :].any() and line[150:180, :].any())
+
+    def test_sensitivity_moves_the_area(self):
+        from PIL import Image, ImageDraw
+        faint = Image.open(self.b_path).convert("RGB")
+        ImageDraw.Draw(faint).rectangle((20, 120, 59, 159), fill=(120, 120, 120))   # 옅은 차이(밝기 30)
+        faint.save(self.b_path)
+        self.b = self.pc.open_picture(self.b_path)
+        low, high = self.region(30), self.region(95)
+        self.assertLess(low.percent, high.percent)                   # 민감도를 올리면 옅은 차이까지 잡힘
+        self.assertGreater(self.pc.sensitivity_threshold(30), self.pc.sensitivity_threshold(95))
+
+    def test_alignment_changes_the_area(self):
+        self.assertNotAlmostEqual(self.region(70).percent, self.region(70, (6.0, 0.0)).percent, places=2)
+
+    def test_words(self):
+        self.assertEqual(self.pc.ALIGN_CAUTION, "정렬 상태에 따라 면적률이 달라질 수 있습니다")
+        self.assertIn("다르게 보이는 영역", self.pc.REGION_NOTE)
+        self.assertIn("판정이 아", self.pc.REGION_NOTE)
+        text = self.pc.region_caption(2.6, 70)
+        self.assertIn("다르게 보이는 영역 2.6%", text)
+        for word in ("p값", "신뢰구간", "Δ", "차이 있음"):
+            self.assertNotIn(word, text + self.pc.REGION_NOTE + self.pc.ALIGN_CAUTION)
+
+
+class RegionScreen(unittest.TestCase):
+    """단계 7: 두 장 겹쳐 비교 화면 — 토글·민감도·면적률·캡처 저장, 1페이지 요약 대표 이미지로 연결."""
+
+    def setUp(self):
+        import gc
+        import tkinter as tk
+        from unittest.mock import patch
+        sys.path[:0] = [str(ROOT / "modules" / "comparison"), str(ROOT / "modules" / "metrology")]
+        import pair_panel
+        from suite.core import Project
+        self.addCleanup(gc.collect)          # Tk objects freed here, on the main thread (not in a reader thread)
+        # the synthetic pictures have no scale bar: no slow OCR reader thread outliving the window
+        footer = patch.object(pair_panel.pc, "footer_scale", lambda image: None)
+        footer.start()
+        self.addCleanup(footer.stop)
+        self.temp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.temp.cleanup)
+        self.case = Project.create(self.temp.name, "차이 영역")
+        img = Path(self.temp.name) / "img"
+        img.mkdir()
+        self.case.add_inputs(list(region_images(img)))
+        self.root = tk_root()
+        self.addCleanup(self.root.destroy)
+        frame = tk.Frame(self.root)
+        frame.pack(fill="both", expand=True)
+        self.p = pair_panel.PairPanel(frame, self.case)
+        self.addCleanup(self.p.close)
+        self.root.update()
+        self.p.ratio, self.p.offset = 1.0, (0.0, 0.0)
+        self.p.update_alignment()
+        self.root.update()
+
+    def red(self, view):
+        import numpy as np
+        pic = np.asarray(self.p.views[view].last_image.convert("RGB")).astype(int)
+        return int(((pic[..., 0] > 200) & (pic[..., 1] < 80) & (pic[..., 2] < 80)).sum())
+
+    def test_off_by_default_then_toggle_shows_outline_and_area(self):
+        p = self.p
+        self.assertFalse(p.region_on.get())
+        self.assertEqual(str(p.capture_button.cget("state")), "disabled")
+        self.assertEqual(p.region_text.get(), "")
+        before = self.red("a")
+        p.region_toggle.invoke()
+        self.root.update()
+        self.assertTrue(p.region_on.get())
+        self.assertGreater(self.red("a"), before)                             # 윤곽(빨강)이 그려짐
+        self.assertRegex(p.region_text.get(), r"^다르게 보이는 영역 \d+\.\d%")
+        self.assertIn("정렬 상태에 따라 면적률이 달라질 수 있습니다", p.region_caution.cget("text"))
+        self.assertIn("판정이 아", p.region_caution.cget("text"))
+        self.assertEqual(str(p.capture_button.cget("state")), "normal")
+        for mode in ("겹쳐 보기", "밀어 보기", "차이 강조"):                   # 어느 보기에서나 윤곽
+            p.mode.set(mode); p.mode_changed(); self.root.update()
+            self.assertGreater(self.red("o"), 0, mode)
+        p.region_toggle.invoke(); self.root.update()
+        self.assertEqual(p.region_text.get(), "")
+        self.assertEqual(str(p.capture_button.cget("state")), "disabled")
+
+    def test_sensitivity_and_moving_follow(self):
+        import re
+        p = self.p
+        p.region_toggle.invoke(); self.root.update()
+
+        def pct():
+            return float(re.search(r"(\d+\.\d)%", p.region_text.get()).group(1))
+        start = pct()
+        p.sensitivity.set(99); p.sensitivity_changed(); self.root.update()
+        self.assertGreaterEqual(pct(), start)
+        self.assertIn("민감도 99", p.region_text.get())
+        p.sensitivity.set(70); p.sensitivity_changed(); self.root.update()
+        self.assertEqual(pct(), start)
+        p.nudge(6, 0); self.root.update()                                     # 위치를 옮기면 다시 계산
+        self.assertNotEqual(pct(), start)
+
+    def test_capture_is_saved_and_leads_the_one_page_summary(self):
+        import json as _json
+        from suite import case_results
+        p = self.p
+        p.region_toggle.invoke(); self.root.update()
+        shown = p.region_text.get()
+        folder = p.save_capture()
+        self.assertIsNotNone(folder)
+        self.assertTrue(folder.resolve().is_relative_to(self.case.output_dir("comparison").resolve()))
+        self.assertTrue((folder / "차이영역_캡처.png").is_file())
+        rec = _json.loads((folder / "차이영역캡처.json").read_text("utf-8"))
+        self.assertEqual(rec["kind"], "region_capture")
+        self.assertEqual(f"다르게 보이는 영역 {rec['changed_percent']:.1f}%", shown.split(" · ")[0])
+        self.assertEqual(rec["sensitivity"], 70)
+        self.assertEqual(rec["caution"], "정렬 상태에 따라 면적률이 달라질 수 있습니다")
+        self.assertIn("캡처", p.status.get())
+        capture, _eds = case_results.one_page_extras(self.case)
+        self.assertIsNotNone(capture)
+        self.assertEqual(capture[1], folder / "차이영역_캡처.png")
+        self.assertIn("다르게 보이는 영역", capture[0])
+        self.assertIn("정렬 상태에 따라 면적률이 달라질 수 있습니다", capture[0])
+
+    def test_capture_wins_over_an_older_side_by_side(self):
+        import os as _os
+        from suite import case_results
+        p = self.p
+        p.region_toggle.invoke(); self.root.update()
+        cap = p.save_capture()
+        for x in [cap, *cap.iterdir()]:
+            st = x.stat(); _os.utime(x, (st.st_atime - 3600, st.st_mtime - 3600))
+        p.save()                                                               # 나중에 저장한 보통 비교(나란히.png)
+        capture, _eds = case_results.one_page_extras(self.case)
+        self.assertEqual(capture[1], cap / "차이영역_캡처.png")               # 캡처가 있으면 캡처가 대표
+
+    def test_toolbar_rows_still_fit(self):
+        p = self.p
+        row = p.region_toggle.master
+        self.assertIsNot(row, p.save_button.master)                            # 새 줄: 윗줄·도구 줄은 그대로
+        self.assertLessEqual(row.winfo_reqwidth(), max(row.winfo_width(), 1) + 400)
+
+
+class RegionGuide(unittest.TestCase):
+    def test_guide_explains_the_region(self):
+        guide = json.loads((ROOT / "modules" / "comparison" / "guide.json").read_text("utf-8"))
+        text = json.dumps(guide, ensure_ascii=False)
+        for words in ("[다르게 보이는 영역 표시]", "민감도", "정렬 상태에 따라 면적률이 달라질 수 있습니다"[:14], "[캡처 저장]",
+                      "차이 판정이 아니라"):
+            self.assertIn(words, text)
+
+
+class SideBySideFont(unittest.TestCase):
+    """피클 #115 메모: 나란히.png 위쪽 이름표의 한글이 깨짐 — 한글 글꼴이 있으면 그것으로."""
+
+    def test_korean_font_is_used_when_available(self):
+        sys.path[:0] = [str(ROOT / "modules" / "comparison"), str(ROOT / "modules" / "metrology")]
+        import pair_compare
+        font = pair_compare.label_font(20)
+        if pair_compare.korean_font_path() is None:
+            self.skipTest("이 PC에 한글 글꼴 없음")
+        self.assertGreater(font.getbbox("정상")[2], 0)
+        self.assertNotEqual(font.getmask("정").getbbox(), font.getmask("상").getbbox())
 
 
 if __name__ == "__main__":

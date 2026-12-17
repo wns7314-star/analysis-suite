@@ -425,6 +425,35 @@ def draw_lines(image, lines, color, to_image=lambda p: p):
     return out
 
 
+KOREAN_FONTS = ('malgun.ttf', 'C:/Windows/Fonts/malgun.ttf', 'NanumGothic.ttf',
+                '/usr/share/fonts/truetype/nanum/NanumGothic.ttf',
+                '/usr/share/fonts/opentype/noto/NotoSansCJK-Regular.ttc',
+                '/usr/share/fonts/opentype/noto/NotoSansCJK-Bold.ttc',
+                '/usr/share/fonts/opentype/noto/NotoSerifCJK-Regular.ttc',
+                '/System/Library/Fonts/AppleSDGothicNeo.ttc')
+
+
+def korean_font_path():
+    for name in KOREAN_FONTS:
+        try:
+            ImageFont.truetype(name, 12)
+            return name
+        except OSError:
+            continue
+    return None
+
+
+def label_font(size):
+    """A font that draws Korean (피클 단계 6 메모: the built-in font drew the labels of 나란히.png as boxes)."""
+    path = korean_font_path()
+    if path:
+        try:
+            return ImageFont.truetype(path, size)
+        except OSError:
+            pass
+    return ImageFont.load_default(size=size)
+
+
 def side_by_side(left, right, titles):
     height = max(left.height, right.height)
     gap = max(8, left.width // 100)
@@ -433,7 +462,7 @@ def side_by_side(left, right, titles):
     out.paste(left, (0, band))
     out.paste(right, (left.width + gap, band))
     draw = ImageDraw.Draw(out)
-    font = ImageFont.load_default(size=max(14, band * 2 // 3))
+    font = label_font(max(14, band * 2 // 3))
     draw.text((4, 2), titles[0], fill='#19796b', font=font)
     draw.text((left.width + gap + 4, 2), titles[1], fill='#c0532f', font=font)
     return out
@@ -443,6 +472,104 @@ def highlight(a_image, changed):
     base = np.asarray(a_image.convert('L').convert('RGB'), dtype=np.float32) * 0.75
     base[changed] = base[changed] * 0.3 + np.array([230, 40, 40]) * 0.7
     return Image.fromarray(base.astype(np.uint8))
+
+
+# ------------------------------------------------------------------ 다르게 보이는 영역 (도구 재편 단계 7, 시안 6절)
+# ‘차이가 있다’는 판정이 아니라 두 장을 겹쳤을 때 밝기가 다르게 보이는 곳을 보여 줄 뿐이다. 면적률은 정렬에 따라 달라진다.
+REGION_NOTE = '다르게 보이는 영역 표시입니다 — 차이 판정이 아닙니다'
+ALIGN_CAUTION = '정렬 상태에 따라 면적률이 달라질 수 있습니다'
+CAPTURE_RECORD = '차이영역캡처.json'
+CAPTURE_IMAGE = '차이영역_캡처.png'
+DEFAULT_SENSITIVITY = 70          # 밝기 차이 기준 30(%) — ‘차이 강조’ 보기의 기본값과 같음
+
+
+def sensitivity_threshold(sensitivity):
+    """민감도 0~100 → 밝기 차이 기준 0~255 (민감도가 높을수록 옅은 차이도 잡음)."""
+    return (100 - float(sensitivity)) * 2.55
+
+
+@dataclass
+class Region:
+    changed: object               # bool array on A's grid
+    percent: float | None         # share of the compared area (both images, footer left out)
+    outline: Image.Image          # L image, 255 on the edge of each region
+    threshold: float
+    sensitivity: float
+
+
+def region_outline(changed, size):
+    """The edge of each region (not its inside), as an L image the size of A."""
+    import cv2
+    mask = np.asarray(changed, dtype=np.uint8) * 255
+    contours, _ = cv2.findContours(mask, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)
+    out = np.zeros(mask.shape, np.uint8)
+    width = max(1, round(max(size) / 400))
+    cv2.drawContours(out, contours, -1, 255, width)
+    return Image.fromarray(out, 'L')
+
+
+def region(a: Picture, b: Picture, ratio, offset, sensitivity):
+    aligned, mask = warp_b(a, b, ratio, offset)
+    threshold = sensitivity_threshold(sensitivity)
+    changed, percent = difference(a.image, aligned, mask, threshold)
+    return Region(changed, percent, region_outline(changed, a.image.size), threshold, sensitivity)
+
+
+def region_caption(percent, sensitivity):
+    area = '면적 계산 불가 (겹친 부분 없음)' if percent is None else f'{percent:.1f}%'
+    return f'다르게 보이는 영역 {area} · 민감도 {round(float(sensitivity))}'
+
+
+def outlined(base, outline, color=(230, 40, 40)):
+    """`base` (RGB) with the region edges drawn in `color`."""
+    picture = base.convert('RGB').copy()
+    picture.paste(Image.new('RGB', picture.size, color), mask=outline)
+    return picture
+
+
+def save_capture(project, a: Picture, b: Picture, ratio, offset, sensitivity, roles=None, note=''):
+    """[캡처 저장]: A 위에 다르게 보이는 영역의 윤곽 + 아래 설명 띠(파일·역할·면적률·민감도·주의 문구) PNG와 기록 JSON.
+    1페이지 요약의 대표 이미지가 된다 (suite.case_results.one_page_extras)."""
+    model = role_model(roles)
+    for picture in (a, b):
+        with picture.path.open('rb') as f:
+            if hashlib.file_digest(f, 'sha256').hexdigest() != picture.digest:
+                raise ValueError(f'{picture.path.name} 원본이 바뀌었습니다. 다시 선택하세요.')
+    r = region(a, b, ratio, offset, sensitivity)
+    shot = outlined(a.image, r.outline)
+    lines = [f"{model['a_label']} · {a.path.name}  /  {model['b_label']} · {b.path.name}",
+             region_caption(r.percent, sensitivity) + f' · {REGION_NOTE}',
+             ALIGN_CAUTION]
+    size = max(14, shot.width // 60)
+    font = label_font(size)
+    band = (size + 8) * len(lines) + 8
+    out = Image.new('RGB', (shot.width, shot.height + band), 'white')
+    out.paste(shot, (0, 0))
+    draw = ImageDraw.Draw(out)
+    for k, text in enumerate(lines):
+        draw.text((8, shot.height + 6 + k * (size + 8)), text, fill='#C0392B' if k == 1 else '#333333', font=font)
+    root = project.output_dir('comparison')
+    ident = uuid.uuid4().hex
+    target = check_output(root / (datetime.now().strftime('%Y%m%d_%H%M%S') + '_차이영역_' + ident[:6]), [a.path, b.path], project)
+    temp = root / ('.' + ident)
+    temp.mkdir(parents=True)
+    try:
+        out.save(temp / CAPTURE_IMAGE)
+        record = dict(schema=1, kind='region_capture', case_id=project.id,
+                      created=datetime.now().isoformat(timespec='seconds'),
+                      a=dict(file=a.path.name, path=str(a.path), sha256=a.digest),
+                      b=dict(file=b.path.name, path=str(b.path), sha256=b.digest),
+                      alignment=dict(ratio=ratio, offset_px=list(offset), definition='A = ratio·B + offset'),
+                      sensitivity=round(float(sensitivity)), threshold=r.threshold, changed_percent=r.percent,
+                      definition='두 장을 겹쳤을 때 밝기 차이가 기준보다 큰 면적(하단 정보 영역 제외)',
+                      note_region=REGION_NOTE, caution=ALIGN_CAUTION, note=note,
+                      roles=dict(model, source='사용자가 정한 정상·불량'))
+        (temp / CAPTURE_RECORD).write_text(json.dumps(record, ensure_ascii=False, indent=2, allow_nan=False), 'utf-8')
+        temp.rename(target)
+    finally:
+        if temp.exists():
+            shutil.rmtree(temp)
+    return target, r
 
 
 ROLE_PART = {'normal': '정상부', 'defect': '불량부'}

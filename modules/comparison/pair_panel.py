@@ -32,6 +32,7 @@ class View:
         self.panel, self.side = panel, side
         self.canvas = tk.Canvas(parent, background=theme.INK, highlightthickness=0, cursor='crosshair')
         self.photo = None
+        self.last_image = None
         c = self.canvas
         c.bind('<Configure>', lambda _e: panel.resized())
         c.bind('<MouseWheel>', lambda e: panel.zoom_at(1.25 if e.delta > 0 else 0.8, e.x, e.y))
@@ -47,6 +48,7 @@ class View:
 
     def show(self, image):
         self.canvas.delete('all')
+        self.last_image = image
         self.photo = ImageTk.PhotoImage(image, master=self.canvas)
         self.canvas.create_image(0, 0, anchor='nw', image=self.photo)
 
@@ -120,6 +122,26 @@ class PairPanel:
         for text, d in (('←', (-1, 0)), ('→', (1, 0)), ('↑', (0, -1)), ('↓', (0, 1))):
             ttk.Button(tools, text=text, width=3, command=lambda d=d: self.nudge(*d)).pack(side='left', padx=1)
         ttk.Button(tools, text='맞춤 보기', command=self.fit).pack(side='right')
+
+        # 도구 재편 단계 7: 다르게 보이는 영역 — 어느 보기에서나 윤곽, 면적률, 민감도, 캡처 (판정이 아님)
+        region_row = ttk.Frame(page)
+        region_row.pack(fill='x', pady=(0, 4))
+        self.region_on = tk.BooleanVar(parent, value=False)
+        self.sensitivity = tk.DoubleVar(parent, value=pc.DEFAULT_SENSITIVITY)
+        self.region_text = tk.StringVar(parent, value='')
+        self.region_data = None
+        self.region_toggle = ttk.Checkbutton(region_row, text='다르게 보이는 영역 표시', variable=self.region_on,
+                                             command=self.region_changed)
+        self.region_toggle.pack(side='left')
+        self.capture_button = ttk.Button(region_row, text='캡처 저장', command=self.save_capture, state='disabled')
+        self.capture_button.pack(side='right')
+        ttk.Label(region_row, text='민감도').pack(side='left', padx=(10, 4))
+        self.sensitivity_scale = ttk.Scale(region_row, from_=0, to=100, variable=self.sensitivity, length=140,
+                                           command=lambda _v: self.sensitivity_changed())
+        self.sensitivity_scale.pack(side='left')
+        self.sensitivity_scale.state(['disabled'])
+        ttk.Label(region_row, textvariable=self.region_text, foreground=theme.RED).pack(side='left', padx=(10, 0))
+        self.region_caution = ttk.Label(page, text=f'{pc.REGION_NOTE} · {pc.ALIGN_CAUTION}', foreground=theme.MUTED)
 
         ttk.Label(page, textvariable=self.status, wraplength=1000, foreground=theme.MUTED).pack(side='bottom', anchor='w', pady=(4, 0))
         body = ttk.PanedWindow(page, orient='horizontal')
@@ -398,7 +420,53 @@ class PairPanel:
         else:
             self.aligned = self.mask = None
         self.changed = None
+        self.region_data = None
         self.refresh()
+
+    # ------------------------------------------------------------------ 다르게 보이는 영역 (단계 7)
+    def region_changed(self):
+        on = self.region_on.get()
+        self.sensitivity_scale.state(['!disabled'] if on else ['disabled'])
+        if on:
+            self.region_caution.pack(fill='x', anchor='w', pady=(0, 4), after=self.region_toggle.master)
+        else:
+            self.region_caution.pack_forget()
+        self.refresh()
+
+    def sensitivity_changed(self):
+        self.region_data = None
+        if self.region_on.get():
+            self.refresh()
+
+    def region(self):
+        """The current region (A grid), worked out again after a move, a new image or a new sensitivity."""
+        if not (self.region_on.get() and self.a and self.b and self.aligned is not None):
+            return None
+        if self.region_data is None:
+            self.region_data = pc.region(self.a, self.b, self.ratio, self.offset, self.sensitivity.get())
+        return self.region_data
+
+    def draw_region(self, picture, size):
+        r = self.region()
+        if r is None:
+            return picture
+        key = ('region', round(r.sensitivity, 3), self.offset, self.ratio)
+        line = self.rendered(r.outline.convert('RGB'), size, key).convert('L').point(lambda v: 255 if v > 40 else 0)
+        return pc.outlined(picture, line)
+
+    def save_capture(self):
+        if not (self.region_on.get() and self.a and self.b):
+            return None
+        try:
+            self.show_roles(self.file_sides())
+            folder, r = pc.save_capture(self.project, self.a, self.b, self.ratio, self.offset, self.sensitivity.get(),
+                                        roles=dict(self.roles), note=self.note.get().strip())
+        except (OSError, ValueError, OverflowError) as exc:
+            self.status.set(f'캡처 저장 실패 · {exc}')
+            return None
+        self.status.set(f'차이 영역 캡처 저장 · {folder.name} · {pc.region_caption(r.percent, r.sensitivity)} '
+                        f'(1페이지 요약의 대표 이미지로 쓰입니다)')
+        return folder
 
     # ------------------------------------------------------------------ view
     def mode_changed(self):
@@ -542,7 +610,7 @@ class PairPanel:
                     base = np.asarray(a_img.convert('L').convert('RGB'), dtype=np.float32) * 0.75
                     base[diff] = base[diff] * 0.3 + np.array([230, 40, 40]) * 0.7
                     picture = Image.fromarray(base.astype(np.uint8))
-            view.show(picture)
+            view.show(self.draw_region(picture, size))
             self.draw_lines(view, name)
 
     def draw_lines(self, view, name):
@@ -742,6 +810,9 @@ class PairPanel:
             self.result.set('')
             self.status.set('같은 위치를 찍은 정상부 A와 불량부 B 이미지를 고르세요. 겹쳐 보거나 같은 부분을 측정해 비교합니다.')
         self.save_button.configure(state='normal' if self.a and self.b else 'disabled')
+        r = self.region()
+        self.region_text.set(pc.region_caption(r.percent, r.sensitivity) if r else '')
+        self.capture_button.configure(state='normal' if r else 'disabled')
         self.repaint()
 
     def save(self):
