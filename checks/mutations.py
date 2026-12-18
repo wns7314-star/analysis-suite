@@ -430,7 +430,7 @@ MUTATIONS = [
      "ALIGN_CAUTION = '면적률 참고'",
      ['test_tool_restructure.RegionRules.test_words']),
     ('화면에 윤곽을 그리지 않음 (재편 7)', 'modules/comparison/pair_panel.py',
-     '            view.show(self.draw_region(picture, size))',
+     '            view.show(self.draw_region(picture, size, g))',
      '            view.show(picture)',
      ['test_tool_restructure.RegionScreen.test_off_by_default_then_toggle_shows_outline_and_area']),
     ('위치를 옮겨도 면적률을 다시 계산하지 않음 (재편 7)', 'modules/comparison/pair_panel.py',
