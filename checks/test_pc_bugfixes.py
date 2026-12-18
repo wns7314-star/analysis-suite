@@ -739,12 +739,13 @@ class WorkFolder149(unittest.TestCase):
         from unittest import mock
         from suite.core import BASE
         inside = BASE / "modules"
+        before = self.hub.store
         with mock.patch("tkinter.filedialog.askdirectory", return_value=str(inside)), \
                 mock.patch("tkinter.messagebox.askyesno", return_value=False) as ask:
             self.hub.change_store()
         self.assertEqual(ask.call_count, 1)
         self.assertIn("프로그램 폴더", ask.call_args[0][1])
-        self.assertEqual(self.hub.store, (self.dir / "store").resolve())
+        self.assertEqual(self.hub.store, before)        # (Windows: the temp path may be the 8.3 short name)
         self.assertFalse((self.prefs / "settings.json").exists())
 
     def test_yes_uses_it_and_the_hub_keeps_warning(self):
