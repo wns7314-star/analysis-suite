@@ -587,12 +587,75 @@ class ColumnBatch149(unittest.TestCase):
             results[2].selected = False
             results[1].detections[1].included = False
             applied, _ = apply_column_like(results, None, 0, range(3))
-            self.assertEqual(sorted((i, j) for i, j, _l in applied), [(1, 0), (1, 2)])   # B's 2nd value is left out:
-            self.assertEqual(results[1].detections[1].user_column, "")                 # B's next used value is 3rd
+            self.assertEqual(sorted((i, j) for i, j, _l in applied), [(1, 0), (1, 2)])   # B's 2nd value is left out
+            self.assertEqual(results[1].detections[1].user_column, "")
             self.assertTrue(all(not d_.user_column for d_ in results[2].detections))
             self.assertTrue(all(not d_.user_column for d_ in results[0].detections))
             where = excel_columns(results, None)
-            self.assertEqual(where[(1, 2)], "높이 2")
+            # Dot #155: B의 3번째 값(313)은 A의 3번째(높이 3) 자리 — 사용 안 함 값을 건너뛰어 높이 2로 당기지 않음
+            # (수정 전 이 검사는 잘못 옮긴 높이 2를 기대했음. 보호 의도 ‘손대지 않음’은 그대로)
+            self.assertEqual(where[(1, 2)], "높이 3")
+
+    def excel_with_b_middle_left_out(self, d, apply):
+        """B의 212만 사용 안 함 → 일괄 적용(apply) → Excel 저장·다시 읽기: (열 이름, 이미지별 값, 평균 행)."""
+        from openpyxl import load_workbook
+        from measurement_ocr_v2 import export_excel
+        results = self.three(d)
+        results[1].detections[1].included = False
+        outcome = apply(results)
+        export_excel(results, d / "측정.xlsx")
+        heads, rows, _ = sheet_rows(d / "측정.xlsx")
+        heights = [h for h in heads if h and h.startswith("높이")]
+        sheet = load_workbook(d / "측정.xlsx")["측정 데이터"]
+        average = next(dict(zip(heads, r)) for r in sheet.iter_rows(min_row=2, values_only=True) if r[0] == "평균")
+        return outcome, heights, rows, average
+
+    def test_whole_image_batch_keeps_the_left_out_place_empty_in_excel(self):
+        """Dot #155 재현: A의 열 배정을 기준으로 → B는 [111, 빈칸, 313], C는 [121, 222, 323], 평균도 그 값들로."""
+        from measurement_ocr_v2 import apply_column_like
+        with tempfile.TemporaryDirectory() as d:
+            (applied, skipped), heights, rows, average = self.excel_with_b_middle_left_out(
+                Path(d), lambda rs: apply_column_like(rs, None, 0, range(3)))
+            self.assertEqual(skipped, 0)
+            self.assertEqual(len(heights), 3, heights)
+            self.assertEqual([rows["B.png"][h] for h in heights], [111, None, 313])
+            self.assertEqual([rows["C.png"][h] for h in heights], [121, 222, 323])
+            # 평균 행: 이 합성 그림은 이미지마다 위치가 달라 ‘위치 확인 필요’로 평균을 보류함(빈칸 없는 경우와 같음).
+            # 숫자가 나오면 그 열의 값으로만 낸 평균이어야 함 — 313이 높이 2 평균에 섞이지 않음
+            for h, want in zip(heights, (111.0, 212.0, 313.0)):
+                cell = average[h]
+                self.assertTrue(cell == "위치 확인 필요" or round(float(cell), 3) == want, (h, cell))
+
+    def test_edit_window_batch_does_not_pull_a_later_value_into_the_left_out_place(self):
+        """[값 수정] 진입점: A의 2번째 값(높이 2) 기준 → B의 2번째는 사용 안 함이라 B에는 적용 없음(313은 미배정 유지),
+        C의 2번째만 높이 2. Excel에서도 B의 높이 2는 빈칸."""
+        from measurement_ocr_v2 import apply_column_like, matching_unassigned, excel_columns, UNASSIGNED
+        with tempfile.TemporaryDirectory() as d:
+            results = self.three(Path(d))
+            results[1].detections[1].included = False
+            self.assertEqual(matching_unassigned(results, None, 0, 1), [(2, 1)])
+            (applied, skipped), heights, rows, _avg = self.excel_with_b_middle_left_out(
+                Path(d), lambda rs: apply_column_like(rs, None, 0, [1]))
+            self.assertEqual(applied, [(2, 1, "높이 2")])
+            self.assertEqual(rows["B.png"].get("높이 2"), None)
+            self.assertNotIn(313, [rows["B.png"].get(h) for h in heights])        # 313은 열 미배정으로 남음
+            results = self.three(Path(d))
+            results[1].detections[1].included = False
+            apply_column_like(results, None, 0, [1])
+            self.assertEqual(excel_columns(results, None)[(1, 2)], UNASSIGNED)
+
+    def test_a_missing_reading_leaves_that_image_unassigned_and_says_so(self):
+        """B에서 값 하나를 아예 못 읽음(2개뿐) → 같은 측정점인지 확인할 수 없어 B는 건드리지 않고 미배정 유지,
+        건너뛴 개수로 알림. C(3개)는 그대로 적용."""
+        from measurement_ocr_v2 import apply_column_like, unassigned_counts
+        with tempfile.TemporaryDirectory() as d:
+            results = self.three(Path(d))
+            del results[1].detections[1]
+            applied, skipped = apply_column_like(results, None, 0, range(3))
+            self.assertEqual(sorted((i, j) for i, j, _l in applied), [(2, 0), (2, 1), (2, 2)])
+            self.assertEqual(skipped, 2)
+            self.assertEqual(unassigned_counts(results, None), {1: 2})
+            self.assertTrue(all(not d_.user_column for d_ in results[1].detections))
 
     def test_a_value_that_does_not_land_is_put_back(self):
         """적용 뒤 Excel 규칙으로 다시 확인: 그 열에 못 들어가는 값은 원래대로 되돌리고 건수로 알림."""

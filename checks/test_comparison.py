@@ -287,6 +287,52 @@ class PairMeasurePane149(unittest.TestCase):
         self.assertIn('직접 측정',text)
 
 
+class PairMeasurePaneFits(unittest.TestCase):
+    """피클 #157 (뮤즈 158): 허브 기본 창 1320×850에서 오른쪽 직접 측정 칸 아래 표가 0행·하단 버튼이 눌려 결과를 볼 수 없었음.
+    기본 창에서도 표 3행 이상이 보이고, 하단 버튼 4개가 제 높이로 보여야 함."""
+
+    def check(self, size, one_line_steps=False):
+        from tkinter import ttk
+        with tempfile.TemporaryDirectory() as t:
+            project=Project.create(t,'기본 창')
+            a,b=OverlayComparison.pictures(None,t)
+            project.add_inputs([a,b])
+            root=tk.Tk();root.geometry(size)
+            hub=Hub(root,t)
+            try:
+                hub.tool_tree.selection_set('comparison');root.update()
+                app=hub.active.app;app.show_pair();root.update()
+                p=app.pair
+                for n in range(1,6):
+                    p.table.insert('','end',iid=str(900+n),text=str(n),values=('세로','1','2','1','+1%',''))
+                root.update_idletasks();root.update()
+                height=p.table.winfo_height()
+                shown=[i for i in ('901','902','903') if p.table.bbox(i) and sum(p.table.bbox(i)[1::2])<=height]
+                self.assertEqual(len(shown),3,(size,height,[p.table.bbox(i) for i in ('901','902','903')]))
+                buttons=[w for line in p.measure_box.winfo_children() if isinstance(line,ttk.Frame)
+                         for w in line.winfo_children() if isinstance(w,ttk.Button)
+                         and w.cget('text') in ('선택 삭제','찍던 점 취소','두 행 짝짓기','짝 풀기')]
+                self.assertEqual(len(buttons),4)
+                for w in buttons:
+                    self.assertGreaterEqual(w.winfo_height(),w.winfo_reqheight(),(size,w.cget('text')))
+                for name in ('ma','mb'):            # the two pictures stay usable
+                    self.assertGreaterEqual(p.views[name].canvas.winfo_height(),80,(size,name))
+                if one_line_steps:
+                    label=next(w for w in p.measure_box.winfo_children()
+                               if isinstance(w,ttk.Label) and str(w.cget('textvariable'))==str(p.steps))
+                    self.assertLessEqual(label.winfo_height(),label.winfo_reqheight())
+                    self.assertLess(label.winfo_height(),36,p.steps.get())
+            finally:
+                with patch('tkinter.messagebox.askyesno',return_value=True):hub.request_close()
+
+    def test_default_hub_window_1320x850(self):
+        self.check('1320x850')
+
+    def test_steps_line_is_one_line_in_the_default_window(self):
+        """안내 줄은 기본 창에서 한 줄 (두 줄이면 그림 칸이 줄어 측정점을 찍기 어려움)."""
+        self.check('1320x850', one_line_steps=True)
+
+
 class OverlayPairRules(unittest.TestCase):
     """두 장 겹쳐 비교: A·B 각자의 방향·축척으로 값을 구하고, 같은 양일 때만 차이를 냄.
     화면 표·CSV·JSON·보고서 표가 같은 판단을 보임."""

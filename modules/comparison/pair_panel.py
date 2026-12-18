@@ -182,38 +182,43 @@ class PairPanel:
         self.measure_box = box
         box.pack(fill='both', expand=True)
         self.steps = tk.StringVar(parent)
-        ttk.Label(box, textvariable=self.steps, wraplength=360, foreground=theme.INK).pack(anchor='w')
-        pane = ttk.Frame(box)
-        pane.pack(fill='x', pady=(4, 0))
-        pane.columnconfigure(0, weight=1, uniform='measure')
-        pane.columnconfigure(1, weight=1, uniform='measure')
-        self.measure_titles = {}
-        for col, (name, s_) in enumerate((('ma', 'a'), ('mb', 'b'))):
-            self.measure_titles[s_] = ttk.Label(pane, text='', foreground=COLOR[s_])
-            self.measure_titles[s_].grid(row=0, column=col, sticky='w')
-            self.views[name] = View(self, pane, name, 'measure', height=140, width=160)
-            self.views[name].canvas.grid(row=1, column=col, sticky='nsew', padx=(0, 2) if col == 0 else (2, 0))
-        line = ttk.Frame(box)
-        line.pack(fill='x', pady=4)
-        ttk.Label(line, text='방향').pack(side='left')
-        ttk.Combobox(line, textvariable=self.axis, values=AXES, state='readonly', width=6).pack(side='left', padx=4)
-        ttk.Button(line, text='맞춤', command=lambda: self.fit('measure')).pack(side='left', padx=(4, 0))
-        ttk.Button(line, text='직접 측정 기록 가져오기', command=self.import_records).pack(side='right')
-        for s_ in ('a', 'b'):     # one line each where it fits (the table below needs the height)
-            ttk.Label(box, textvariable=self.info[s_], wraplength=460, foreground=theme.MUTED,
-                      font=(theme.font_family(parent), 8)).pack(anchor='w')
-        line = ttk.Frame(box)
-        line.pack(side='bottom', fill='x', pady=(4, 0))
-        ttk.Button(line, text='선택 삭제', command=self.remove).pack(side='left')
-        ttk.Button(line, text='찍던 점 취소', command=self.cancel_points).pack(side='left', padx=4)
-        ttk.Button(line, text='두 행 짝짓기', command=self.pair_rows).pack(side='left')
-        ttk.Button(line, text='짝 풀기', command=self.unpair_rows).pack(side='left', padx=(4, 0))
-        self.table = ttk.Treeview(box, columns=('axis', 'a', 'b', 'diff', 'pct', 'why'), height=6, selectmode='extended')
+        # 피클 #157: pack 순서가 곧 자리 우선순위 — 하단 버튼 줄·표·정보 줄을 먼저 아래에서부터 잡고, 남는 높이를
+        # 그림 두 칸이 씀 (전에는 그림이 먼저 자리를 잡아 1320×850에서 표 0행·버튼이 눌렸음)
+        buttons = ttk.Frame(box)
+        buttons.pack(side='bottom', fill='x', pady=(4, 0))
+        ttk.Button(buttons, text='선택 삭제', command=self.remove).pack(side='left')
+        ttk.Button(buttons, text='찍던 점 취소', command=self.cancel_points).pack(side='left', padx=4)
+        ttk.Button(buttons, text='두 행 짝짓기', command=self.pair_rows).pack(side='left')
+        ttk.Button(buttons, text='짝 풀기', command=self.unpair_rows).pack(side='left', padx=(4, 0))
+        self.table = ttk.Treeview(box, columns=('axis', 'a', 'b', 'diff', 'pct', 'why'), height=3, selectmode='extended')
         for c, t, w in (('#0', '#', 30), ('axis', '방향', 56), ('a', '정상 A', 72), ('b', '불량 B', 72),
                         ('diff', '차이 B−A', 64), ('pct', '변화율', 58), ('why', '짝·비교 불가 사유', 220)):
             self.table.heading(c, text=t)
             self.table.column(c, width=w, minwidth=28, anchor='center', stretch=False)
-        self.table.pack(fill='both', expand=True, pady=(4, 0))
+        self.table.pack(side='bottom', fill='x', pady=(4, 0))     # 3행 고정, 남는 높이는 그림에
+        info = ttk.Frame(box)              # A·B 축척 정보: 두 개를 한 줄에 나란히, 작은 글씨
+        info.pack(side='bottom', fill='x')
+        for s_ in ('a', 'b'):
+            ttk.Label(info, textvariable=self.info[s_], foreground=theme.MUTED,
+                      font=(theme.font_family(parent), 8)).pack(side='left', padx=(0, 8))
+        line = ttk.Frame(box)
+        line.pack(side='bottom', fill='x', pady=(4, 0))
+        ttk.Label(line, text='방향').pack(side='left')
+        ttk.Combobox(line, textvariable=self.axis, values=AXES, state='readonly', width=6).pack(side='left', padx=4)
+        ttk.Button(line, text='맞춤', command=lambda: self.fit('measure')).pack(side='left', padx=(4, 0))
+        ttk.Button(line, text='직접 측정 기록 가져오기', command=self.import_records).pack(side='right')
+        ttk.Label(box, textvariable=self.steps, wraplength=430, foreground=theme.INK).pack(side='top', anchor='w')
+        pane = ttk.Frame(box)
+        pane.pack(side='top', fill='both', expand=True, pady=(4, 0))
+        pane.columnconfigure(0, weight=1, uniform='measure')
+        pane.columnconfigure(1, weight=1, uniform='measure')
+        pane.rowconfigure(1, weight=1)
+        self.measure_titles = {}
+        for col, (name, s_) in enumerate((('ma', 'a'), ('mb', 'b'))):
+            self.measure_titles[s_] = ttk.Label(pane, text='', foreground=COLOR[s_])
+            self.measure_titles[s_].grid(row=0, column=col, sticky='w')
+            self.views[name] = View(self, pane, name, 'measure', height=105, width=160)
+            self.views[name].canvas.grid(row=1, column=col, sticky='nsew', padx=(0, 2) if col == 0 else (2, 0))
         self.table.tag_configure('big', foreground=theme.RED, background=theme.RED_SOFT)
         self.table.bind('<<TreeviewSelect>>', lambda _e: self.repaint())
         self.mode_changed()
@@ -738,8 +743,9 @@ class PairPanel:
         if started:
             return (f"① {self.model[started + '_label']}에서 끝점 하나를 더 클릭하세요 (1/2)")
         done = sum(1 for r in self.rows if r.a is not None and r.b is not None)
-        return ('① 왼쪽 A(또는 오른쪽 B)에서 잴 곳의 양 끝을 클릭 → ② 다른 쪽에서 같은 곳 양 끝 클릭 → '
-                '아래 표에 두 값·차이·변화율' + (f' · 비교 {done}개 완료' if done else ''))
+        # 기본 창에서 한 줄에 들어가게 짧게 (피클 #157: 두 줄이면 그림 칸이 줄어듦)
+        return ('① A(또는 B)에서 잴 곳 양 끝 클릭 → ② 다른 쪽 같은 곳 양 끝 클릭'
+                + (f' · 비교 {done}개 완료' if done else ''))
 
     def hover(self, name, x, y):
         pass

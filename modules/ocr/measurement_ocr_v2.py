@@ -2550,33 +2550,45 @@ def column_choices(results: Sequence[ImageScanResult], template: MeasurementTemp
 
 
 def _same_place(result: ImageScanResult, detection: MeasurementDetection):
-    """(kind, place in the list among the image's used values of that kind) — the order the review screen shows."""
-    same = [d for d in result.included_detections if d.group_key == detection.group_key]
-    return detection.group_key, next((k for k, d in enumerate(same) if d is detection), None)
+    """(kind, place among ALL the image's readings of that kind — used or left out —, how many there are).
+    Counting the left-out readings too keeps a value from sliding into the place of a reading the user left out
+    (Dot #155: B의 212를 빼면 313이 높이 2 자리로 당겨졌음)."""
+    same = [d for d in result.detections if d.group_key == detection.group_key]
+    return detection.group_key, next((k for k, d in enumerate(same) if d is detection), None), len(same)
+
+
+def _place_matches(results: Sequence[ImageScanResult], template: MeasurementTemplate | None, i: int, j: int,
+                   where: dict):
+    """([(i2, j2)] same place, confirmed and in no column now, {(i2, j2)} in no column but not confirmable).
+    The same place is confirmed only when the other image has as many readings of that kind as this one (so the
+    places line up); otherwise its unplaced readings of that kind are left as they are and counted."""
+    source = results[i]
+    if not (0 <= j < len(source.detections)) or not source.detections[j].included:
+        return [], set()
+    group, k, count = _same_place(source, source.detections[j])
+    if k is None:
+        return [], set()
+    out, unsure = [], set()
+    for i2, other in enumerate(results):
+        if i2 == i or not other.selected or other.error:
+            continue
+        same = [(n, d) for n, d in enumerate(other.detections) if d.group_key == group]
+        if len(same) != count:
+            unsure.update((i2, n) for n, d in same if d.included and where.get((i2, n)) == UNASSIGNED)
+            continue
+        j2, target = same[k]
+        if target.included and where.get((i2, j2)) == UNASSIGNED:
+            out.append((i2, j2))
+    return out, unsure
 
 
 def matching_unassigned(results: Sequence[ImageScanResult], template: MeasurementTemplate | None, i: int, j: int,
                         where: dict | None = None) -> list:
     """The other images' readings at the same place as reading (i, j) — same kind, same place in the image's order
-    (the order [현재 순서를 기준으로 설정] uses) — that go in no Excel column now: [(image index, detection index)]."""
+    counting left-out readings too — that go in no Excel column now: [(image index, detection index)]."""
     if where is None:
         where = excel_columns(results, template)
-    source = results[i]
-    if not (0 <= j < len(source.detections)):
-        return []
-    group, k = _same_place(source, source.detections[j])
-    if k is None:
-        return []
-    out = []
-    for i2, other in enumerate(results):
-        if i2 == i or not other.selected or other.error:
-            continue
-        same = [d for d in other.included_detections if d.group_key == group]
-        if k < len(same):
-            j2 = next(n for n, d in enumerate(other.detections) if d is same[k])
-            if where.get((i2, j2)) == UNASSIGNED:
-                out.append((i2, j2))
-    return out
+    return _place_matches(results, template, i, j, where)[0]
 
 
 def apply_column_like(results: Sequence[ImageScanResult], template: MeasurementTemplate | None, i: int,
@@ -2588,14 +2600,16 @@ def apply_column_like(results: Sequence[ImageScanResult], template: MeasurementT
     copies = copy.deepcopy(list(results))
     columns = {c.key: c for c in assign_export_columns(copies, template)}
     where = excel_columns(results, template)
-    planned, before = [], {}
+    planned, before, unsure = [], {}, set()
     for j in js:
         key = copies[i].detections[j].column_key if 0 <= j < len(copies[i].detections) else ""
         column = columns.get(key) if key else None
         if column is None or where.get((i, j)) in ("", UNASSIGNED):
             continue
         token = user_column_token(column)
-        for i2, j2 in matching_unassigned(results, template, i, j, where):
+        matches, maybe = _place_matches(results, template, i, j, where)
+        unsure |= maybe
+        for i2, j2 in matches:
             if (i2, j2) in before:
                 continue
             detection = results[i2].detections[j2]
@@ -2612,7 +2626,8 @@ def apply_column_like(results: Sequence[ImageScanResult], template: MeasurementT
             results[i2].detections[j2].user_column = before[(i2, j2)]
         planned = [p for p in planned if p not in missed]
         skipped += len(missed)
-    return planned, skipped
+    # readings whose place could not be confirmed stay in no column (with their reason) and are counted
+    return planned, skipped + len(unsure - {p[:2] for p in planned})
 
 
 def unassigned_counts(results: Sequence[ImageScanResult], template: MeasurementTemplate | None = None) -> dict:

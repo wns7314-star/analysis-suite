@@ -801,7 +801,7 @@ class ReviewDialog:
             j = next((n for n, d in enumerate(self.results[index].detections) if d is detection), None)
             applied, skipped = apply_column_like(self.results, self.template, index, [] if j is None else [j])
             self.hint_var.set(f"나머지 이미지의 같은 순서 값 {len(applied)}개에도 ‘{chosen}’ 열을 적용했습니다."
-                              + (f" 그 열에 들어가지 못한 {skipped}개는 그대로 두었습니다." if skipped else ""))
+                              + (f" 같은 측정점인지 확인할 수 없거나 그 열에 들어가지 못한 {skipped}개는 열 미배정으로 두었습니다." if skipped else ""))
         self._refresh_detection_tree()
         self._refresh_image_tree()
         self._draw_preview()
@@ -988,7 +988,7 @@ class ReviewDialog:
             images = len({i for i, _j, _l in applied})
             text = (f"{result.path.name}의 Excel 열 배정을 기준으로 다른 이미지 {images}장의 열 미배정 값 "
                     f"{len(applied)}개에 같은 순서의 열을 정했습니다."
-                    + (f"\n그 열에 들어가지 못한 {skipped}개는 그대로 두었습니다 ([값 수정]에서 확인)." if skipped else ""))
+                    + (f"\n같은 측정점인지 확인할 수 없거나(값 개수가 다름) 그 열에 들어가지 못한 {skipped}개는 열 미배정으로 두었습니다 ([값 수정]에서 확인)." if skipped else ""))
         messagebox.showinfo("열 배정 기준 설정", text, parent=self.window)
         self.hint_var.set(text.splitlines()[0])
 
