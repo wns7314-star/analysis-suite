@@ -195,7 +195,7 @@ class OverlayComparison(unittest.TestCase):
                 for mode in ('겹쳐 보기','밀어 보기','차이 강조','나란히'):
                     p.mode.set(mode);p.mode_changed();root.update()
                     self.assertIsNotNone(p.views['o' if mode!='나란히' else 'a'].photo)
-                self.assertIn('밝기 차이가 큰 부분',p.result.get())
+                self.assertNotIn('밝기 차이가 큰 부분',p.result.get())   # 149-2: removed from the screen
                 p.nudge(1,0);self.assertAlmostEqual(p.offset[0],-11,delta=1.5)
                 p.auto_align()
                 p.import_records()
@@ -210,6 +210,81 @@ class OverlayComparison(unittest.TestCase):
                 self.assertEqual(list(project.output_dir('comparison').glob('*/겹쳐비교기록.json')),[])
             finally:
                 with patch('tkinter.messagebox.askyesno',return_value=True):hub.request_close()
+
+
+class PairMeasurePane149(unittest.TestCase):
+    """뮤즈 149-2 (쥬드님 실사용): 두 장 겹쳐 비교의 ‘밝기 차이가 큰 부분 %’·‘같은 위치 측정 A vs B’를 어떻게 쓰는지 모름 →
+    오른쪽에 A·B를 함께 보는 직접 측정 칸(왼쪽 보기와 상관없이), 다음에 할 일을 알려 주는 단계 안내, % 줄 삭제."""
+
+    def setUp(self):
+        self.tmp=tempfile.TemporaryDirectory()
+        t=self.tmp.name
+        self.project=Project.create(t,'오른쪽 측정')
+        self.a_path,self.b_path=OverlayComparison.pictures(None,t)
+        self.project.add_inputs([self.a_path,self.b_path])
+        self.root=tk.Tk();self.root.geometry('1400x900')
+        self.hub=Hub(self.root,t)
+        self.hub.tool_tree.selection_set('comparison');self.root.update()
+        app=self.hub.active.app;app.show_pair();self.root.update()
+        self.p=app.pair
+
+    def tearDown(self):
+        with patch('tkinter.messagebox.askyesno',return_value=True):self.hub.request_close()
+        self.tmp.cleanup()
+
+    def click(self,side,point):
+        p=self.p
+        q=point if side=='a' else p.b_to_a(point)
+        x,y=p.to_screen(q,'measure');p.click('m'+side,x,y);self.root.update()
+
+    def test_right_pane_shows_both_images_in_every_view(self):
+        p=self.p
+        for mode in ('겹쳐 보기','밀어 보기','차이 강조','나란히'):
+            p.mode.set(mode);p.mode_changed();self.root.update()
+            for name in ('ma','mb'):
+                self.assertIsNotNone(p.views[name].photo,(mode,name))
+                self.assertTrue(p.views[name].canvas.winfo_ismapped(),(mode,name))
+        self.assertIn('직접 측정',p.measure_box.cget('text'))
+
+    def test_measure_on_the_right_while_the_left_shows_the_overlay(self):
+        """왼쪽은 ‘겹쳐 보기’ 그대로, 오른쪽 A·B 칸에 두 점씩 → 표에 값·차이·변화율 (수정 전: ‘나란히’에서만 측정)."""
+        p=self.p
+        p.mode.set('겹쳐 보기');p.mode_changed();self.root.update()
+        self.assertTrue(p.steps.get().startswith('①'),p.steps.get())
+        p.axis.set('세로')
+        self.click('a',(180,70))
+        self.assertIn('1/2',p.steps.get())
+        self.click('a',(180,150))
+        self.assertTrue(p.steps.get().startswith('② 오른쪽'),p.steps.get())
+        self.click('b',(192,62))
+        self.assertIn('(1/2)',p.steps.get())
+        self.click('b',(192,150))
+        self.assertEqual(p.table.item('1','values')[0],'세로')       # no measurement record here: px or nm (footer)
+        self.assertEqual(p.table.item('1','values')[4],'+10.0%')
+        self.assertEqual(p.mode.get(),'겹쳐 보기')
+        self.assertIn('비교 1개 완료',p.steps.get())
+
+    def test_right_pane_zoom_is_its_own(self):
+        p=self.p
+        stage=dict(p.tf['stage'])
+        p.zoom_at(1.25,50,50,'measure')
+        self.assertEqual(p.tf['stage']['zoom'],stage['zoom'])
+        self.assertNotEqual(p.tf['measure']['zoom'],stage['zoom'])
+        p.fit('measure');self.root.update()
+        self.assertFalse(p.tf['measure']['moved'])
+
+    def test_no_brightness_percent_line_and_overlay_click_points_right(self):
+        p=self.p
+        p.mode.set('차이 강조');p.mode_changed();self.root.update()
+        self.assertNotIn('밝기 차이',p.result.get())
+        x,y=p.to_screen((100,100));p.click('o',x,y)
+        self.assertIn('오른쪽',p.status.get())
+
+    def test_guide_says_where_to_measure(self):
+        guide=json.loads((BASE/'modules/comparison/guide.json').read_text('utf-8'))
+        text=' '.join(t for _h,t in guide['steps'])
+        self.assertIn('오른쪽',text)
+        self.assertIn('직접 측정',text)
 
 
 class OverlayPairRules(unittest.TestCase):

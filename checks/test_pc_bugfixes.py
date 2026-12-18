@@ -532,3 +532,170 @@ class GuideWording(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class ColumnBatch149(unittest.TestCase):
+    """뮤즈 149-1 (쥬드님 실사용): 열 미배정 값의 Excel 열을 한 장에서 정하면 나머지 이미지의 같은 순서 값에도 한꺼번에 —
+    ‘현재 순서를 기준으로 설정’처럼.  수정 전: 이미지마다 값마다 [수정]에서 하나씩 골라야 했음."""
+
+    def three(self, d):
+        a = result(picture(d / "A.png", 40), [(101, "nm", 500, 200), (202, "nm", 500, 400), (303, "nm", 500, 600)])
+        b = result(picture(d / "B.png", 60), [(111, "nm", 500, 600), (212, "nm", 500, 750), (313, "nm", 500, 900)])
+        c = result(picture(d / "C.png", 80), [(121, "nm", 500, 610), (222, "nm", 500, 760), (323, "nm", 500, 910)])
+        return [a, b, c]
+
+    def test_fixture_starts_with_every_b_and_c_value_unassigned(self):
+        from measurement_ocr_v2 import unassigned_counts
+        with tempfile.TemporaryDirectory() as d:
+            self.assertEqual(unassigned_counts(self.three(Path(d)), None), {1: 3, 2: 3})
+
+    def test_one_value_column_goes_to_the_same_place_in_the_other_images(self):
+        """B의 첫 값을 ‘높이 1’로 정하고 한꺼번에 적용 → C의 첫 값도 ‘높이 1’. 나머지 값은 그대로 미배정."""
+        from measurement_ocr_v2 import excel_columns, column_choices, apply_column_like, matching_unassigned, UNASSIGNED
+        with tempfile.TemporaryDirectory() as d:
+            results = self.three(Path(d))
+            self.assertEqual(matching_unassigned(results, None, 1, 0), [(2, 0)])
+            choices, _ = column_choices(results, None, 1, 0)
+            results[1].detections[0].user_column = dict((l, k) for k, l in choices)["높이 1"]
+            applied, skipped = apply_column_like(results, None, 1, [0])
+            self.assertEqual((applied, skipped), ([(2, 0, "높이 1")], 0))
+            where = excel_columns(results, None)
+            self.assertEqual([where[(i, 0)] for i in range(3)], ["높이 1"] * 3)
+            self.assertEqual([where[(2, j)] for j in (1, 2)], [UNASSIGNED] * 2)
+
+    def test_whole_image_columns_set_every_other_image_at_once(self):
+        """A(열이 정해진 이미지)의 열 배정을 기준으로 → B·C 미배정 6개가 모두 같은 순서의 열로, Excel에도 그대로."""
+        from measurement_ocr_v2 import apply_column_like, unassigned_counts, export_excel
+        with tempfile.TemporaryDirectory() as d:
+            d = Path(d)
+            results = self.three(d)
+            applied, skipped = apply_column_like(results, None, 0, range(3))
+            self.assertEqual((len(applied), skipped), (6, 0))
+            self.assertEqual(unassigned_counts(results, None), {})
+            export_excel(results, d / "측정.xlsx")
+            heads, rows, _ = sheet_rows(d / "측정.xlsx")
+            heights = [h for h in heads if h and h.startswith("높이")]
+            self.assertEqual(len(heights), 3, heads)
+            for name, values in (("A.png", [101, 202, 303]), ("B.png", [111, 212, 313]), ("C.png", [121, 222, 323])):
+                self.assertEqual([rows[name][h] for h in heights], values, name)
+
+    def test_placed_values_and_left_out_images_are_not_touched(self):
+        """이미 열이 있는 값·사용 안 함 이미지·사용 안 함 값은 바꾸지 않음."""
+        from measurement_ocr_v2 import apply_column_like, excel_columns
+        with tempfile.TemporaryDirectory() as d:
+            results = self.three(Path(d))
+            results[2].selected = False
+            results[1].detections[1].included = False
+            applied, _ = apply_column_like(results, None, 0, range(3))
+            self.assertEqual(sorted((i, j) for i, j, _l in applied), [(1, 0), (1, 2)])   # B's 2nd value is left out:
+            self.assertEqual(results[1].detections[1].user_column, "")                 # B's next used value is 3rd
+            self.assertTrue(all(not d_.user_column for d_ in results[2].detections))
+            self.assertTrue(all(not d_.user_column for d_ in results[0].detections))
+            where = excel_columns(results, None)
+            self.assertEqual(where[(1, 2)], "높이 2")
+
+    def test_a_value_that_does_not_land_is_put_back(self):
+        """적용 뒤 Excel 규칙으로 다시 확인: 그 열에 못 들어가는 값은 원래대로 되돌리고 건수로 알림."""
+        from measurement_ocr_v2 import apply_column_like, excel_columns, UNASSIGNED
+        import measurement_ocr_v2 as m
+        from unittest import mock
+        with tempfile.TemporaryDirectory() as d:
+            results = self.three(Path(d))
+            real = m.excel_columns
+            calls = []
+
+            def stubborn(rs, t=None):        # C's first value never lands (as if another value took the column)
+                out = real(rs, t)
+                calls.append(1)
+                if len(calls) > 1:
+                    out[(2, 0)] = UNASSIGNED
+                return out
+            with mock.patch.object(m, "excel_columns", stubborn):
+                applied, skipped = apply_column_like(results, None, 0, range(3))
+            self.assertEqual(skipped, 1)
+            self.assertNotIn((2, 0), [(i, j) for i, j, _l in applied])
+            self.assertEqual(results[2].detections[0].user_column, "")
+
+    def review(self, root, results, index):
+        import tkinter as tk
+        import display_measurement_automator_v2 as ui
+        app = ui.ReviewDialog.__new__(ui.ReviewDialog)
+        app.window, app.results, app.template, app.group_order = root, results, None, ["length"]
+        app.summary_var, app.hint_var = tk.StringVar(root), tk.StringVar(root)
+        app.current_result_index, app.current_detection_index = index, 0
+        for name in ("_refresh_detection_tree", "_refresh_image_tree", "_draw_preview", "_apply_group_order"):
+            setattr(app, name, lambda *a, **k: None)
+        return app
+
+    def test_edit_window_offers_and_applies_the_batch(self):
+        """[값 수정] 창: ‘나머지 이미지의 같은 순서 값에도 적용 (열 미배정 1개)’ 체크 → 적용 시 C 값도 같은 열."""
+        import tkinter as tk
+        import display_measurement_automator_v2 as ui
+        from measurement_ocr_v2 import excel_columns
+        from unittest import mock
+        seen = {}
+
+        class Fake:
+            def __init__(self, parent, **kw):
+                seen.update(kw)
+                self.result = (kw["point_name"], kw["value"], kw["unit"])
+                self.column, self.apply_all = "높이 1", True
+        with tempfile.TemporaryDirectory() as d:
+            results = self.three(Path(d))
+            root = tk.Tk()
+            root.withdraw()
+            try:
+                app = self.review(root, results, 1)
+                with mock.patch.object(ui, "MeasurementEditDialog", Fake):
+                    app._edit_detection()
+                self.assertEqual(seen.get("others"), 1)
+                self.assertEqual(excel_columns(results, None)[(2, 0)], "높이 1")
+                self.assertIn("1개", app.hint_var.get())
+            finally:
+                root.destroy()
+
+    def test_edit_window_without_the_check_changes_only_that_value(self):
+        import tkinter as tk
+        import display_measurement_automator_v2 as ui
+        from measurement_ocr_v2 import excel_columns, UNASSIGNED
+        from unittest import mock
+
+        class Fake:
+            def __init__(self, parent, **kw):
+                self.result = (kw["point_name"], kw["value"], kw["unit"])
+                self.column, self.apply_all = "높이 1", False
+        with tempfile.TemporaryDirectory() as d:
+            results = self.three(Path(d))
+            root = tk.Tk()
+            root.withdraw()
+            try:
+                app = self.review(root, results, 1)
+                with mock.patch.object(ui, "MeasurementEditDialog", Fake):
+                    app._edit_detection()
+                where = excel_columns(results, None)
+                self.assertEqual((where[(1, 0)], where[(2, 0)]), ("높이 1", UNASSIGNED))
+            finally:
+                root.destroy()
+
+    def test_image_columns_button_sets_the_rest(self):
+        """[현재 이미지 열 배정을 기준으로 설정]: A를 보며 누르면 B·C 미배정이 모두 풀리고 알림에 건수."""
+        import tkinter as tk
+        import display_measurement_automator_v2 as ui
+        from measurement_ocr_v2 import unassigned_counts
+        from unittest import mock
+        with tempfile.TemporaryDirectory() as d:
+            results = self.three(Path(d))
+            root = tk.Tk()
+            root.withdraw()
+            try:
+                app = self.review(root, results, 0)
+                with mock.patch.object(ui.messagebox, "showinfo") as info:
+                    app._set_column_template()
+                self.assertEqual(unassigned_counts(results, None), {})
+                self.assertIn("6개", info.call_args[0][1])
+            finally:
+                root.destroy()
+
+    def test_review_screen_has_the_button(self):
+        source = (Path(__file__).resolve().parent.parent / "modules/ocr/display_measurement_automator_v2.py").read_text("utf-8")
+        self.assertTrue("현재 이미지 열 배정을 기준으로 설정" in source)
