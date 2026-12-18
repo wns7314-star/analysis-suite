@@ -656,6 +656,10 @@ MUTATIONS = [
      "SIDE_OF = {'a': 'a', 'b': 'b', 'ma': 'a', 'mb': 'b'}",
      "SIDE_OF = {'a': 'a', 'b': 'b'}",
      ["test_comparison.PairMeasurePane149.test_measure_on_the_right_while_the_left_shows_the_overlay"]),
+    ("보관 폴더를 프로그램 폴더 안으로 골라도 묻지 않음 (149-3)", "suite/ui.py",
+     "            if inside_program(target) and not messagebox.askyesno(",
+     "            if False and not messagebox.askyesno(",
+     ["test_pc_bugfixes.WorkFolder149.test_a_folder_inside_the_program_asks_first_and_no_keeps_the_old_one"]),
 ]
 
 

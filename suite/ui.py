@@ -11,7 +11,7 @@ from .guides import GuideView
 from .panels import Session
 from . import theme
 from .preview import Preview
-from .core import IMAGE_TYPES, Project, discover, open_local, project_list, start_tool, user_dir, workspace, write_json
+from .core import IMAGE_TYPES, Project, discover, inside_program, open_local, project_list, start_tool, user_dir, workspace, write_json
 from . import panels
 from . import case_results
 
@@ -128,6 +128,11 @@ class Hub:
         self.help_button.pack(side='left',padx=(6,0))
         self.reset_button=ttk.Button(bar,text='작업 화면 초기화',command=lambda:self.guard(self.reset_tools))
         self.reset_button.pack(side='left',padx=(6,0))
+        # 149-3: where the work is kept — this PC and this Windows user, never inside the program ZIP
+        self.store_text=tk.StringVar(self.root)
+        self.store_label=ttk.Label(shell,textvariable=self.store_text,style='Page.TLabel')
+        self.store_label.pack(fill='x',pady=(0,8))
+        self.show_store()
         self.deck=ttk.Frame(shell,style='Page.TFrame')
         self.deck.pack(fill='both',expand=True)
         self.deck.rowconfigure(0,weight=1)
@@ -356,11 +361,28 @@ class Hub:
             project=Project.create(self.store,name)
             self.reload_projects(project.id)
 
+    def show_store(self):
+        if inside_program(self.store):
+            self.store_text.set(f'작업 폴더 · {self.store} · ⚠ 프로그램 폴더 안: 새 버전으로 바꾸면 사라지고, 폴더째 공유하면 '
+                                '작업도 함께 넘어갑니다 — [보관 폴더 변경]으로 문서 폴더 등으로 옮기세요')
+            self.store_label.configure(foreground=theme.RED)
+        else:
+            self.store_text.set(f'작업 폴더 · {self.store} (이 PC·이 Windows 사용자에게만 저장 · 프로그램 ZIP에는 들어가지 않음)')
+            self.store_label.configure(foreground=theme.MUTED)
+
     def change_store(self):
         target=filedialog.askdirectory(title='분석 건을 보관할 상위 폴더',initialdir=str(self.store),parent=self.root)
         if target:
+            if inside_program(target) and not messagebox.askyesno(
+                    '보관 폴더 확인',
+                    f'고른 폴더가 프로그램 폴더 안입니다.\n{Path(target)}\n\n'
+                    '새 버전으로 바꾸거나 프로그램 폴더를 지우면 작업도 함께 사라지고, 프로그램 폴더째 다른 사람에게 '
+                    '공유하면 작업 파일도 함께 넘어갑니다.\n문서 폴더처럼 프로그램 밖의 폴더를 권장합니다.\n\n'
+                    '그래도 이 폴더를 쓸까요?',icon='warning',default='no',parent=self.root):
+                return
             self.store=Path(target).resolve()
             write_json(user_dir()/'settings.json',{'workspace':str(self.store)})
+            self.show_store()
             self.reload_projects()
 
     def add_files(self):

@@ -43,6 +43,15 @@ def workspace():
     return Path.home() / 'Documents' / 'AnalysisSuite'
 
 
+def inside_program(folder):
+    """True for a folder inside the program's own folder (149-3): work kept there goes away with a new version and goes
+    along when the unpacked folder is shared."""
+    try:
+        return Path(folder).resolve().is_relative_to(BASE.resolve())
+    except (OSError, ValueError):
+        return False
+
+
 @dataclass(frozen=True)
 class Tool:
     id: str

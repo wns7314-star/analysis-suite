@@ -699,3 +699,82 @@ class ColumnBatch149(unittest.TestCase):
     def test_review_screen_has_the_button(self):
         source = (Path(__file__).resolve().parent.parent / "modules/ocr/display_measurement_automator_v2.py").read_text("utf-8")
         self.assertTrue("현재 이미지 열 배정을 기준으로 설정" in source)
+
+
+class WorkFolder149(unittest.TestCase):
+    """뮤즈 149-3 ②: 작업(분석 건)은 프로그램 폴더 밖 이 PC·이 Windows 사용자 폴더에 있음 — 허브에 위치를 보이고,
+    프로그램 폴더 안을 고르면 경고 (새 버전으로 바꾸면 사라지고, 풀린 폴더째 공유하면 작업이 함께 넘어감)."""
+
+    def setUp(self):
+        import tkinter as tk
+        from unittest import mock
+        from suite.ui import Hub
+        self.tmp = tempfile.TemporaryDirectory()
+        self.dir = Path(self.tmp.name)
+        self.prefs = self.dir / "prefs"
+        self.patches = [mock.patch("suite.ui.user_dir", return_value=self.prefs),
+                        mock.patch("suite.core.user_dir", return_value=self.prefs)]
+        for p in self.patches:
+            p.start()
+        self.root = tk.Tk()
+        self.root.withdraw()
+        self.hub = Hub(self.root, self.dir / "store")
+        self.root.update()
+
+    def tearDown(self):
+        from unittest import mock
+        with mock.patch("tkinter.messagebox.askyesno", return_value=True):
+            self.hub.request_close()
+        for p in self.patches:
+            p.stop()
+        self.tmp.cleanup()
+
+    def test_hub_shows_where_the_work_is_kept(self):
+        text = self.hub.store_text.get()
+        self.assertIn("작업 폴더", text)
+        self.assertIn(str(self.dir / "store"), text)
+        self.assertIn("프로그램 ZIP에는 들어가지 않", text)
+
+    def test_a_folder_inside_the_program_asks_first_and_no_keeps_the_old_one(self):
+        from unittest import mock
+        from suite.core import BASE
+        inside = BASE / "modules"
+        with mock.patch("tkinter.filedialog.askdirectory", return_value=str(inside)), \
+                mock.patch("tkinter.messagebox.askyesno", return_value=False) as ask:
+            self.hub.change_store()
+        self.assertEqual(ask.call_count, 1)
+        self.assertIn("프로그램 폴더", ask.call_args[0][1])
+        self.assertEqual(self.hub.store, (self.dir / "store").resolve())
+        self.assertFalse((self.prefs / "settings.json").exists())
+
+    def test_yes_uses_it_and_the_hub_keeps_warning(self):
+        from unittest import mock
+        from suite.core import BASE
+        inside = self.dir / "fake_program" / "work"
+        inside.mkdir(parents=True)
+        with mock.patch("suite.ui.inside_program", side_effect=lambda f: Path(f).resolve().is_relative_to(
+                (self.dir / "fake_program").resolve())), \
+                mock.patch("tkinter.filedialog.askdirectory", return_value=str(inside)), \
+                mock.patch("tkinter.messagebox.askyesno", return_value=True):
+            self.hub.change_store()
+            self.assertEqual(self.hub.store, inside.resolve())
+            self.assertIn("프로그램 폴더 안", self.hub.store_text.get())
+        self.assertTrue((self.prefs / "settings.json").exists())
+
+    def test_a_folder_outside_the_program_is_used_without_asking(self):
+        from unittest import mock
+        other = self.dir / "elsewhere"
+        other.mkdir()
+        with mock.patch("tkinter.filedialog.askdirectory", return_value=str(other)), \
+                mock.patch("tkinter.messagebox.askyesno") as ask:
+            self.hub.change_store()
+        ask.assert_not_called()
+        self.assertEqual(self.hub.store, other.resolve())
+        self.assertIn(str(other.resolve()), self.hub.store_text.get())
+        self.assertNotIn("프로그램 폴더 안", self.hub.store_text.get())
+
+    def test_inside_program_rule(self):
+        from suite.core import BASE, inside_program
+        self.assertTrue(inside_program(BASE))
+        self.assertTrue(inside_program(BASE / "modules" / "x"))
+        self.assertFalse(inside_program(self.dir))
