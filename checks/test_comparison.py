@@ -195,7 +195,7 @@ class OverlayComparison(unittest.TestCase):
                 for mode in ('겹쳐 보기','밀어 보기','차이 강조','나란히'):
                     p.mode.set(mode);p.mode_changed();root.update()
                     self.assertIsNotNone(p.views['o' if mode!='나란히' else 'a'].photo)
-                self.assertIn('밝기 차이가 큰 부분',p.result.get())
+                self.assertNotIn('밝기 차이가 큰 부분',p.result.get())   # 149-2: removed from the screen
                 p.nudge(1,0);self.assertAlmostEqual(p.offset[0],-11,delta=1.5)
                 p.auto_align()
                 p.import_records()
@@ -210,6 +210,161 @@ class OverlayComparison(unittest.TestCase):
                 self.assertEqual(list(project.output_dir('comparison').glob('*/겹쳐비교기록.json')),[])
             finally:
                 with patch('tkinter.messagebox.askyesno',return_value=True):hub.request_close()
+
+
+class PairMeasurePane149(unittest.TestCase):
+    """뮤즈 149-2 (쥬드님 실사용): 두 장 겹쳐 비교의 ‘밝기 차이가 큰 부분 %’·‘같은 위치 측정 A vs B’를 어떻게 쓰는지 모름 →
+    오른쪽에 A·B를 함께 보는 직접 측정 칸(왼쪽 보기와 상관없이), 다음에 할 일을 알려 주는 단계 안내, % 줄 삭제."""
+
+    def setUp(self):
+        self.tmp=tempfile.TemporaryDirectory()
+        t=self.tmp.name
+        self.project=Project.create(t,'오른쪽 측정')
+        self.a_path,self.b_path=OverlayComparison.pictures(None,t)
+        self.project.add_inputs([self.a_path,self.b_path])
+        self.root=tk.Tk();self.root.geometry('1400x900')
+        self.hub=Hub(self.root,t)
+        self.hub.tool_tree.selection_set('comparison');self.root.update()
+        app=self.hub.active.app;app.show_pair();self.root.update()
+        self.p=app.pair
+
+    def tearDown(self):
+        with patch('tkinter.messagebox.askyesno',return_value=True):self.hub.request_close()
+        self.tmp.cleanup()
+
+    def click(self,side,point):
+        p=self.p
+        q=point if side=='a' else p.b_to_a(point)
+        x,y=p.to_screen(q,'measure');p.click('m'+side,x,y);self.root.update()
+
+    def test_right_pane_shows_both_images_in_every_view(self):
+        p=self.p
+        for mode in ('겹쳐 보기','밀어 보기','차이 강조','나란히'):
+            p.mode.set(mode);p.mode_changed();self.root.update()
+            for name in ('ma','mb'):
+                self.assertIsNotNone(p.views[name].photo,(mode,name))
+                self.assertTrue(p.views[name].canvas.winfo_ismapped(),(mode,name))
+        self.assertIn('직접 측정',p.measure_box.cget('text'))
+
+    def test_measure_on_the_right_while_the_left_shows_the_overlay(self):
+        """왼쪽은 ‘겹쳐 보기’ 그대로, 오른쪽 A·B 칸에 두 점씩 → 표에 값·차이·변화율 (수정 전: ‘나란히’에서만 측정)."""
+        p=self.p
+        p.mode.set('겹쳐 보기');p.mode_changed();self.root.update()
+        self.assertTrue(p.steps.get().startswith('①'),p.steps.get())
+        p.axis.set('세로')
+        self.click('a',(180,70))
+        self.assertIn('1/2',p.steps.get())
+        self.click('a',(180,150))
+        self.assertTrue(p.steps.get().startswith('② 오른쪽'),p.steps.get())
+        self.click('b',(192,62))
+        self.assertIn('(1/2)',p.steps.get())
+        self.click('b',(192,150))
+        self.assertEqual(p.table.item('1','values')[0],'세로')       # no measurement record here: px or nm (footer)
+        self.assertEqual(p.table.item('1','values')[4],'+10.0%')
+        self.assertEqual(p.mode.get(),'겹쳐 보기')
+        self.assertIn('비교 1개 완료',p.steps.get())
+
+    def test_right_pane_zoom_is_its_own(self):
+        p=self.p
+        stage=dict(p.tf['stage'])
+        p.zoom_at(1.25,50,50,'measure')
+        self.assertEqual(p.tf['stage']['zoom'],stage['zoom'])
+        self.assertNotEqual(p.tf['measure']['zoom'],stage['zoom'])
+        p.fit('measure');self.root.update()
+        self.assertFalse(p.tf['measure']['moved'])
+
+    def test_no_brightness_percent_line_and_overlay_click_points_right(self):
+        p=self.p
+        p.mode.set('차이 강조');p.mode_changed();self.root.update()
+        self.assertNotIn('밝기 차이',p.result.get())
+        x,y=p.to_screen((100,100));p.click('o',x,y)
+        self.assertIn('오른쪽',p.status.get())
+
+    def test_guide_says_where_to_measure(self):
+        guide=json.loads((BASE/'modules/comparison/guide.json').read_text('utf-8'))
+        text=' '.join(t for _h,t in guide['steps'])
+        self.assertIn('오른쪽',text)
+        self.assertIn('직접 측정',text)
+
+
+class PairMeasureFits157(unittest.TestCase):
+    """피클 #157 (bdf87d9 차단): 허브 기본 창 1320×850에서 오른쪽 직접 측정 칸 아래 표가 0행, 아래 버튼 4개가 눌려 글자가
+    잘림 — 측정을 해도 결과를 볼 수 없음.  수정: 버튼·표(3행 이상)·줄을 먼저 자리 잡고 두 그림이 남는 높이를 씀."""
+
+    def setUp(self):
+        self.tmp=tempfile.TemporaryDirectory()
+        t=self.tmp.name
+        self.project=Project.create(t,'오른쪽 측정 크기')
+        a,b=OverlayComparison.pictures(None,t)
+        self.project.add_inputs([a,b])
+        self.root=tk.Tk()
+        self.hub=Hub(self.root,t)
+        self.size('1320x850')
+        self.hub.tool_tree.selection_set('comparison');self.root.update()
+        app=self.hub.active.app;app.show_pair();self.root.update()
+        self.p=app.pair
+        for i in range(5):
+            self.p.table.insert('','end',iid=f'r{i}',text=str(i+1),values=('세로','100','110','+10','+10.0%',''))
+        self.settle()
+
+    def tearDown(self):
+        with patch('tkinter.messagebox.askyesno',return_value=True):self.hub.request_close()
+        self.tmp.cleanup()
+
+    def size(self,g):
+        self.root.geometry(g+'+0+0');self.settle()
+
+    def settle(self):
+        for _ in range(4):
+            self.root.update_idletasks();self.root.update()
+
+    def rows_in_sight(self):
+        t=self.p.table
+        return sum(1 for i in range(5) if t.bbox(f'r{i}') and sum(t.bbox(f'r{i}')[1::2])<=t.winfo_height())
+
+    def buttons(self):
+        line=next(w for w in self.p.measure_box.pack_slaves()
+                  if w.winfo_children() and all(c.winfo_class()=='TButton' for c in w.winfo_children())
+                  and '선택 삭제' in [c.cget('text') for c in w.winfo_children()])
+        return line.winfo_children()
+
+    def test_default_window_shows_three_rows_full_buttons_and_both_pictures(self):
+        if self.root.winfo_screenwidth()<1320 or self.root.winfo_screenheight()<850:
+            self.skipTest('화면이 1320×850보다 작음 (CI 가상 화면) — 아래 높이별 검사가 같은 순서를 확인')
+        self.assertEqual((self.root.winfo_width(),self.root.winfo_height()),(1320,850))
+        self.assertGreaterEqual(self.rows_in_sight(),3)
+        for b in self.buttons():
+            self.assertGreaterEqual(b.winfo_height(),b.winfo_reqheight(),b.cget('text'))
+        for name in ('ma','mb'):
+            self.assertTrue(self.p.views[name].canvas.winfo_ismapped(),name)
+            self.assertGreaterEqual(self.p.views[name].canvas.winfo_height(),80,name)
+
+    def test_picture_names_sit_on_the_pictures(self):
+        """그림 위 이름 줄을 없애고(높이 확보) 이름은 그림 왼쪽 위에 — A·B 어느 칸인지 그대로 보임."""
+        p=self.p
+        for name,side in (('ma','a'),('mb','b')):
+            texts=[p.views[name].canvas.itemcget(i,'text') for i in p.views[name].canvas.find_all()
+                   if p.views[name].canvas.type(i)=='text']
+            self.assertIn(p.model[side+'_label'],texts,name)
+
+    def test_at_any_height_buttons_and_pictures_first_the_table_gives_up_rows(self):
+        """화면 크기와 상관없이 칸 높이만 바꿔 봄: 칸이 원하는 높이면 표 3행 · 버튼 제 높이 · 그림 80 px 이상.
+        칸이 낮아지면(작은 창) 표만 행을 내주고 버튼·그림은 그대로 (수정 전: 그림이 먼저 자리 잡아 표 0행·버튼 눌림)."""
+        p=self.p
+        box=p.measure_box
+        box.pack_forget()
+        full=box.winfo_reqheight()
+        seen=[]
+        for h in (full,full-60,full-110):
+            box.place(x=0,y=0,width=440,height=h);self.settle()
+            for b in self.buttons():
+                self.assertGreaterEqual(b.winfo_height(),b.winfo_reqheight(),(h,b.cget('text')))
+            for name in ('ma','mb'):
+                self.assertTrue(p.views[name].canvas.winfo_ismapped(),(h,name))
+                self.assertGreaterEqual(p.views[name].canvas.winfo_height(),80,(h,name))
+            seen.append(self.rows_in_sight())
+        self.assertGreaterEqual(seen[0],3,seen)
+        self.assertLess(seen[-1],seen[0],seen)
 
 
 class OverlayPairRules(unittest.TestCase):

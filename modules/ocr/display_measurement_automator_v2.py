@@ -25,6 +25,8 @@ from measurement_ocr_v2 import (
     derive_group_order,
     excel_columns,
     column_choices,
+    apply_column_like,
+    matching_unassigned,
     unassigned_counts,
     UNASSIGNED,
     NEW_COLUMN,
@@ -43,6 +45,10 @@ from measurement_ocr_v2 import (
     validate_point_name,
 )
 from PIL import Image, ImageOps, ImageTk
+
+# Dot #155: a value whose same point cannot be told is left column-less — said so, with why
+UNSURE_PLACE = ("같은 측정점인지 확인할 수 없는 열 미배정 값 {n}개는 그대로 두었습니다 "
+                "(그 이미지의 같은 종류 값 개수가 기준과 다름 — 빠지거나 지운 값이 있음 · [값 수정]에서 열을 골라 주세요).")
 
 import image_tags
 
@@ -99,6 +105,7 @@ class MeasurementEditDialog:
         allow_blank: bool = False,
         columns=(),
         column: str = "",
+        others: int = 0,
     ) -> None:
         self.result: tuple[str, str, str] | None = None
         self.allow_blank = allow_blank
@@ -138,13 +145,20 @@ class MeasurementEditDialog:
             ttk.Label(body, text="Excel 열 (고르면 저장할 때 그대로 유지)").grid(row=6, column=0, columnspan=2, sticky="w")
             ttk.Combobox(body, textvariable=self.column_var, values=(*columns, UNASSIGNED), state="readonly",
                          width=24).grid(row=7, column=0, columnspan=2, pady=(4, 12), sticky="ew")
+        # 149-1: the same column for the other images' readings at this place that have none yet (at once)
+        self.apply_all = False
+        self.apply_all_var = tk.BooleanVar(value=bool(others))
+        if columns and others:
+            ttk.Checkbutton(body, text=f"나머지 이미지의 같은 순서 값에도 이 열 적용 (열 미배정 {others}개)",
+                            variable=self.apply_all_var).grid(row=9, column=0, columnspan=2, sticky="w",
+                                                              pady=(0, 12))
 
         note = "빈 값으로 두면 검토 필요 상태로 저장됩니다." if allow_blank else "예: 428.0 또는 56.85"
         ttk.Label(body, text=note, foreground="#666666").grid(
             row=4, column=0, columnspan=2, sticky="w", pady=(0, 12)
         )
         buttons = ttk.Frame(body)
-        buttons.grid(row=8, column=0, columnspan=2, sticky="e")
+        buttons.grid(row=10, column=0, columnspan=2, sticky="e")
         ttk.Button(buttons, text="취소", command=window.destroy).pack(side="right")
         ttk.Button(buttons, text="적용", command=self._accept).pack(
             side="right", padx=(0, 8)
@@ -162,6 +176,7 @@ class MeasurementEditDialog:
 
     def _accept(self) -> None:
         self.column = self.column_var.get()
+        self.apply_all = bool(self.apply_all_var.get())
         point_name = self.point_var.get().strip()
         value = self.value_var.get().strip()
         unit = self.unit_var.get().strip()
@@ -384,12 +399,21 @@ class ReviewDialog:
             group_controls, text="그룹 아래로", command=lambda: self._move_group(1)
         ).pack(side="left", padx=(5, 0))
 
+        template_row = ttk.Frame(right)
+        template_row.grid(row=5, column=0, sticky="w", pady=(5, 3))
         self.set_template_button = ttk.Button(
-            right,
+            template_row,
             text="현재 순서를 기준으로 설정",
             command=self._set_template,
         )
-        self.set_template_button.grid(row=5, column=0, sticky="w", pady=(5, 3))
+        self.set_template_button.pack(side="left")
+        # 149-1: like the order, this image's Excel columns for the other images' unassigned readings (at once)
+        self.set_columns_button = ttk.Button(
+            template_row,
+            text="현재 이미지 열 배정을 기준으로 설정",
+            command=self._set_column_template,
+        )
+        self.set_columns_button.pack(side="left", padx=(6, 0))
 
         self.hint_var = tk.StringVar(value="값 선택 → 위/아래 이동 → [현재 순서를 기준으로 설정]")
         ttk.Label(right, textvariable=self.hint_var, foreground="#555555", wraplength=480).grid(
@@ -743,6 +767,11 @@ class ReviewDialog:
             return
         choices, current = column_choices(self.results, self.template, self.current_result_index,
                                           self.current_detection_index)
+        try:
+            others = len(matching_unassigned(self.results, self.template, self.current_result_index,
+                                             self.current_detection_index))
+        except Exception:
+            others = 0
         dialog = MeasurementEditDialog(
             self.window,
             title="측정값 수정",
@@ -752,6 +781,7 @@ class ReviewDialog:
             allow_blank=True,
             columns=[label for _key, label in choices],
             column=current,
+            others=others,
         )
         if dialog.result is None:
             return
@@ -770,6 +800,14 @@ class ReviewDialog:
         detection.included = True
         mark_duplicate_point_names(self._current_result())
         self._apply_group_order(detection)
+        if getattr(dialog, "apply_all", False) and chosen != UNASSIGNED:
+            index = self.current_result_index
+            j = next((n for n, d in enumerate(self.results[index].detections) if d is detection), None)
+            applied, skipped, unsure = apply_column_like(self.results, self.template, index,
+                                                         [] if j is None else [j])
+            self.hint_var.set(f"나머지 이미지의 같은 순서 값 {len(applied)}개에도 ‘{chosen}’ 열을 적용했습니다."
+                              + (f" 그 열에 들어가지 못한 {skipped}개는 그대로 두었습니다." if skipped else "")
+                              + (f" {UNSURE_PLACE.format(n=unsure)}" if unsure else ""))
         self._refresh_detection_tree()
         self._refresh_image_tree()
         self._draw_preview()
@@ -937,6 +975,30 @@ class ReviewDialog:
             parent=self.window,
         )
         self.hint_var.set("기준 순서를 적용했습니다. [검토 완료] 후 [기준 순서 저장]으로 다시 사용할 수 있습니다.")
+
+    def _set_column_template(self) -> None:
+        """149-1: every used reading of this image that has an Excel column gives it to the readings at the same place
+        (same kind, same order) in the other images that have no column yet — never to a placed reading."""
+        result = self._current_result()
+        if result is None:
+            return
+        index = self.current_result_index
+        applied, skipped, unsure = apply_column_like(self.results, self.template, index,
+                                                     range(len(result.detections)))
+        self._refresh_image_tree()
+        self._show_result(index)
+        self._update_summary()
+        if not applied and not skipped and not unsure:
+            text = ("다른 이미지에 같은 순서의 열 미배정 값이 없습니다.\n"
+                    "열이 정해진 이미지(이미지 목록 상태가 ‘열 미배정’이 아닌 것)를 고른 뒤 누르세요.")
+        else:
+            images = len({i for i, _j, _l in applied})
+            text = (f"{result.path.name}의 Excel 열 배정을 기준으로 다른 이미지 {images}장의 열 미배정 값 "
+                    f"{len(applied)}개에 같은 순서의 열을 정했습니다."
+                    + (f"\n그 열에 들어가지 못한 {skipped}개는 그대로 두었습니다 ([값 수정]에서 확인)." if skipped else "")
+                    + (f"\n{UNSURE_PLACE.format(n=unsure)}" if unsure else ""))
+        messagebox.showinfo("열 배정 기준 설정", text, parent=self.window)
+        self.hint_var.set(text.splitlines()[0])
 
     def _update_summary(self) -> None:
         selected = [result for result in self.results if result.selected]

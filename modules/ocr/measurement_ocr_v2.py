@@ -2549,6 +2549,88 @@ def column_choices(results: Sequence[ImageScanResult], template: MeasurementTemp
     return same, current
 
 
+def _kind_in_order(result: ImageScanResult, group: str) -> list:
+    """Every value of that kind in the image — used or not (사용 안 함 too) — in the order the review screen shows."""
+    return sorted((d for d in result.detections if d.group_key == group),
+                  key=lambda item: (item.order, item.box.y, item.box.x))
+
+
+def _same_place(result: ImageScanResult, detection: MeasurementDetection):
+    """(kind, place among all the image's values of that kind, how many values of that kind) — a value set to
+    사용 안 함 keeps its place, so the values after it do not slide up into its column (Dot #155)."""
+    same = _kind_in_order(result, detection.group_key)
+    return detection.group_key, next((k for k, d in enumerate(same) if d is detection), None), len(same)
+
+
+def matching_unassigned(results: Sequence[ImageScanResult], template: MeasurementTemplate | None, i: int, j: int,
+                        where: dict | None = None, unsure: list | None = None) -> list:
+    """The other images' readings at the same place as reading (i, j) — same kind, same place in the image's order
+    (the order [현재 순서를 기준으로 설정] uses) — that go in no Excel column now: [(image index, detection index)].
+    The place counts every value of the kind, used or not: when the other image's value at that place is
+    사용 안 함, nothing there gets the column.  When the other image has a different number of values of that
+    kind (one missed or deleted), which value is the same point cannot be told — its column-less values are
+    left as they are and, when `unsure` is given, listed there."""
+    if where is None:
+        where = excel_columns(results, template)
+    source = results[i]
+    if not (0 <= j < len(source.detections)):
+        return []
+    group, k, count = _same_place(source, source.detections[j])
+    if k is None:
+        return []
+    out = []
+    for i2, other in enumerate(results):
+        if i2 == i or not other.selected or other.error:
+            continue
+        same = _kind_in_order(other, group)
+        index = {id(d): n for n, d in enumerate(other.detections)}
+        if len(same) != count:
+            if unsure is not None:
+                unsure.extend((i2, index[id(d)]) for d in same if where.get((i2, index[id(d)])) == UNASSIGNED)
+            continue
+        j2 = index[id(same[k])]            # a value set to 사용 안 함 there is not exported (''): left alone
+        if where.get((i2, j2)) == UNASSIGNED:
+            out.append((i2, j2))
+    return out
+
+
+def apply_column_like(results: Sequence[ImageScanResult], template: MeasurementTemplate | None, i: int,
+                      js: Sequence[int]):
+    """149-1: the Excel column of reading(s) (i, j) given at once to the readings at the same place in the other
+    images that go in no column (matching_unassigned).  Kept like a column chosen in [수정] (user_column), checked by
+    the export's own rule afterwards: a reading that does not land in that column is put back as it was.
+    Returns ([(image index, detection index, column label)] applied, number not applied, number left column-less
+    because the same point could not be told — the other image has a different number of values of that kind)."""
+    copies = copy.deepcopy(list(results))
+    columns = {c.key: c for c in assign_export_columns(copies, template)}
+    where = excel_columns(results, template)
+    planned, before, unsure = [], {}, []
+    for j in js:
+        key = copies[i].detections[j].column_key if 0 <= j < len(copies[i].detections) else ""
+        column = columns.get(key) if key else None
+        if column is None or where.get((i, j)) in ("", UNASSIGNED):
+            continue
+        token = user_column_token(column)
+        for i2, j2 in matching_unassigned(results, template, i, j, where, unsure):
+            if (i2, j2) in before:
+                continue
+            detection = results[i2].detections[j2]
+            before[(i2, j2)] = detection.user_column
+            detection.user_column = token
+            planned.append((i2, j2, column.label))
+    skipped = 0
+    for _round in range(3):          # a reading put back may free a column for another: check until nothing changes
+        after = excel_columns(results, template)
+        missed = [p for p in planned if after.get(p[:2]) != p[2]]
+        if not missed:
+            break
+        for i2, j2, _label in missed:
+            results[i2].detections[j2].user_column = before[(i2, j2)]
+        planned = [p for p in planned if p not in missed]
+        skipped += len(missed)
+    return planned, skipped, len(set(unsure) - set(before))
+
+
 def unassigned_counts(results: Sequence[ImageScanResult], template: MeasurementTemplate | None = None) -> dict:
     """{image index: number of readings that will go in no Excel column} — only images that have any."""
     out: dict[int, int] = {}
