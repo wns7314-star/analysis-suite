@@ -329,6 +329,8 @@ class PairMeasureFits157(unittest.TestCase):
         return line.winfo_children()
 
     def test_default_window_shows_three_rows_full_buttons_and_both_pictures(self):
+        if self.root.winfo_screenwidth()<1320 or self.root.winfo_screenheight()<850:
+            self.skipTest('화면이 1320×850보다 작음 (CI 가상 화면) — 아래 높이별 검사가 같은 순서를 확인')
         self.assertEqual((self.root.winfo_width(),self.root.winfo_height()),(1320,850))
         self.assertGreaterEqual(self.rows_in_sight(),3)
         for b in self.buttons():
@@ -345,16 +347,24 @@ class PairMeasureFits157(unittest.TestCase):
                    if p.views[name].canvas.type(i)=='text']
             self.assertIn(p.model[side+'_label'],texts,name)
 
-    def test_smaller_window_gives_table_rows_to_the_pictures_and_takes_them_back(self):
-        """1366×768(노트북): 표가 행을 내주어(최소 1행) 그림이 남고, 버튼은 그대로 — 창을 다시 키우면 3행으로."""
-        self.size('1366x768')
-        self.assertGreaterEqual(self.p.views['ma'].canvas.winfo_height(),60)
-        self.assertGreaterEqual(self.rows_in_sight(),1)
-        for b in self.buttons():
-            self.assertGreaterEqual(b.winfo_height(),b.winfo_reqheight(),b.cget('text'))
-        self.size('1320x850')
-        self.assertGreaterEqual(self.rows_in_sight(),3)
-        self.assertGreaterEqual(self.p.views['ma'].canvas.winfo_height(),80)
+    def test_at_any_height_buttons_and_pictures_first_the_table_gives_up_rows(self):
+        """화면 크기와 상관없이 칸 높이만 바꿔 봄: 칸이 원하는 높이면 표 3행 · 버튼 제 높이 · 그림 80 px 이상.
+        칸이 낮아지면(작은 창) 표만 행을 내주고 버튼·그림은 그대로 (수정 전: 그림이 먼저 자리 잡아 표 0행·버튼 눌림)."""
+        p=self.p
+        box=p.measure_box
+        box.pack_forget()
+        full=box.winfo_reqheight()
+        seen=[]
+        for h in (full,full-60,full-110):
+            box.place(x=0,y=0,width=440,height=h);self.settle()
+            for b in self.buttons():
+                self.assertGreaterEqual(b.winfo_height(),b.winfo_reqheight(),(h,b.cget('text')))
+            for name in ('ma','mb'):
+                self.assertTrue(p.views[name].canvas.winfo_ismapped(),(h,name))
+                self.assertGreaterEqual(p.views[name].canvas.winfo_height(),80,(h,name))
+            seen.append(self.rows_in_sight())
+        self.assertGreaterEqual(seen[0],3,seen)
+        self.assertLess(seen[-1],seen[0],seen)
 
 
 class OverlayPairRules(unittest.TestCase):

@@ -41,12 +41,10 @@ def old_group_entries(project):
     return []
 
 
-# 피클 #157: the right 직접 측정 pane at the default window 1320×850 — pictures 110 px high (they grow with the window,
-# and get smaller first when it is small), the table keeps at least 3 rows (both grow with the window)
-MEASURE_HEIGHT = 110
+# 피클 #157: the right 직접 측정 pane at the default window 1320×850 — the pictures ask for 80 px (and grow with the
+# window), the table for 3 rows; in a smaller window the table gives up rows first
+MEASURE_HEIGHT = 80
 TABLE_ROWS = 3
-MEASURE_MIN = 80        # a smaller window takes table rows before the pictures go below this
-
 
 class View:
     """A canvas that draws a picture in A's coordinates with the shared zoom/position."""
@@ -201,43 +199,42 @@ class PairPanel:
         steps = ttk.Label(box, textvariable=self.steps, foreground=theme.INK)
         steps.pack(anchor='w', fill='x')
         steps.bind('<Configure>', lambda e: steps.configure(wraplength=max(e.width - 4, 200)))
-        # 피클 #157: at the default window (1320×850) the table showed 0 rows and the buttons were squashed — pack
-        # gives space in packing order and takes it back from the last packed first.  So the buttons, the table
-        # (at least 3 rows) and the lines above it are packed first (from the bottom), and the two pictures last:
-        # they take what is left and are the ones that get smaller when the window is small.
+        # 피클 #157: at the default window (1320×850) the table showed 0 rows and the buttons were squashed.  pack
+        # gives space in packing order and takes it back from the last packed first, so the order here is the
+        # priority: buttons → the two pictures (MEASURE_HEIGHT each, never squeezed out) → 방향 line → file lines →
+        # the table last (the one that gets fewer rows in a small window).  Extra height goes to pictures and table.
         line = ttk.Frame(box)
         line.pack(side='bottom', fill='x', pady=(4, 0))
         ttk.Button(line, text='선택 삭제', command=self.remove).pack(side='left')
         ttk.Button(line, text='찍던 점 취소', command=self.cancel_points).pack(side='left', padx=4)
         ttk.Button(line, text='두 행 짝짓기', command=self.pair_rows).pack(side='left')
         ttk.Button(line, text='짝 풀기', command=self.unpair_rows).pack(side='left', padx=(4, 0))
-        self.table = ttk.Treeview(box, columns=('axis', 'a', 'b', 'diff', 'pct', 'why'), height=TABLE_ROWS,
-                                  selectmode='extended')
-        for c, t, w in (('#0', '#', 30), ('axis', '방향', 56), ('a', '정상 A', 72), ('b', '불량 B', 72),
-                        ('diff', '차이 B−A', 64), ('pct', '변화율', 58), ('why', '짝·비교 불가 사유', 220)):
-            self.table.heading(c, text=t)
-            self.table.column(c, width=w, minwidth=28, anchor='center', stretch=False)
-        self.table.pack(side='bottom', fill='both', expand=True, pady=(4, 0))
-        info = ttk.Frame(box)
-        info.pack(side='bottom', fill='x')
-        for s_ in ('a', 'b'):     # one line each (no wrapping): the table below needs the height
-            ttk.Label(info, textvariable=self.info[s_], foreground=theme.MUTED,
-                      font=(theme.font_family(parent), 8)).pack(anchor='w')
-        line = ttk.Frame(box)
-        line.pack(side='bottom', fill='x', pady=(4, 0))
-        ttk.Label(line, text='방향').pack(side='left')
-        ttk.Combobox(line, textvariable=self.axis, values=AXES, state='readonly', width=6).pack(side='left', padx=4)
-        ttk.Button(line, text='맞춤', command=lambda: self.fit('measure')).pack(side='left', padx=(4, 0))
-        ttk.Button(line, text='직접 측정 기록 가져오기', command=self.import_records).pack(side='right')
         pane = ttk.Frame(box)
-        pane.pack(side='top', fill='both', expand=True, pady=(4, 0))
+        pane.pack(side='top', fill='both', expand=True, pady=(2, 0))
         pane.columnconfigure(0, weight=1, uniform='measure')
         pane.columnconfigure(1, weight=1, uniform='measure')
         pane.rowconfigure(0, weight=1)
         for col, name in enumerate(('ma', 'mb')):
             self.views[name] = View(self, pane, name, 'measure', height=MEASURE_HEIGHT, width=160)
             self.views[name].canvas.grid(row=0, column=col, sticky='nsew', padx=(0, 2) if col == 0 else (2, 0))
-        box.bind('<Configure>', lambda _e: self.after_fit(), add='+')
+        line = ttk.Frame(box)
+        line.pack(side='top', fill='x', pady=(2, 0))
+        ttk.Label(line, text='방향').pack(side='left')
+        ttk.Combobox(line, textvariable=self.axis, values=AXES, state='readonly', width=6).pack(side='left', padx=4)
+        ttk.Button(line, text='맞춤', command=lambda: self.fit('measure')).pack(side='left', padx=(4, 0))
+        ttk.Button(line, text='직접 측정 기록 가져오기', command=self.import_records).pack(side='right')
+        info = ttk.Frame(box)
+        info.pack(side='top', fill='x')
+        for s_ in ('a', 'b'):     # one line each (no wrapping): the table below needs the height
+            ttk.Label(info, textvariable=self.info[s_], foreground=theme.MUTED,
+                      font=(theme.font_family(parent), 8)).pack(anchor='w')
+        self.table = ttk.Treeview(box, columns=('axis', 'a', 'b', 'diff', 'pct', 'why'), height=TABLE_ROWS,
+                                  selectmode='extended')
+        for c, t, w in (('#0', '#', 30), ('axis', '방향', 56), ('a', '정상 A', 72), ('b', '불량 B', 72),
+                        ('diff', '차이 B−A', 64), ('pct', '변화율', 58), ('why', '짝·비교 불가 사유', 220)):
+            self.table.heading(c, text=t)
+            self.table.column(c, width=w, minwidth=28, anchor='center', stretch=False)
+        self.table.pack(side='top', fill='both', expand=True, pady=(2, 0))
         self.table.tag_configure('big', foreground=theme.RED, background=theme.RED_SOFT)
         self.table.bind('<<TreeviewSelect>>', lambda _e: self.repaint())
         self.mode_changed()
@@ -745,39 +742,6 @@ class PairPanel:
                              else f"{self.model['a_label']}와 {self.model['b_label']} 값을 비교했습니다."))
         self.refresh()
         self.keep_status = False
-
-    def after_fit(self):
-        """After the window's new size is laid out."""
-        self.measure_box.after_idle(self.fit_table_rows)
-
-    def fit_table_rows(self):
-        """A window smaller than the default (1366×768 laptop): the table gives up rows (down to 1) so the two
-        pictures keep MEASURE_MIN px; it takes them back (up to TABLE_ROWS) when the window grows (피클 #157).
-        Worked out from the box's height and what the other lines ask for — not from the pictures' height, which
-        moves with the table and would make the two chase each other."""
-        box, table = self.measure_box, self.table
-        if not box.winfo_ismapped():
-            return
-
-        def pady(w):
-            v = w.pack_info().get('pady', 0)
-            v = [v] if isinstance(v, (int, str)) else list(v)
-            return sum(int(x) for x in v) * (2 if len(v) == 1 else 1)
-        try:
-            step = int(ttk.Style(table).lookup('Treeview', 'rowheight') or 0) or 30
-        except (tk.TclError, ValueError):
-            step = 30
-        rows = int(table.cget('height'))
-        slaves = box.pack_slaves()
-        asked = sum(w.winfo_reqheight() + pady(w) for w in slaves)
-        frame = box.winfo_reqheight() - asked                  # the box's own title and padding
-        header = table.winfo_reqheight() - rows * step
-        pane = next((w for w in slaves if self.views['ma'].canvas in w.winfo_children()), None)
-        others = sum(w.winfo_reqheight() + pady(w) for w in slaves if w is not table and w is not pane)
-        room = box.winfo_height() - frame - others - pady(table) - header - MEASURE_MIN - (pady(pane) if pane else 0)
-        want = max(1, min(TABLE_ROWS, room // step))
-        if want != rows:
-            table.configure(height=want)
 
     def step_text(self):
         """Where the user is in one measurement, said as the next thing to do (149-2: ‘how do I use this?’)."""
