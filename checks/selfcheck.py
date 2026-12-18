@@ -1298,7 +1298,7 @@ class Acceptance(unittest.TestCase):
             self.assertEqual(post('history'),[])
 
 
-from test_comparison import ComparisonMath, OverlayComparison, OverlayPairRules
+from test_comparison import ComparisonMath, OverlayComparison, OverlayPairRules, PairMeasurePane149, PairMeasureFits157
 from test_metrology import MetrologyGeometry, MetrologyWorkflow, GreenMarkerCalibration, SourceProtection
 from test_data_accuracy import (SameNameImages, EDSColumnsAndReports, SixteenBitImages,
                                 OutputsKeepEarlierFiles, StandaloneOCRExcel,
@@ -1306,7 +1306,7 @@ from test_data_accuracy import (SameNameImages, EDSColumnsAndReports, SixteenBit
 from test_ux_p0 import PairDefaults, InstrumentLabels, ExternalResults, OcrTableLayouts  # noqa: E402
 # 단계 8: 측정 데이터 분석·여러 장 비교 엔진 전용 검사(test_judgement·test_data_analysis 등)는 엔진과 함께 삭제
 # 2026-12-14 회사 PC 테스트 후기 버그 수정: Excel 열 · 소수점 · EDS 저장/이력 · 도움말
-from test_pc_bugfixes import ExcelColumns, DecimalPoint, SaveWhere, HistoryOpens, GuideWording  # noqa: E402
+from test_pc_bugfixes import ExcelColumns, DecimalPoint, SaveWhere, HistoryOpens, GuideWording, ColumnBatch149, WorkFolder149  # noqa: E402
 from test_tool_restructure import MenuRestructure, TagRules, ReviewScreenTags, TagsSavedAndRestored, PairScreenTidy, \
     ComparisonTable, ComparisonScreen, ReviewListFits, \
     CriteriaJudgement, CriteriaMemory, CriteriaScreen, ComparisonExcel, ComparisonRecord, RecordFollowsTheExcel, HubComparisonTable, OnePageSummary, OnePageMemos, OnePageButton, ReportTableSection, RegionRules, RegionEdge, RegionScreen, RegionGuide, SideBySideFont, CleanupStage8

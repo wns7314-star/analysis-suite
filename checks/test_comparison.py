@@ -287,6 +287,76 @@ class PairMeasurePane149(unittest.TestCase):
         self.assertIn('직접 측정',text)
 
 
+class PairMeasureFits157(unittest.TestCase):
+    """피클 #157 (bdf87d9 차단): 허브 기본 창 1320×850에서 오른쪽 직접 측정 칸 아래 표가 0행, 아래 버튼 4개가 눌려 글자가
+    잘림 — 측정을 해도 결과를 볼 수 없음.  수정: 버튼·표(3행 이상)·줄을 먼저 자리 잡고 두 그림이 남는 높이를 씀."""
+
+    def setUp(self):
+        self.tmp=tempfile.TemporaryDirectory()
+        t=self.tmp.name
+        self.project=Project.create(t,'오른쪽 측정 크기')
+        a,b=OverlayComparison.pictures(None,t)
+        self.project.add_inputs([a,b])
+        self.root=tk.Tk()
+        self.hub=Hub(self.root,t)
+        self.size('1320x850')
+        self.hub.tool_tree.selection_set('comparison');self.root.update()
+        app=self.hub.active.app;app.show_pair();self.root.update()
+        self.p=app.pair
+        for i in range(5):
+            self.p.table.insert('','end',iid=f'r{i}',text=str(i+1),values=('세로','100','110','+10','+10.0%',''))
+        self.settle()
+
+    def tearDown(self):
+        with patch('tkinter.messagebox.askyesno',return_value=True):self.hub.request_close()
+        self.tmp.cleanup()
+
+    def size(self,g):
+        self.root.geometry(g+'+0+0');self.settle()
+
+    def settle(self):
+        for _ in range(4):
+            self.root.update_idletasks();self.root.update()
+
+    def rows_in_sight(self):
+        t=self.p.table
+        return sum(1 for i in range(5) if t.bbox(f'r{i}') and sum(t.bbox(f'r{i}')[1::2])<=t.winfo_height())
+
+    def buttons(self):
+        line=next(w for w in self.p.measure_box.pack_slaves()
+                  if w.winfo_children() and all(c.winfo_class()=='TButton' for c in w.winfo_children())
+                  and '선택 삭제' in [c.cget('text') for c in w.winfo_children()])
+        return line.winfo_children()
+
+    def test_default_window_shows_three_rows_full_buttons_and_both_pictures(self):
+        self.assertEqual((self.root.winfo_width(),self.root.winfo_height()),(1320,850))
+        self.assertGreaterEqual(self.rows_in_sight(),3)
+        for b in self.buttons():
+            self.assertGreaterEqual(b.winfo_height(),b.winfo_reqheight(),b.cget('text'))
+        for name in ('ma','mb'):
+            self.assertTrue(self.p.views[name].canvas.winfo_ismapped(),name)
+            self.assertGreaterEqual(self.p.views[name].canvas.winfo_height(),80,name)
+
+    def test_picture_names_sit_on_the_pictures(self):
+        """그림 위 이름 줄을 없애고(높이 확보) 이름은 그림 왼쪽 위에 — A·B 어느 칸인지 그대로 보임."""
+        p=self.p
+        for name,side in (('ma','a'),('mb','b')):
+            texts=[p.views[name].canvas.itemcget(i,'text') for i in p.views[name].canvas.find_all()
+                   if p.views[name].canvas.type(i)=='text']
+            self.assertIn(p.model[side+'_label'],texts,name)
+
+    def test_smaller_window_gives_table_rows_to_the_pictures_and_takes_them_back(self):
+        """1366×768(노트북): 표가 행을 내주어(최소 1행) 그림이 남고, 버튼은 그대로 — 창을 다시 키우면 3행으로."""
+        self.size('1366x768')
+        self.assertGreaterEqual(self.p.views['ma'].canvas.winfo_height(),60)
+        self.assertGreaterEqual(self.rows_in_sight(),1)
+        for b in self.buttons():
+            self.assertGreaterEqual(b.winfo_height(),b.winfo_reqheight(),b.cget('text'))
+        self.size('1320x850')
+        self.assertGreaterEqual(self.rows_in_sight(),3)
+        self.assertGreaterEqual(self.p.views['ma'].canvas.winfo_height(),80)
+
+
 class OverlayPairRules(unittest.TestCase):
     """두 장 겹쳐 비교: A·B 각자의 방향·축척으로 값을 구하고, 같은 양일 때만 차이를 냄.
     화면 표·CSV·JSON·보고서 표가 같은 판단을 보임."""

@@ -46,6 +46,10 @@ from measurement_ocr_v2 import (
 )
 from PIL import Image, ImageOps, ImageTk
 
+# Dot #155: a value whose same point cannot be told is left column-less — said so, with why
+UNSURE_PLACE = ("같은 측정점인지 확인할 수 없는 열 미배정 값 {n}개는 그대로 두었습니다 "
+                "(그 이미지의 같은 종류 값 개수가 기준과 다름 — 빠지거나 지운 값이 있음 · [값 수정]에서 열을 골라 주세요).")
+
 import image_tags
 
 
@@ -799,9 +803,11 @@ class ReviewDialog:
         if getattr(dialog, "apply_all", False) and chosen != UNASSIGNED:
             index = self.current_result_index
             j = next((n for n, d in enumerate(self.results[index].detections) if d is detection), None)
-            applied, skipped = apply_column_like(self.results, self.template, index, [] if j is None else [j])
+            applied, skipped, unsure = apply_column_like(self.results, self.template, index,
+                                                         [] if j is None else [j])
             self.hint_var.set(f"나머지 이미지의 같은 순서 값 {len(applied)}개에도 ‘{chosen}’ 열을 적용했습니다."
-                              + (f" 그 열에 들어가지 못한 {skipped}개는 그대로 두었습니다." if skipped else ""))
+                              + (f" 그 열에 들어가지 못한 {skipped}개는 그대로 두었습니다." if skipped else "")
+                              + (f" {UNSURE_PLACE.format(n=unsure)}" if unsure else ""))
         self._refresh_detection_tree()
         self._refresh_image_tree()
         self._draw_preview()
@@ -977,18 +983,20 @@ class ReviewDialog:
         if result is None:
             return
         index = self.current_result_index
-        applied, skipped = apply_column_like(self.results, self.template, index, range(len(result.detections)))
+        applied, skipped, unsure = apply_column_like(self.results, self.template, index,
+                                                     range(len(result.detections)))
         self._refresh_image_tree()
         self._show_result(index)
         self._update_summary()
-        if not applied and not skipped:
+        if not applied and not skipped and not unsure:
             text = ("다른 이미지에 같은 순서의 열 미배정 값이 없습니다.\n"
                     "열이 정해진 이미지(이미지 목록 상태가 ‘열 미배정’이 아닌 것)를 고른 뒤 누르세요.")
         else:
             images = len({i for i, _j, _l in applied})
             text = (f"{result.path.name}의 Excel 열 배정을 기준으로 다른 이미지 {images}장의 열 미배정 값 "
                     f"{len(applied)}개에 같은 순서의 열을 정했습니다."
-                    + (f"\n그 열에 들어가지 못한 {skipped}개는 그대로 두었습니다 ([값 수정]에서 확인)." if skipped else ""))
+                    + (f"\n그 열에 들어가지 못한 {skipped}개는 그대로 두었습니다 ([값 수정]에서 확인)." if skipped else "")
+                    + (f"\n{UNSURE_PLACE.format(n=unsure)}" if unsure else ""))
         messagebox.showinfo("열 배정 기준 설정", text, parent=self.window)
         self.hint_var.set(text.splitlines()[0])
 

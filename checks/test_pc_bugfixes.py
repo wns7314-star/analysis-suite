@@ -534,6 +534,9 @@ if __name__ == "__main__":
     unittest.main()
 
 
+FAR = "위치 확인 필요"
+
+
 class ColumnBatch149(unittest.TestCase):
     """뮤즈 149-1 (쥬드님 실사용): 열 미배정 값의 Excel 열을 한 장에서 정하면 나머지 이미지의 같은 순서 값에도 한꺼번에 —
     ‘현재 순서를 기준으로 설정’처럼.  수정 전: 이미지마다 값마다 [수정]에서 하나씩 골라야 했음."""
@@ -557,8 +560,8 @@ class ColumnBatch149(unittest.TestCase):
             self.assertEqual(matching_unassigned(results, None, 1, 0), [(2, 0)])
             choices, _ = column_choices(results, None, 1, 0)
             results[1].detections[0].user_column = dict((l, k) for k, l in choices)["높이 1"]
-            applied, skipped = apply_column_like(results, None, 1, [0])
-            self.assertEqual((applied, skipped), ([(2, 0, "높이 1")], 0))
+            applied, skipped, unsure = apply_column_like(results, None, 1, [0])
+            self.assertEqual((applied, skipped, unsure), ([(2, 0, "높이 1")], 0, 0))
             where = excel_columns(results, None)
             self.assertEqual([where[(i, 0)] for i in range(3)], ["높이 1"] * 3)
             self.assertEqual([where[(2, j)] for j in (1, 2)], [UNASSIGNED] * 2)
@@ -569,8 +572,8 @@ class ColumnBatch149(unittest.TestCase):
         with tempfile.TemporaryDirectory() as d:
             d = Path(d)
             results = self.three(d)
-            applied, skipped = apply_column_like(results, None, 0, range(3))
-            self.assertEqual((len(applied), skipped), (6, 0))
+            applied, skipped, unsure = apply_column_like(results, None, 0, range(3))
+            self.assertEqual((len(applied), skipped, unsure), (6, 0, 0))
             self.assertEqual(unassigned_counts(results, None), {})
             export_excel(results, d / "측정.xlsx")
             heads, rows, _ = sheet_rows(d / "측정.xlsx")
@@ -580,19 +583,139 @@ class ColumnBatch149(unittest.TestCase):
                 self.assertEqual([rows[name][h] for h in heights], values, name)
 
     def test_placed_values_and_left_out_images_are_not_touched(self):
-        """이미 열이 있는 값·사용 안 함 이미지·사용 안 함 값은 바꾸지 않음."""
+        """이미 열이 있는 값·사용 안 함 이미지·사용 안 함 값은 바꾸지 않음. 사용 안 함 값은 자리를 지켜 다음 값이 그 열로
+        밀려 올라가지 않음 (Dot #155: 수정 전 B의 3번째 값 313이 ‘높이 2’로 확정 저장)."""
         from measurement_ocr_v2 import apply_column_like, excel_columns
         with tempfile.TemporaryDirectory() as d:
             results = self.three(Path(d))
             results[2].selected = False
             results[1].detections[1].included = False
-            applied, _ = apply_column_like(results, None, 0, range(3))
-            self.assertEqual(sorted((i, j) for i, j, _l in applied), [(1, 0), (1, 2)])   # B's 2nd value is left out:
-            self.assertEqual(results[1].detections[1].user_column, "")                 # B's next used value is 3rd
+            applied, _, unsure = apply_column_like(results, None, 0, range(3))
+            self.assertEqual(sorted(applied), [(1, 0, "높이 1"), (1, 2, "높이 3")])
+            self.assertEqual(unsure, 0)
+            self.assertEqual(results[1].detections[1].user_column, "")
             self.assertTrue(all(not d_.user_column for d_ in results[2].detections))
             self.assertTrue(all(not d_.user_column for d_ in results[0].detections))
             where = excel_columns(results, None)
-            self.assertEqual(where[(1, 2)], "높이 2")
+            self.assertEqual((where[(1, 0)], where[(1, 1)], where[(1, 2)]), ("높이 1", "", "높이 3"))
+
+    def saved(self, d, results):
+        """Excel로 저장 후 다시 열어: ({파일명: [높이 1·2·3 칸]}, [평균 행의 높이 1·2·3 칸]).  평균 칸: 열 자리가 기준과
+        멀리 떨어진 값(이 사례의 B·C — 그래서 처음에 열 미배정)이 있는 열은 기존 규칙대로 ‘위치 확인 필요’로 평균을 내지
+        않음 — 높이 2는 B가 비어 A 값만이라 평균이 나옴."""
+        from measurement_ocr_v2 import export_excel
+        from openpyxl import load_workbook
+        out = d / "측정.xlsx"
+        export_excel(results, out)
+        heads, rows, _ = sheet_rows(out)
+        heights = [h for h in heads if h and h.startswith("높이")]
+        self.assertEqual(heights, ["높이 1 (nm)", "높이 2 (nm)", "높이 3 (nm)"], heads)
+        sheet = load_workbook(out, data_only=True)["측정 데이터"]   # the average formulas' saved values
+        average = next(r for r in sheet.iter_rows(min_row=2, values_only=True) if r[0] == "평균")
+        return ({name: [row[h] for h in heights] for name, row in rows.items()},
+                [average[heads.index(h)] for h in heights])
+
+    def excluded_b(self, d):
+        """Dot #155 재현: A 101/202/303, B 111/212/313 nm (C 없음). B의 212만 사용 안 함."""
+        results = self.three(d)[:2]
+        results[1].detections[1].included = False
+        return results
+
+    def test_dot155_left_out_point_keeps_its_column_empty_in_the_saved_excel(self):
+        """함수 진입점: A 열 배정 기준 일괄 지정 → 저장·재개봉 B = [111, 빈칸, 313] (수정 전 [111, 313, 빈칸]),
+        평균: 높이 2는 A 하나뿐이라 202 (수정 전: 313이 들어가 평균이 어긋남)."""
+        from measurement_ocr_v2 import apply_column_like
+        with tempfile.TemporaryDirectory() as d:
+            d = Path(d)
+            results = self.excluded_b(d)
+            applied, skipped, unsure = apply_column_like(results, None, 0, range(3))
+            self.assertEqual((sorted(applied), skipped, unsure), ([(1, 0, "높이 1"), (1, 2, "높이 3")], 0, 0))
+            cells, average = self.saved(d, results)
+            self.assertEqual(cells["A.png"], [101, 202, 303])
+            self.assertEqual(cells["B.png"], [111, None, 313])
+            self.assertEqual(average, [FAR, 202, FAR])
+
+    def test_dot155_button_entry_point_same_columns(self):
+        """[현재 이미지 열 배정을 기준으로 설정] 진입점도 같은 결과 — 저장 Excel 열·평균까지."""
+        import tkinter as tk
+        import display_measurement_automator_v2 as ui
+        from unittest import mock
+        with tempfile.TemporaryDirectory() as d:
+            d = Path(d)
+            results = self.excluded_b(d)
+            root = tk.Tk()
+            root.withdraw()
+            try:
+                app = self.review(root, results, 0)
+                with mock.patch.object(ui.messagebox, "showinfo") as info:
+                    app._set_column_template()
+                self.assertIn("2개", info.call_args[0][1])
+            finally:
+                root.destroy()
+            cells, average = self.saved(d, results)
+            self.assertEqual(cells["B.png"], [111, None, 313])
+            self.assertEqual(average, [FAR, 202, FAR])
+
+    def test_dot155_edit_window_entry_point_does_not_fill_the_left_out_place(self):
+        """[값 수정] 창 진입점: B를 기준으로, B에서 사용 안 함인 자리(높이 2)는 C에 적용될 때 C의 2번째 값으로만 감.
+        반대로 C의 2번째 값에 열을 정해 적용하면 B의 사용 안 함 자리엔 아무것도 안 들어가고 B의 313도 그대로 미배정."""
+        import tkinter as tk
+        import display_measurement_automator_v2 as ui
+        from measurement_ocr_v2 import excel_columns, UNASSIGNED
+        from unittest import mock
+
+        class Fake:
+            def __init__(self, parent, **kw):
+                self.result = (kw["point_name"], kw["value"], kw["unit"])
+                self.column, self.apply_all = "높이 2", True
+        with tempfile.TemporaryDirectory() as d:
+            d = Path(d)
+            results = self.three(d)
+            results[1].detections[1].included = False
+            root = tk.Tk()
+            root.withdraw()
+            try:
+                app = self.review(root, results, 2)
+                app.current_detection_index = 1
+                with mock.patch.object(ui, "MeasurementEditDialog", Fake):
+                    app._edit_detection()
+            finally:
+                root.destroy()
+            where = excel_columns(results, None)
+            self.assertEqual((where[(2, 1)], where[(1, 1)], where[(1, 2)]), ("높이 2", "", UNASSIGNED))
+            cells, _ = self.saved(d, results)
+            self.assertIsNone(cells["B.png"][1])
+            self.assertEqual(cells["C.png"][1], 222)
+
+    def test_dot155_missing_value_cannot_be_matched_and_stays_unassigned(self):
+        """누락: B에서 212가 아예 안 읽혀(또는 지워) 같은 종류 값이 2개뿐 → 어느 값이 같은 점인지 알 수 없어 B는 그대로
+        미배정(검토·평균 제외), 그 개수를 알림. 개수가 같은 C는 정상 적용."""
+        import tkinter as tk
+        import display_measurement_automator_v2 as ui
+        from measurement_ocr_v2 import excel_columns, unassigned_counts, UNASSIGNED
+        from unittest import mock
+        with tempfile.TemporaryDirectory() as d:
+            d = Path(d)
+            results = self.three(d)
+            del results[1].detections[1]
+            root = tk.Tk()
+            root.withdraw()
+            try:
+                app = self.review(root, results, 0)
+                with mock.patch.object(ui.messagebox, "showinfo") as info:
+                    app._set_column_template()
+                text = info.call_args[0][1]
+            finally:
+                root.destroy()
+            self.assertEqual(unassigned_counts(results, None), {1: 2})
+            self.assertIn("확인할 수 없는 열 미배정 값 2개", text)
+            self.assertIn("3개", text)
+            where = excel_columns(results, None)
+            self.assertEqual([where[(1, j)] for j in range(2)], [UNASSIGNED] * 2)
+            cells, average = self.saved(d, results)
+            self.assertEqual(cells["B.png"], [None, None, None])
+            self.assertEqual(cells["C.png"], [121, 222, 323])
+            self.assertEqual(average, [FAR] * 3)
 
     def test_a_value_that_does_not_land_is_put_back(self):
         """적용 뒤 Excel 규칙으로 다시 확인: 그 열에 못 들어가는 값은 원래대로 되돌리고 건수로 알림."""
@@ -611,7 +734,7 @@ class ColumnBatch149(unittest.TestCase):
                     out[(2, 0)] = UNASSIGNED
                 return out
             with mock.patch.object(m, "excel_columns", stubborn):
-                applied, skipped = apply_column_like(results, None, 0, range(3))
+                applied, skipped, _ = apply_column_like(results, None, 0, range(3))
             self.assertEqual(skipped, 1)
             self.assertNotIn((2, 0), [(i, j) for i, j, _l in applied])
             self.assertEqual(results[2].detections[0].user_column, "")
