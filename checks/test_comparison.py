@@ -289,48 +289,60 @@ class PairMeasurePane149(unittest.TestCase):
 
 class PairMeasurePaneFits(unittest.TestCase):
     """피클 #157 (뮤즈 158): 허브 기본 창 1320×850에서 오른쪽 직접 측정 칸 아래 표가 0행·하단 버튼이 눌려 결과를 볼 수 없었음.
-    기본 창에서도 표 3행 이상이 보이고, 하단 버튼 4개가 제 높이로 보여야 함."""
+    허브 기본 창에서 비교 화면이 받는 자리(1040×620)에 같은 화면을 올려, 화면 해상도와 상관없이 확인:
+    표 3행 이상, 하단 버튼 4개 제 높이, A·B 그림 칸 80px 이상, 안내 줄 한 줄. 더 작은 자리에서도 그림 칸은 보임."""
 
-    def check(self, size, one_line_steps=False):
+    AREA = (1040, 620)          # the comparison body in the hub at its default 1320×850 (measured)
+
+    def panel(self, width, height):
+        import pair_panel
+        tmp=tempfile.TemporaryDirectory();self.addCleanup(tmp.cleanup)
+        project=Project.create(tmp.name,'기본 창')
+        a,b=OverlayComparison.pictures(None,tmp.name)
+        project.add_inputs([a,b])
+        from suite import theme
+        root=tk.Tk();self.addCleanup(root.destroy)
+        theme.apply(root)                 # the hub's look: 30 px table rows, its fonts
+        root.geometry(f'{width + 20}x{height + 20}')
+        frame=tk.Frame(root,width=width,height=height)
+        frame.pack_propagate(False)
+        frame.pack(anchor='nw')
+        p=pair_panel.PairPanel(frame,project);self.addCleanup(p.close)
+        for n in range(1,6):
+            p.table.insert('','end',iid=str(900+n),text=str(n),values=('세로','1','2','1','+1%',''))
+        root.update_idletasks();root.update()
+        return p
+
+    def buttons(self, p):
         from tkinter import ttk
-        with tempfile.TemporaryDirectory() as t:
-            project=Project.create(t,'기본 창')
-            a,b=OverlayComparison.pictures(None,t)
-            project.add_inputs([a,b])
-            root=tk.Tk();root.geometry(size)
-            hub=Hub(root,t)
-            try:
-                hub.tool_tree.selection_set('comparison');root.update()
-                app=hub.active.app;app.show_pair();root.update()
-                p=app.pair
-                for n in range(1,6):
-                    p.table.insert('','end',iid=str(900+n),text=str(n),values=('세로','1','2','1','+1%',''))
-                root.update_idletasks();root.update()
-                height=p.table.winfo_height()
-                shown=[i for i in ('901','902','903') if p.table.bbox(i) and sum(p.table.bbox(i)[1::2])<=height]
-                self.assertEqual(len(shown),3,(size,height,[p.table.bbox(i) for i in ('901','902','903')]))
-                buttons=[w for line in p.measure_box.winfo_children() if isinstance(line,ttk.Frame)
-                         for w in line.winfo_children() if isinstance(w,ttk.Button)
-                         and w.cget('text') in ('선택 삭제','찍던 점 취소','두 행 짝짓기','짝 풀기')]
-                self.assertEqual(len(buttons),4)
-                for w in buttons:
-                    self.assertGreaterEqual(w.winfo_height(),w.winfo_reqheight(),(size,w.cget('text')))
-                for name in ('ma','mb'):            # the two pictures stay usable
-                    self.assertGreaterEqual(p.views[name].canvas.winfo_height(),80,(size,name))
-                if one_line_steps:
-                    label=next(w for w in p.measure_box.winfo_children()
-                               if isinstance(w,ttk.Label) and str(w.cget('textvariable'))==str(p.steps))
-                    self.assertLessEqual(label.winfo_height(),label.winfo_reqheight())
-                    self.assertLess(label.winfo_height(),36,p.steps.get())
-            finally:
-                with patch('tkinter.messagebox.askyesno',return_value=True):hub.request_close()
+        return [w for line in p.measure_box.winfo_children() if isinstance(line,ttk.Frame)
+                for w in line.winfo_children() if isinstance(w,ttk.Button)
+                and w.cget('text') in ('선택 삭제','찍던 점 취소','두 행 짝짓기','짝 풀기')]
 
     def test_default_hub_window_1320x850(self):
-        self.check('1320x850')
+        from tkinter import ttk
+        p=self.panel(*self.AREA)
+        height=p.table.winfo_height()
+        shown=[i for i in ('901','902','903') if p.table.bbox(i) and sum(p.table.bbox(i)[1::2])<=height]
+        self.assertEqual(len(shown),3,(height,[p.table.bbox(i) for i in ('901','902','903')]))
+        buttons=self.buttons(p)
+        self.assertEqual(len(buttons),4)
+        for w in buttons:
+            self.assertGreaterEqual(w.winfo_height(),w.winfo_reqheight(),w.cget('text'))
+        for name in ('ma','mb'):
+            self.assertGreaterEqual(p.views[name].canvas.winfo_height(),80,name)
+        label=next(w for w in p.measure_box.winfo_children()
+                   if isinstance(w,ttk.Label) and str(w.cget('textvariable'))==str(p.steps))
+        self.assertLess(label.winfo_height(),36,p.steps.get())          # one line
 
-    def test_steps_line_is_one_line_in_the_default_window(self):
-        """안내 줄은 기본 창에서 한 줄 (두 줄이면 그림 칸이 줄어 측정점을 찍기 어려움)."""
-        self.check('1320x850', one_line_steps=True)
+    def test_a_smaller_area_still_shows_the_pictures_and_buttons(self):
+        """작은 화면(허브가 1000×688로 줄어든 경우의 자리 약 780×440): 그림 칸과 하단 버튼은 남음."""
+        p=self.panel(780,440)
+        for name in ('ma','mb'):
+            self.assertTrue(p.views[name].canvas.winfo_ismapped(),name)
+            self.assertGreaterEqual(p.views[name].canvas.winfo_height(),80,name)
+        for w in self.buttons(p):
+            self.assertGreaterEqual(w.winfo_height(),w.winfo_reqheight(),w.cget('text'))
 
 
 class OverlayPairRules(unittest.TestCase):
