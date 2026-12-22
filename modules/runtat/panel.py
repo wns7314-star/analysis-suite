@@ -16,7 +16,9 @@ import mes_reader as M
 import preview
 import runtat_load as L
 import runtat_view as V
+import runtat_report as R
 from runtat_mapping import MappingPage
+from runtat_report_page import ReportPage
 from runtat_store import Store
 from suite import theme
 
@@ -86,6 +88,8 @@ class RunTat:
             unsaved_label.configure(wraplength=max(300, event.width - 190))
         self.page.bind("<Configure>", wrap)
         self.mapping = self.mapping_source = None
+        self.report = None                  # 열려 있는 보고용 1장 화면
+        self.report_words = None            # (내용 번호, 다듬은 문구): 돌아갔다 다시 열어도 남게
         self._start_page(family)
         self._main_page(family)
         for widget in (self.start, self.tree):
@@ -122,6 +126,8 @@ class RunTat:
         tk.Label(page, textvariable=self.headline, bg=theme.PAPER, fg=theme.INK, anchor="w", font=(family, 14, "bold")).grid(row=0, column=0, sticky="ew")
         line = ttk.Frame(page)
         line.grid(row=1, column=0, sticky="ew", pady=(0, 4))
+        self.report_button = ttk.Button(line, text="보고용 1장", command=self.open_report, padding=(8, 1))
+        self.report_button.pack(side="right", padx=(8, 0))
         self.find = tk.StringVar(page)
         ttk.Entry(line, textvariable=self.find, width=14).pack(side="right")
         ttk.Label(line, text="LOT 찾기").pack(side="right", padx=(8, 4))
@@ -195,7 +201,7 @@ class RunTat:
         """시작 · 열 맞추기 · 본 화면 중 하나."""
         for w in (self.start, self.main):
             w.grid_remove()
-        now = self.mapping.frame if self.mapping else self.main if self.view else self.start
+        now = self.mapping.frame if self.mapping else self.report.frame if self.report else self.main if self.view else self.start
         now.grid(row=0, column=0, sticky="nsew")
         if now is self.start:
             last = self.store.last_file()
@@ -208,9 +214,10 @@ class RunTat:
         self._enable()
 
     def _enable(self):
+        aside = self.mapping or self.report
         for name in ("다시 읽기", "기준 시각", "원본 표 보기"):
-            self.buttons[name].configure(state="normal" if self.view and not self.mapping else "disabled")
-        self.buttons["열 맞추기"].configure(state="normal" if self.view and not self.mapping and self.view.source.kind != "예제" else "disabled")
+            self.buttons[name].configure(state="normal" if self.view and not aside else "disabled")
+        self.buttons["열 맞추기"].configure(state="normal" if self.view and not aside and self.view.source.kind != "예제" else "disabled")
 
     def warn(self, text=""):
         self.message.set(text)
@@ -314,6 +321,8 @@ class RunTat:
             self.warn()
             if self.mapping:
                 self.close_mapping()
+            if self.report:
+                self.close_report()
             fresh = not self.view or (self.view.source.kind, self.view.source.path) != (source.kind, source.path)
             self.show(answer, fresh)
             return
@@ -332,7 +341,11 @@ class RunTat:
 
     def _watch(self):
         """열어 둔 파일이 다시 저장되면(또는 날짜가 바뀌면) 다시 읽음."""
-        if not self.worker and not self.mapping and self.view and self.page.winfo_ismapped():
+        if self.report:                                 # 보고용 1장은 연 때의 내용으로 고정: 다시 읽지 않고 알리기만
+            now = L.signature(self.view.source.path) if self.view.source.kind == "파일" else None
+            if now and now not in (self.view.signature, self.failed) and not self.message.get():
+                self.warn("원본 파일이 다시 저장됐어요. 이 보고용 1장은 그 전 내용이에요. [← 돌아가기]를 누르면 새로 읽어요.")
+        elif not self.worker and not self.mapping and self.view and self.page.winfo_ismapped():
             view = self.view
             if view.source.kind == "파일":
                 now = L.signature(view.source.path)
@@ -364,7 +377,7 @@ class RunTat:
             self.find.set("")
         self.headline.set(V.headline(self.rows))
         for i, (b, (name, groups, _)) in enumerate(zip(self.chips, V.CHIPS)):
-            b.configure(text=f"{name}\n{sum(r.group in groups for r in self.rows)}")
+            b.configure(text=f"{name}\n{V.count(self.rows, groups)}")
         self._show_state()
         self.show_page()
         self.fill(keep)
@@ -408,13 +421,10 @@ class RunTat:
         if keep is None and (row := self.selected()):
             keep = V.identity(row)
         words = M.key(self.find.get())
-        groups = V.CHIPS[self.chip][1]
         ref = self.view.result.ref
         self.tree.delete(*self.tree.get_children())
         self.shown, chosen = {}, None
-        for rank, row in enumerate(self.rows, 1):
-            if (words not in M.key(row.lot.lot)) if words else (row.group not in groups):    # 찾기는 모든 LOT에서
-                continue
+        for rank, row in V.pick(self.rows, self.chip, self.find.get()):
             item = self.tree.insert("", "end", text=f"{rank}. {row.lot.lot or '(번호 없음)'}", tags=(V.COLOR.get(row.group, "plain"),),
                                     values=(V.kind(row), V.verdict(row), V.spent(row), V.finish(row, ref), self.line(row)))
             self.shown[item] = row
@@ -555,6 +565,8 @@ class RunTat:
         self.save_note()
         if self.mapping:
             self.mapping.frame.destroy()
+        if self.report:
+            self.close_report()
         source = source or self.view.source
         self.mapping_source = source
         ref = self.view.ref if self.view and self.view.source is source else None
@@ -570,6 +582,27 @@ class RunTat:
             self.mapping = None
         self.warn()
         self._show_state()
+        self.show_page()
+
+    # ── 보고용 1장 ─────────────────────────────────────────────────────────────────────────────────
+    def open_report(self):
+        """지금 화면의 기준 시각 · 보기 · 숫자로 고정한 한 장."""
+        if self.worker:                                 # 곧 바뀔 내용으로 만들지 않는다
+            self.warn("파일을 읽는 중이에요. 다 읽은 뒤에 다시 눌러 주세요.")
+            return
+        self.save_note()
+        report = R.build(self.view, self.rows, self.chip, self.find.get(), self.note_text)
+        kept = self.report_words
+        words = kept[1] if kept and kept[0] == report.code else R.first_words(report)
+        self.report = ReportPage(self.deck, report, words, lambda: self.project.output_dir("runtat"), self.close_report)
+        self.warn()
+        self.show_page()
+
+    def close_report(self):
+        self.report_words = self.report.report.code, self.report.words()
+        self.report.close()
+        self.report = None
+        self.warn()
         self.show_page()
 
     # ── 허브 연결 ──────────────────────────────────────────────────────────────────────────────────
@@ -596,6 +629,8 @@ class RunTat:
         if not self.save_note() and not self.discard:
             messagebox.showwarning("메모", f"메모를 저장하지 못했어요. 필요하면 복사해 두세요.\n\n{self._draft_words()}", parent=self.page)
         self.closed = True
+        if self.report:
+            self.report.close()
         for timer in self.timers.values():
             self.page.after_cancel(timer)
         if self.worker:

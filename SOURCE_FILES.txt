@@ -106,6 +106,8 @@ modules/runtat/panel.py
 modules/runtat/preview.py
 modules/runtat/runtat_load.py
 modules/runtat/runtat_mapping.py
+modules/runtat/runtat_report.py
+modules/runtat/runtat_report_page.py
 modules/runtat/runtat_store.py
 modules/runtat/runtat_view.py
 modules/runtat/tat_calc.py

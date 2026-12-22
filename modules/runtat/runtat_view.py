@@ -18,6 +18,16 @@ def ordered(rows):
     return sorted(rows, key=lambda r: ORDER.index(r.group))             # 같은 묶음 안의 순서는 유지됨
 
 
+def count(rows, groups):
+    return sum(r.group in groups for r in rows)
+
+
+def pick(rows, chip, find=""):
+    """화면 표에 보일 [(순위, Row)].  찾는 글이 있으면 묶음과 상관없이 모든 LOT에서 찾는다.  보고용 1장도 이것을 쓴다."""
+    words, groups = M.key(find), CHIPS[chip][1]
+    return [(rank, r) for rank, r in enumerate(rows, 1) if (words in M.key(r.lot.lot) if words else r.group in groups)]
+
+
 def identity(row):
     """다시 읽은 뒤에도 같은 LOT을 찾는 값."""
     lot = row.lot

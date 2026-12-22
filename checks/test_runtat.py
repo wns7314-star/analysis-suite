@@ -19,6 +19,7 @@ from openpyxl import load_workbook  # noqa: E402
 
 import mes_reader as M  # noqa: E402
 import runtat_load as L  # noqa: E402
+import runtat_report as R  # noqa: E402
 import runtat_store as S  # noqa: E402
 import runtat_view as V  # noqa: E402
 
@@ -401,6 +402,94 @@ class RunTatPaste(Base):
         for bad in (b"<Workbook", b"<!DOCTYPE a><a/>", head + tail, "   \t \r\n"):
             with self.subTest(bad), self.assertRaises(L.PasteError):
                 L.pasted_book(bad, [])
+
+
+class RunTatReport(Base):
+    """단계 4: 보고용 1장.  화면과 같은 LOT · 같은 글, 고정된 조건, 다시 만들면 같은 그림."""
+    def report(self, chip=0, find="", path=None, ref=REF, note=lambda r: ""):
+        view = self.load(path or self.book(), ref)
+        return R.build(view, V.ordered(view.rows), chip, find, note)
+
+    def test_urgent_lots_first_with_the_words_of_the_screen(self):
+        r = self.report()
+        self.assertEqual([(i.rank, i.lot, i.verdict, i.spent, i.finish, i.days, i.goal, i.ahead) for i in r.items], [
+            (1, "GK007", "3일 넘음", "13일 / 10일", "12-21 (16일째)", 13, 10, 16),
+            (2, "GK017", "6일 넘을 듯", "9일 / 10일", "12-25 (16일째)", 9, 10, 16),
+            (3, "GK006", "4일 넘을 듯", "8일 / 10일", "12-24 (14일째)", 8, 10, 14),
+            (4, "GK009", "4일 넘을 듯", "5일 / 8일", "12-25 (12일째)", 5, 8, 12),
+            (5, "GK020", "2.5일 넘을 듯", "6일 / 7.5일", "12-22 (10일째)", 6, 7.5, 10),
+            (6, "GK018", "확인 필요", "계산 안 함", "계산 안 함", None, None, None),
+            (7, "GK022", "확인 필요", "계산 안 함", "계산 안 함", None, None, None)])
+        self.assertEqual([(n, c) for n, c, _ in r.counts],
+                         [("챙길 LOT", 7), ("목표 넘음", 1), ("넘을 것 같음", 4), ("확인 필요", 2), ("판정 못 함", 3), ("목표 안", 5), ("투입 전", 1), ("완성", 6), ("전체", 22)])
+        words = R.text(r, R.first_words(r))
+        self.assertIn("1. GK007 (FM-D1 · 신뢰성평가) — 3일 넘음 · 13일 / 10일 · 예상 완성 12-21 (16일째) · 2100 끝낸 뒤 5일째", words)
+        self.assertIn("비교한 LOT 2건뿐", words)
+        self.assertIn(f"기준 시각 2026-12-18 08:00 · 보기: 챙길 LOT · 원본: 일정.xlsx · 내용 번호 {r.code}", words)
+
+    def test_the_same_input_time_and_filter_give_the_same_page(self):
+        first, again = self.report(), self.report(path=self.book("다른 이름.xlsx"))
+        self.assertEqual(first.code, again.code)
+        same = self.report()
+        self.assertEqual(first, same)
+        self.assertEqual(R.png(R.draw(first, R.first_words(first))[0]), R.png(R.draw(same, R.first_words(same))[0]))
+
+        def goal(wb):
+            ws = wb["TAT"]
+            c = next(c for row in ws.iter_rows() for c in row if c.value == 10)
+            c.value = 11
+        others = [self.report(chip=8), self.report(find="GK00"), self.report(ref=datetime(2026, 12, 18, 8, 1)), self.report(path=self.book("목표.xlsx", goal))]
+        self.assertEqual(len({first.code, *(o.code for o in others)}), 5)
+
+    def test_a_filter_never_hides_that_urgent_lots_exist(self):
+        r = self.report(chip=5)
+        self.assertEqual((r.shown, len(r.items), r.hidden, r.counts[1][:2]), ("목표 안", 5, 7, ("목표 넘음", 1)))
+        self.assertIn("챙길 LOT 7건은 이 보기에 없어요", R.text(r, R.first_words(r)))
+        r = self.report(find=" gk00 7")
+        self.assertEqual((r.shown, [i.lot for i in r.items], r.hidden), ('LOT 찾기 "gk00 7"', ["GK007"], 6))
+
+    def test_lots_that_do_not_fit_are_counted(self):
+        words = R.text(r := self.report(chip=8), R.first_words(r))
+        self.assertIn("외 10건은 넣지 못했어요 (목표 안 4 · 투입 전 1 · 완성 5)", words)
+        self.assertEqual(sum(line[:1].isdigit() for line in words.splitlines()), R.MOST)
+
+    def test_file_problems_and_notes(self):
+        def change(wb):
+            wb["일정"].cell(2, 8).value = 900
+        r = self.report(path=self.book("투입 없음.xlsx", change), note=lambda r: "내부 메모")
+        self.assertTrue(r.problems[0].startswith("투입 공정 없음"))
+        self.assertIn("※ 투입 공정 없음", R.text(r, R.first_words(r)))
+        self.assertNotIn("내부 메모", R.text(r, R.first_words(r)))                 # 고르지 않으면 메모는 나가지 않음
+        self.assertIn("메모: 내부 메모", R.text(r, R.Words("", "", notes=True)))
+        self.assertNotEqual(R.draw(r, R.first_words(r))[0].tobytes(), R.draw(r, R.Words(R.TITLE, r.headline, notes=True))[0].tobytes())
+
+    def test_long_words_are_reported_as_cut_and_stay_on_the_page(self):
+        r = self.report(chip=8)
+        self.assertFalse(R.draw(r, R.first_words(r))[1])
+        image, cut = R.draw(r, R.Words("가" * 200, "나" * 300, "다 " * 900, True))
+        self.assertTrue(cut)
+        self.assertEqual(image.size, R.SIZE)
+        inside = image.crop((R.SIZE[0] - R.EDGE + 6, 0, *R.SIZE))
+        self.assertEqual(inside.getcolors(), [(inside.width * inside.height, (255, 255, 255))])      # 오른쪽 여백을 넘은 글 없음
+
+    def test_nothing_is_overlapped_by_the_label_after_a_bar(self):
+        """막대 끝 글이 오른쪽 '예상 완성' 칸을 가리지 않음 (긴 날수에서도)."""
+        from dataclasses import replace
+        r = self.report()
+        for days in (13, 1300):
+            items = tuple(replace(i, days=i.days and days, ahead=i.ahead and days + 300) for i in r.items)
+            page = R.draw(replace(r, items=items), R.first_words(r))[0]
+            gap = page.crop((R.EDGE + 1540 - 20, 560, R.EDGE + 1540 - 4, 1000)).getcolors()
+            self.assertLessEqual({c for _, c in gap}, {(255, 255, 255), (212, 211, 221)})
+
+    def test_saving_never_replaces_another_wording(self):
+        r = self.report()
+        one, two = (R.draw(r, R.Words("제목", h))[0] for h in ("하나", "둘"))
+        first = R.save(one, self.dir, r)
+        self.assertEqual(R.save(one, self.dir, r), first)
+        second = R.save(two, self.dir, r)
+        self.assertEqual((first.name, second.name), (f"TAT 보고_20261218_0800_{r.code}.png", f"TAT 보고_20261218_0800_{r.code} (2).png"))
+        self.assertEqual(first.read_bytes(), R.png(one))
 
 
 class RunTatScreen(Base):
@@ -813,6 +902,80 @@ class RunTatScreen(Base):
         self.assertTrue(opened.call_args[0][0].endswith("#H22"))
         self.assertIn('id="H22" class="err"', out.read_text("utf-8"))
         self.assertTrue(out.is_relative_to(self.project.folder))
+
+    def test_the_report_keeps_what_the_screen_showed(self):
+        path = self.book()
+        self.open(path)
+        self.app.choose(2)
+        self.app.report_button.invoke()
+        page = self.app.report
+        self.assertEqual([i.lot for i in page.report.items], self.lots())
+        self.assertEqual((page.report.shown, page.report.ref_text), ("넘을 것 같음", "기준 시각 2026-12-18 08:00"))
+        self.assertEqual(str(self.app.buttons["다시 읽기"].cget("state")), "disabled")
+        before = page.report
+
+        def later(wb):
+            wb["일정"].cell(5, 3).value = "GK999"
+        self.book(path.name, later)
+        self.until(lambda: "다시 저장됐어요" in self.app.message.get())
+        self.assertIs(page.report, before)                            # 연 때의 내용 그대로
+        self.assertIsNone(self.app.worker)
+        page.boxes[1].insert("1.0", "다듬은 글")
+        page.buttons["글 복사"].invoke()                                # 막 고친 글도 들어감
+        self.assertIn("다듬은 글", self.root.clipboard_get())
+        page.buttons["그림 저장"].invoke()
+        self.assertTrue(page.saved.is_relative_to(self.project.folder))
+        self.assertEqual(page.saved.read_bytes(), R.png(R.draw(before, page.words())[0]))
+        self.app.close_report()
+        self.app.open_report()
+        self.assertEqual(self.app.report.words().more, "다듬은 글")       # 같은 내용이면 다듬은 글이 남음
+        self.app.report.reset()
+        self.assertEqual(self.app.report.words(), R.first_words(before))
+        self.app.close_report()
+        self.until(lambda: any(r.lot.lot == "GK999" for r in self.app.rows))
+
+    def test_the_report_fits_small_windows_and_a_new_file_closes_it(self):
+        self.open(self.book())
+        self.app.open_report()
+        page = self.app.report
+        for size in ("1060x710", "1060x548", "740x510"):
+            self.root.geometry(size)
+            self.until(lambda: self.root.winfo_width() == int(size.split("x")[0]))
+            self.root.update()
+            with self.subTest(size):
+                for w in (*page.buttons.values(), *page.boxes, page.preview):
+                    self.assertTrue(w.winfo_ismapped())
+                    self.assertLessEqual(w.winfo_rootx() + w.winfo_width(), self.root.winfo_rootx() + self.root.winfo_width())
+                    self.assertLessEqual(w.winfo_rooty() + w.winfo_height(), self.root.winfo_rooty() + self.root.winfo_height())
+                self.assertGreater(page.photo.width(), 380)
+                self.assertLessEqual(page.photo.height(), page.preview.winfo_height())
+        self.open(self.book("새 파일.xlsx"))
+        self.assertIsNone(self.app.report)
+        self.assertTrue(self.app.main.winfo_ismapped())
+
+    def test_the_report_says_when_it_cannot_be_saved_or_copied(self):
+        self.open(self.book())
+        self.app.open_report()
+        page = self.app.report
+        with patch.object(R, "save", side_effect=PermissionError(13, "막힘")):
+            page.save()
+        self.assertIn("저장하지 못했어요 (막힘)", page.state.get())
+        self.assertEqual(str(page.buttons["저장한 그림 열기"].cget("state")), "disabled")
+        with patch.object(R, "copy_image", side_effect=OSError("막고 있어요")):
+            page.copy_image()
+        self.assertIn("막고 있어요", page.state.get())
+        page.boxes[0].insert("1.0", "긴 글 " * 200)
+        page.save()
+        self.assertIn("끝이 잘려", page.state.get())
+
+    @unittest.skipUnless(os.name == "nt", "Windows 클립보드")
+    def test_the_picture_reaches_the_windows_clipboard(self):
+        from PIL import ImageGrab
+        self.open(self.book())
+        self.app.open_report()
+        self.app.report.copy_image()
+        self.assertIn("복사했어요", self.app.report.state.get())
+        self.assertEqual(ImageGrab.grabclipboard().convert("RGB").tobytes(), self.app.report.image.tobytes())
 
     def test_reference_time_words(self):
         self.assertEqual(self.panel.parse_ref("2026-12-18"), date(2026, 12, 18))
