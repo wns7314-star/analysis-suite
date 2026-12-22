@@ -21,7 +21,7 @@ ALIASES = {"최초투입시간": ["최초투입일시", "최초투입일"], "조
            "상세목적": [], "PJT": ["프로젝트"], "모델코드": ["모델"], "현공정번호": ["현재공정번호"]}
 SHEET, TAT_SHEET = "일정", "TAT"
 HEADER_SEARCH_ROWS = 30
-DONE_NO = "95000"                                     # 이 공정이 진행되면 LOT 완성 (쥬드님 답변, 작업방 #197)
+START_NO, DONE_NO = "1000", "95000"                    # 투입일 = 1000 진행일, 완성 = 95000 진행 (쥬드님 확정, 작업방 #197~199)
 BLANK_MARKS = {"-", "–", "—"}
 ERROR, CHECK, INFO = "오류", "확인", "참고"          # 값을 못 씀 / 읽었지만 사람이 볼 것 / 알림
 
@@ -86,8 +86,8 @@ class Lot:
     first_in: datetime | None
     current: str
     dates: dict = field(default_factory=dict)       # {열 번호: datetime} 읽을 수 있고 기준 시각 이전인 진행일만
-    target: float | None = None
-    target_unit: str | None = None                  # TAT 시트에 단위가 적혀 있을 때만 ("일" / "시간")
+    target: float | None = None                     # 일
+    start: datetime | None = None                   # 투입일 = 1000 진행일 (최초투입시간 열과 다를 수 있음)
     rework: list = field(default_factory=list)      # 뒤 공정보다 늦게 끝난 앞 공정 (열 번호)
     stale: list = field(default_factory=list)       # 앞 공정 재진행보다 먼저 끝난 기록 (열 번호)
     repeated: list = field(default_factory=list)    # 같은 공정번호 열에 날짜가 두 번 이상 (열 번호)
@@ -375,8 +375,8 @@ def load_preset(book, path):
 
 
 # ── 읽기 · 검증 ───────────────────────────────────────────────────────────────────────────────────
-def is_done(process):
-    return key(process.no).lstrip("0") == DONE_NO
+def is_no(process, no):
+    return key(process.no).lstrip("0") == no
 
 
 def read_processes(s, layout, add):
@@ -402,7 +402,9 @@ def read_processes(s, layout, add):
         if same:
             add(row, c, CHECK, "같은 공정번호 열", f"{get_column_letter(same[0].col)}열과 공정번호가 같아요. 재작업은 같은 칸에 덮인다고 들어서, 왜 열이 둘인지 확인이 필요해요 (둘 다 읽음)", no)
         out.append(Process(c, no, name, layer))
-    if not any(is_done(p) for p in out):
+    if not any(is_no(p, START_NO) for p in out):
+        add(row, layout.process_start, ERROR, "투입 공정 없음", f"공정번호 {START_NO} 열이 없어서 투입일을 알 수 없어요. 모든 LOT의 TAT를 계산할 수 없어요")
+    if not any(is_no(p, DONE_NO) for p in out):
         add(row, layout.process_start, CHECK, "완성 공정 없음", f"공정번호 {DONE_NO} 열이 없어서 어느 LOT도 완성으로 보지 않았어요")
     numbers = [(p, int(p.no)) for p in out if p.no.isdigit()]
     for (_, a), (p, b) in zip(numbers, numbers[1:]):
@@ -416,7 +418,7 @@ def squash(v):
 
 
 def read_targets(book, layout, add):
-    """TAT 시트 → {정리한 키: (값, 단위, 행)}.  서로 다른 기준이 겹친 키는 값을 None으로 둔다."""
+    """TAT 시트 → {정리한 키: (일수, 행)}.  서로 다른 기준이 겹친 키는 값을 None으로 둔다."""
     s = book.sheet(layout.tat_sheet)
     if s is None:
         add(1, 1, ERROR, "TAT 시트 없음", f"'{layout.tat_sheet}' 시트가 없어서 목표를 못 읽었어요", sheet=layout.tat_sheet)
@@ -442,16 +444,18 @@ def read_targets(book, layout, add):
         elif not m or float(m[1]) <= 0:
             add(r, vc, ERROR, "TAT 기준이 숫자가 아님", f"'{name}'의 기준을 읽을 수 없어요", text(v), s.name)
         else:
-            unit = None if not m[2] else "일" if m[2][0] in "일dD" else "시간"
+            if m[2] and m[2][0] not in "일dD":
+                add(r, vc, ERROR, "TAT 기준 단위가 일이 아님", f"'{name}'의 기준이 시간으로 적혀 있어서 쓰지 않았어요. 일 단위로 적어 주세요", text(v), s.name)
+                continue
             k = squash(name)
             old = out.get(k)
             if old is None:
-                out[k] = (float(m[1]), unit, r)
-            elif old[:2] == (float(m[1]), unit):
-                add(r, kc, INFO, "같은 TAT 기준 반복", f"{old[2]}행과 같은 기준이에요", name, s.name)
+                out[k] = (float(m[1]), r)
+            elif old[0] == float(m[1]):
+                add(r, kc, INFO, "같은 TAT 기준 반복", f"{old[1]}행과 같은 기준이에요", name, s.name)
             else:
-                add(r, kc, ERROR, "TAT 기준이 서로 다름", f"{old[2]}행과 키는 같은데 기준이 달라서 이 목표는 쓰지 않아요", name, s.name)
-                out[k] = (None, None, old[2])
+                add(r, kc, ERROR, "TAT 기준이 서로 다름", f"{old[1]}행과 키는 같은데 기준이 달라서 이 목표는 쓰지 않아요", name, s.name)
+                out[k] = (None, old[1])
     if not out:
         add(1, kc, ERROR, "TAT 기준 없음", "TAT 시트에서 읽은 기준이 하나도 없어요", sheet=s.name)
     return out
@@ -496,16 +500,19 @@ def check_order(lot, processes, blank, unread, add):
 
     if lot.rework:
         c = lot.rework[0]
+        first = any(is_no(p, START_NO) and p.col in lot.rework for p in processes)
         why = "현공정번호와도 맞아요" if fits else "현공정번호로는 확인되지 않아요. 날짜 입력 오류일 수도 있어요"
+        why += f". {START_NO}번도 다시 진행돼서 원래 투입일이 덮였을 수 있어요" if first else ""
         add(lot.row, c, CHECK, "재작업 후보", f"{names(lot.rework)}의 진행일이 뒤 공정 {names(lot.stale)}보다 늦어요. {why}", show(lot.dates[c]))
     for c in lot.repeated:
         add(lot.row, c, CHECK, "같은 공정 두 번 진행", f"공정 {label[c]}에 진행일이 두 번 있어요 (재작업 후보)", show(lot.dates[c]))
     end = index[dated[-1]] if dated else 0
-    lot.gaps = [c for c in order[:end] if c not in lot.dates and c in blank and key(label[c]) not in visits]
+    lot.gaps = [c for c in order[:end] if c not in lot.dates and c in blank and key(label[c]) not in visits
+                and not is_no(processes[index[c]], START_NO)]
     if lot.gaps:                                                        # LOT마다 한 줄만 (공정이 많으면 목록이 묻히므로)
         few = names(lot.gaps[:5]) + (" 등" if len(lot.gaps) > 5 else "")
         add(lot.row, lot.gaps[0], INFO, "건너뛴 공정", f"뒤 공정이 진행돼서 비어 있는 {len(lot.gaps)}개 공정({few})은 건너뛴 것으로 봤어요")
-    finals = [p.col for p in processes if is_done(p) and p.col in lot.dates]
+    finals = [p.col for p in processes if is_no(p, DONE_NO) and p.col in lot.dates]
     if finals and finals[-1] not in lot.stale and lot.returning is None:
         lot.done = lot.dates[finals[-1]]
 
@@ -517,7 +524,7 @@ def attach_targets(lots, targets, add):
     for lot, k in named:
         pairs.setdefault(k, set()).add((key(lot.model), key(lot.purpose)))
     for lot, k in named:
-        value, unit, _ = targets.get(k, (None, None, 0))
+        value = targets.get(k, (None, 0))[0]
         if len(pairs[k]) > 1:
             add(lot, ERROR, "TAT 키가 겹침", "다른 모델코드 · 상세목적 조합과 이어 붙인 글자가 같아서 목표를 정할 수 없어요", lot.model + lot.purpose)
             lot.needs_check = True
@@ -525,7 +532,7 @@ def attach_targets(lots, targets, add):
             add(lot, CHECK, "TAT 기준 없음", f"TAT 시트에 쓸 수 있는 '{lot.model}{lot.purpose}' 기준이 없어요", lot.model)
             lot.needs_check = True
         else:
-            lot.target, lot.target_unit = value, unit
+            lot.target = value
 
 
 def read(book, layout, ref=None):
@@ -585,7 +592,7 @@ def read(book, layout, ref=None):
             if f == "현공정번호" and all(is_blank(v) for v in raw[len(F):]):
                 continue                                                # 아직 끝낸 공정이 없으면 비어 있는 게 맞음
             if not val[f] and F[f] not in no_result:
-                level = ERROR if f in ("최초투입시간", "조회대상 LOT", "모델코드") else CHECK
+                level = ERROR if f in ("조회대상 LOT", "모델코드") else CHECK
                 add(r, F[f], level, "빈 필수 칸" if level == ERROR else "빈 칸", f"{f} 칸이 비어 있어요")
 
         first = None
@@ -599,6 +606,10 @@ def read(book, layout, ref=None):
         lot = Lot(r, val["조회대상 LOT"], val["모델코드"], val["상세목적"], val["PJT"], first, val["현공정번호"])
 
         blank, unread = set(), set()
+        starts = [p.col for p in processes if is_no(p, START_NO)]
+        # 투입보다 빠른지 볼 기준: 최초투입시간과 1000 진행일 중 이른 쪽
+        begun = [w for w in (parse_date(s.get(r, c), book.epoch)[0] for c in starts) if w]
+        floor = min([first, *begun]) if first else None
         for p in processes:
             v = s.get(r, p.col)
             if is_blank(v):
@@ -615,9 +626,9 @@ def read(book, layout, ref=None):
             if when is None:
                 counts["오류"] += 1
                 add(r, p.col, ERROR, kind, FIX[kind], show(v))
-            elif first and before(when, first):
+            elif floor and before(when, floor):
                 counts["오류"] += 1
-                add(r, p.col, ERROR, "최초투입보다 빠른 날짜", f"최초투입({show(first)})보다 빨라서 쓰지 않았어요", show(v))
+                add(r, p.col, ERROR, "투입보다 빠른 날짜", f"투입({show(floor)})보다 빨라서 쓰지 않았어요", show(v))
             elif before(ref, when):
                 counts["기준 시각 뒤"] += 1
                 add(r, p.col, CHECK, "기준 시각 뒤 날짜", f"기준 시각({ref:%Y-%m-%d %H:%M}) 뒤라서 아직 진행 안 된 것으로 봤어요 (예정일인지 확인)", show(v))
@@ -628,6 +639,11 @@ def read(book, layout, ref=None):
                     add(r, p.col, INFO, kind, FIX[kind], show(v))
             if p.col not in lot.dates:
                 unread.add(p.col)
+            elif p.col in starts and first and before(when, first):
+                add(r, p.col, CHECK, "최초투입시간보다 빠른 투입일", f"최초투입시간({show(first)})보다 빨라요. TAT는 {START_NO}번 진행일로 계산해요", show(v))
+        lot.start = next((lot.dates[c] for c in starts if c in lot.dates), None)
+        if lot.dates and lot.start is None and starts and starts[0] in blank:
+            add(r, starts[0], ERROR, "투입일 없음", f"뒤 공정은 진행됐는데 {START_NO}번 진행일이 비어 있어서 TAT를 계산할 수 없어요")
 
         check_order(lot, processes, blank, unread | no_result,
                     lambda row, col, *rest: add(row, F["현공정번호"] if col is None else col, *rest))
@@ -642,8 +658,9 @@ def read(book, layout, ref=None):
                 add(r, F["조회대상 LOT"], INFO, "다른 모델의 같은 LOT", f"{others[0].row}행과 LOT 번호는 같지만 모델 · PJT가 달라서 따로 셌어요", lot.lot)
             others.append(lot)
         mine = [i for i in issues[start:] if i.row == r and i.sheet == s.name]
-        lot.unusable = any(i.level == ERROR for i in mine)
-        lot.needs_check |= any(i.level != INFO for i in mine)
+        # 최초투입시간 칸은 계산에 쓰지 않으므로 틀려도 계산은 가능
+        lot.unusable = any(i.level == ERROR and i.col != F["최초투입시간"] for i in mine) or bool(lot.dates and lot.start is None)
+        lot.needs_check |= lot.unusable or any(i.level != INFO for i in mine)
         lots.append(lot)
     attach_targets(lots, targets, lambda lot, *rest: add(lot.row, F["모델코드"], *rest))
     if hidden:

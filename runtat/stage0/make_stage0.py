@@ -55,7 +55,7 @@ def write_expected(path):
     wb = Workbook()
     wb.remove(wb.active)
     for title, note, header, rows in [
-        ("LOT별", "※ 손계산 기대값. ? = 계산하지 않음 (0 아님). TAT = 완성일 − 최초투입일, 경과 = 기준일 − 최초투입일 (달력 일수).",
+        ("LOT별", "※ 손계산 기대값. ? = 계산하지 않음 (0 아님). TAT = 완성일 − 투입일, 경과 = 기준일 − 투입일 (일, 투입일 0일). 투입일 = 1000 진행일.",
          S.LOT_FIELDS, S.EXPECTED_LOTS),
         ("요약", "※ 손계산 기대값.", ["항목", "기대값"], S.EXPECTED_SUMMARY),
         ("문제 목록", "※ 일정 시트에서 나와야 하는 문제 전부.", S.ISSUE_FIELDS, S.EXPECTED_ISSUES),

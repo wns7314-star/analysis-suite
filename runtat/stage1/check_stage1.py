@@ -43,8 +43,8 @@ def reader_row(lot, result):
     last = max(lot.dates, key=lambda c: (lot.dates[c].date(), order.index(c)), default=None)
     names = lambda cols: ", ".join(no[c] for c in cols) or None
     return {"행": lot.row, "조회대상 LOT": lot.lot, "모델코드": lot.model, "상세목적": lot.purpose, "PJT": lot.pjt,
-            "최초투입일": plain(lot.first_in), "현공정번호": lot.current or None, "진행 공정 수": len(lot.dates), "마지막 진행 공정": no.get(last),
-            "마지막 진행일": plain(lot.dates[last]) if last else None, "완성": "완성" if lot.done else "진행 중",
+            "최초투입일": plain(lot.first_in), "투입일": plain(lot.start), "현공정번호": lot.current or None, "진행 공정 수": len(lot.dates), "마지막 진행 공정": no.get(last),
+            "마지막 진행일": plain(lot.dates[last]) if last else None, "완성": "완성" if lot.done else "진행 중" if lot.dates else "투입 전",
             "완성일": plain(lot.done), "목표(일)": lot.target, "재작업 공정": names(lot.rework),
             "재작업 전 기록": names(lot.stale), "현공정 역행": no.get(lot.returning), "건너뛴 공정": names(lot.gaps),
             "사람 확인": "예" if lot.needs_check else None}
@@ -68,7 +68,8 @@ def sample_checks():
             ok(f"{w['행']}행 {f}", w[f] == v, f"기대 {w[f]!r}, 읽음 {v!r}")
     ok("계산 제외 LOT", [w["행"] for w in want if w["TAT·경과(일)"] == "?"] == [x.row for x in result.lots if x.unusable])
     summary = dict(expected["요약"])
-    for name, v in {"입력 행": result.input_rows, "중복 제외": result.duplicates, "LOT": len(result.lots),
+    for name, v in {"입력 행": result.input_rows, "중복 제외": result.duplicates, "LOT": len(result.lots), "완성": sum(bool(x.done) for x in result.lots),
+                    "투입 전": sum(not x.dates for x in result.lots),
                     "LOT 번호 종류": len({x.lot for x in result.lots}), "계산 제외": sum(x.unusable for x in result.lots),
                     "재작업 후보": sum(bool(x.rework) for x in result.lots), "현공정 역행": sum(x.returning is not None for x in result.lots),
                     "사람 확인": sum(x.needs_check for x in result.lots)}.items():
@@ -193,7 +194,7 @@ def variants(folder):
     # 날짜
     for v, kind in {"2026-13-01": "없는 날짜", "2026-02-30": "없는 날짜", "12/09/2026": "월·일 순서가 불분명한 날짜", "12월 9일": "연도 없는 날짜",
                     "완료": "날짜가 아닌 값", 15: "날짜가 아닌 값", True: "날짜가 아닌 값", "2027-01-02": "기준 시각 뒤 날짜",
-                    "20/12/26": "최초투입보다 빠른 날짜", "-": "빈칸 표시", "2026-12-13 13:05 AM": "없는 날짜", "2026-12-13 0:05 PM": "없는 날짜", "12/13 2:05 PM": "연도 없는 날짜"}.items():
+                    "20/12/26": "투입보다 빠른 날짜", "-": "빈칸 표시", "2026-12-13 13:05 AM": "없는 날짜", "2026-12-13 0:05 PM": "없는 날짜", "12/13 2:05 PM": "연도 없는 날짜"}.items():
         r = run(put(K7=v))
         ok(f"진행일 {v!r} → {kind}", has(r, kind, "K7") and 11 not in r.lots[2].dates)
     for v, want in {"2026-12-13": d(13), "2026-12-13 14:05": d(13, 14, 5), "2026. 12. 13.": d(13), "20261213": d(13), "26/12/13": d(13),
@@ -210,7 +211,24 @@ def variants(folder):
         ok(f"표시 형식 {shown}이어도 시각까지 그대로", r.lots[2].dates.get(11) == d(13, 14, 5, 9) and not has(r, "숫자로 저장된 날짜", "K7"))
     ok("미리보기에 보일 값은 초까지", (M.show(d(13, 14, 5, 9)), M.show(d(13))) == ("2026-12-13 14:05:09", "2026-12-13"))
     r = run(put(H5=d(1, 7)))
-    ok("같은 날 투입 시각보다 이른 시각은 오류", has(r, "최초투입보다 빠른 날짜", "H5"))
+    ok("1000 진행일이 최초투입시간보다 빨라도 투입일로 쓰고 알림", r.lots[0].start == d(1, 7) and not r.lots[0].unusable
+       and has(r, "최초투입시간보다 빠른 투입일", "H5"))
+    ok("같은 날 투입 시각보다 이른 시각은 오류", has(run(put(I7=d(10, 7))), "투입보다 빠른 날짜", "I7"))
+
+    # 투입일 = 1000 진행일
+    r = run(put(B7=d(8, 9)))
+    ok("최초투입시간과 1000 진행일이 다르면 1000", r.lots[2].start == load_workbook(SOURCE)["일정"]["H7"].value and not r.lots[2].needs_check)
+    r = run(put(B7="12/08"))
+    ok("최초투입시간을 못 읽어도 계산은 가능, 확인 필요", has(r, "연도 없는 날짜", "B7") and not r.lots[2].unusable and r.lots[2].needs_check)
+    r = run(put(H7=None))
+    ok("1000만 비면 투입일 없음 · 계산 제외", has(r, "투입일 없음", "H7") and r.lots[2].unusable and not r.lots[2].gaps)
+    r = run(put(H7=d(25)))
+    ok("1000이 기준 시각 뒤면 계산 제외", r.lots[2].start is None and r.lots[2].unusable and r.lots[2].needs_check)
+    r = run(put(H7=d(15, 9)))
+    ok("1000이 다시 진행되면 투입일이 덮였을 수 있다고 알림", any(i.cell == "H7" and "투입일이 덮였을" in i.message for i in r.issues))
+    r = run(put(H2=1001))
+    ok("1000 열이 없으면 오류 한 건, 진행된 LOT 모두 계산 제외", sum(i.kind == "투입 공정 없음" for i in r.issues) == 1 and not has(r, "투입일 없음")
+       and has(r, "투입 공정 없음", "H2") and all(x.unusable == bool(x.dates) for x in r.lots))
 
     # 재작업 · 순서
     r = run(put(K7=d(12)))
@@ -291,8 +309,7 @@ def variants(folder):
     ok("서로 다른 기준이 겹치면 목표를 쓰지 않음", has(r, "TAT 기준이 서로 다름", "B7") and r.lots[0].target is None)
     ok("숫자가 아닌 TAT 기준", has(run(tat(C4="미정")), "TAT 기준이 숫자가 아님", "C4"))
     r = run(tat(C3="240시간", C4="7일"))
-    ok("TAT 단위가 적혀 있으면 그대로 구분", (r.lots[0].target, r.lots[0].target_unit, r.lots[1].target_unit) == (240, "시간", "일"))
-    ok("단위가 없으면 추측하지 않음", base.lots[0].target_unit is None)
+    ok("TAT 기준은 일: 시간으로 적힌 기준은 쓰지 않고 알림", (r.lots[0].target, r.lots[1].target) == (None, 7) and has(r, "TAT 기준 단위가 일이 아님", "C3"))
     for order in ((("MA", "BC"), ("MAB", "C")), (("MAB", "C"), ("MA", "BC"))):
         def clash(wb):
             for x, (model, purpose) in zip((5, 6), order):
@@ -332,7 +349,7 @@ def variants(folder):
     limit, preview.ROW_LIMIT = preview.ROW_LIMIT, 3
     _, _, html = cli()
     preview.ROW_LIMIT = limit
-    ok("미리보기: 행이 넘치면 참고보다 오류 행을 먼저 보임", all(f'id="B{x}"' in html for x in (13, 14, 16)) and 'id="B6"' not in html)
+    ok("미리보기: 행이 넘치면 참고보다 오류 행을 먼저 보임", all(f'id="B{x}"' in html for x in (13, 14, 18)) and 'id="B6"' not in html)
 
     # 파일
     for name, data in {"a.xlsx": b"\xd0\xcf\x11\xe0" + b"0" * 600, "b.csv": b"a,b"}.items():
