@@ -18,6 +18,7 @@ thead th{background:#e4eee5;position:sticky;top:0;z-index:2}.grid tbody th{backg
 #issues td.msg{white-space:normal;min-width:320px}
 .err{background:#fbd9d5}.chk{background:#fdeebd}.inf{background:#dfeaf7}.tag{padding:1px 8px;border-radius:9px}
 a{color:#1761cc}td:target{outline:3px solid #1761cc;outline-offset:-3px}
+.grid td{scroll-margin:36px 8px 8px 60px}
 """
 
 
@@ -44,7 +45,8 @@ def result_html(book, result):
     cols = sorted({*lay.fields.values(), *range(lay.process_start, lay.process_end + 1)})
     data = sorted({r for r, c in s.cells if r >= lay.data_row and c in cols} | {r for r, _ in marks if r >= lay.data_row})
     flagged = [r for r in data if any((r, c) in marks for c in cols)]
-    if len(data) > ROW_LIMIT:                         # 문제 있는 행을 먼저 남김
+    if len(data) > ROW_LIMIT:                         # 심한 문제가 있는 행을 먼저 남김
+        flagged.sort(key=lambda r: min(rank[i.level] for c in cols for i in marks.get((r, c), [])))
         keep = set(flagged[:ROW_LIMIT])
         keep.update([r for r in data if r not in keep][:ROW_LIMIT - len(keep)])
         shown = sorted(keep)
@@ -65,7 +67,7 @@ def result_html(book, result):
         rows.append(f'<tr><td><span class="tag {CLASS[i.level]}">{i.level}</span></td><td>{escape(i.sheet)}</td><td>{link}</td><td>{escape(i.column)}</td>'
                     f"<td>{escape(i.kind)}</td><td>{escape(i.value)}</td><td class=msg>{escape(i.message)}</td></tr>")
     more = f'<p class="sub">문제 {len(ranked)}건 중 심한 순서로 {ISSUE_LIMIT}건만 보여요.</p>' if len(ranked) > ISSUE_LIMIT else ""
-    cut = f'<p class="sub">데이터 {len(data)}행 중 문제 있는 행을 먼저 골라 {len(shown)}행만 보여요.</p>' if len(shown) < len(data) else ""
+    cut = f'<p class="sub">데이터 {len(data)}행 중 심한 문제가 있는 행을 먼저 골라 {len(shown)}행만 보여요.</p>' if len(shown) < len(data) else ""
     mapping = " · ".join(f"{letter(lay.fields[f])} {escape(f)}" for f in FIELDS)
     grid = "".join(f"<tr><th>{r}</th>" + "".join(cell(r, c, s.head(r, c) if r < lay.data_row else s.get(r, c)) for c in cols) + "</tr>"
                    for r in [*range(lay.header_row, lay.header_row + 3), *shown])

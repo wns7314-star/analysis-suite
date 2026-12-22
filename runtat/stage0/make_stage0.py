@@ -35,7 +35,7 @@ def write_source(path):
                 continue
             cell = ws.cell(r, c, v)
             if hasattr(v, "year"):
-                cell.number_format = "yyyy-mm-dd hh:mm" if c == 2 else "yyyy-mm-dd"
+                cell.number_format = "m/d"                       # 실제 파일처럼: 값에는 시각까지 있고 화면에는 월/일만
     for c in range(2, 8 + len(S.PROCESSES)):
         ws.column_dimensions[get_column_letter(c)].width = 18 if c in (2, 14) else 13
     ws.column_dimensions["A"].width = 3

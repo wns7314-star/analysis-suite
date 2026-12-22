@@ -15,10 +15,10 @@ from openpyxl import load_workbook
 HERE = Path(__file__).resolve().parent
 SOURCE, EXPECTED = HERE / "가짜_MES_일정.xlsx", HERE / "기대값표.xlsx"
 LOT_FIELDS = ["행", "조회대상 LOT", "모델코드", "상세목적", "PJT", "최초투입일", "현공정번호", "진행 공정 수", "마지막 진행 공정",
-              "마지막 진행일", "완성", "완성일", "TAT·경과(일)", "목표(일)", "판정", "재작업 공정", "재작업 전 기록", "복귀 중 공정",
-              "중간 빈 공정", "사람 확인"]
+              "마지막 진행일", "완성", "완성일", "TAT·경과(일)", "목표(일)", "판정", "재작업 공정", "재작업 전 기록", "현공정 역행",
+              "건너뛴 공정", "사람 확인"]
 SUMMARY_FIELDS = ["입력 행", "중복 제외", "LOT", "LOT 번호 종류", "완성", "진행 중", "완성 중 목표 판정", "완성 초과", "완성 목표 미설정",
-                  "진행 중 경과 계산", "진행 중 초과", "계산 제외", "재작업 후보", "복귀 중 후보", "사람 확인"]
+                  "진행 중 경과 계산", "진행 중 초과", "계산 제외", "재작업 후보", "현공정 역행", "사람 확인"]
 SHEETS = {"LOT별": LOT_FIELDS, "요약": ["항목", "기대값"], "문제 목록": ["칸", "정도", "종류"], "기준": ["항목", "값"]}
 
 
@@ -43,14 +43,14 @@ def load_expected(path):
     return out
 
 
-def to_date(v):
-    """가짜 샘플에 쓰인 형식만 아는 가장 단순한 해석.  못 읽으면 None."""
+def to_when(v):
+    """가짜 샘플에 쓰인 형식만 아는 가장 단순한 해석.  못 읽으면 None.  글자 칸은 날짜만 (시각은 단계 1 검사가 따로 봄)."""
     if isinstance(v, datetime):
-        return v.date()
+        return v
     if isinstance(v, int):
-        return datetime.strptime(str(v), "%Y%m%d").date() if v > 10**7 else (datetime(1899, 12, 30) + timedelta(days=v)).date()
+        return datetime.strptime(str(v), "%Y%m%d") if v > 10**7 else datetime(1899, 12, 30) + timedelta(days=v)
     n = [int(x) for x in re.findall(r"\d+", v or "")]
-    return datetime(n[0] + (2000 if n[0] < 100 else 0), n[1], n[2]).date() if len(n) >= 3 else None
+    return datetime(n[0] + (2000 if n[0] < 100 else 0), n[1], n[2]) if len(n) >= 3 else None
 
 
 def reference(source, ref):
@@ -73,27 +73,33 @@ def reference(source, ref):
             continue
         seen.add(raw)
         first, lot, purpose, pjt, model, cur = raw[:6]
-        first, cur = to_date(first), str(cur)
+        first, cur = to_when(first), None if cur is None else str(cur)
         bad = first is None
         check = bad
         days = []
         for v in raw[6:]:
-            x = None if v is None else to_date(v)
-            if v is not None and (x is None or (first and x < first)):
+            x = None if v is None else to_when(v)
+            if v is not None and (x is None or (first and x.date() < first.date())):
                 bad = check = True
                 x = "bad"
-            elif x and x > ref.date():
+            elif x and x.date() > ref.date():
                 check, x = True, "later"
             days.append(x)
         good = [(i, x) for i, x in enumerate(days) if x and not isinstance(x, str)]
+        if any(x.time() == datetime.min.time() for _, x in good):       # 시각 없는 칸이 섞인 행은 날짜로만 비교
+            good = [(i, datetime(x.year, x.month, x.day)) for i, x in good]
         rework = [i for i, x in good if any(k > i and y < x for k, y in good)]
         stale = [i for i, x in good if any(k < i and y > x for k, y in good)]
         last = max(good, key=lambda p: (p[1], p[0])) if good else None
         gaps = [i for i, x in enumerate(days) if x is None and any(k > i for k, _ in good)]
         back = cur if cur in nos and last and nos.index(cur) < last[0] else None
-        done = bool(good) and good[-1][0] == len(nos) - 1 and last[0] == len(nos) - 1
+        end = nos.index("95000")
+        done = any(i == end for i, _ in good) and end not in stale and not back
+        unlike = cur != (nos[last[0]] if last else None) and not (cur in nos and isinstance(days[nos.index(cur)], str))
+        first, last = first and first.date(), last and (last[0], last[1].date())
+        done_day = dict(good)[end].date() if done else None
         target = targets.get(f"{model}{purpose}")
-        tat_days = "?" if bad else ((last[1] if done else ref.date()) - first).days
+        tat_days = "?" if bad else ((done_day if done else ref.date()) - first).days
         if bad:
             verdict = "확인 필요"
         elif target is None:
@@ -102,10 +108,10 @@ def reference(source, ref):
             verdict = "초과" if tat_days > target else "정상"
         else:
             verdict = "초과(진행 중)" if tat_days > target else "진행 중"
-        check = check or bool(rework or gaps or back) or target is None or cur not in nos
+        check = check or bool(rework or unlike) or target is None
         join = lambda idx: ", ".join(nos[i] for i in idx) or None
         lots.append([r, lot, model, purpose, pjt, first, cur, len(good), nos[last[0]] if last else None, last[1] if last else None,
-                     "완성" if done else "진행 중", last[1] if done else None, tat_days, target, verdict,
+                     "완성" if done else "진행 중", done_day, tat_days, target, verdict,
                      join(rework), join(stale), back, join(gaps), "예" if check else None])
     f = {n: i for i, n in enumerate(LOT_FIELDS)}
     count = lambda cond: sum(1 for x in lots if cond(x))
@@ -115,7 +121,7 @@ def reference(source, ref):
                count(lambda x: verdict(x) in ("정상", "초과")), count(lambda x: verdict(x) == "초과"),
                count(lambda x: done(x) and verdict(x) == "목표 미설정"), count(lambda x: not done(x) and calc(x)),
                count(lambda x: verdict(x) == "초과(진행 중)"), count(lambda x: not calc(x)), count(lambda x: x[f["재작업 공정"]]),
-               count(lambda x: x[f["복귀 중 공정"]]), count(lambda x: x[f["사람 확인"]])]
+               count(lambda x: x[f["현공정 역행"]]), count(lambda x: x[f["사람 확인"]])]
     return {"LOT별": lots, "요약": [list(p) for p in zip(SUMMARY_FIELDS, summary)]}
 
 

@@ -16,6 +16,7 @@ from openpyxl import Workbook, load_workbook
 HERE = Path(__file__).resolve().parent
 sys.path[:0] = [str(HERE), str(HERE.parent / "stage0")]
 import mes_reader as M
+import preview
 import read_mes
 from check_stage0 import EXPECTED, LOT_FIELDS, SOURCE, load_expected, plain
 
@@ -36,15 +37,16 @@ def d(day, *hm):
 
 
 def reader_row(lot, result):
-    """기대값표 LOT별의 항목 중 단계 1이 책임지는 값.  TAT · 판정 · 완성은 단계 2 몫이라 넣지 않는다."""
+    """기대값표 LOT별의 항목 중 단계 1이 책임지는 값.  TAT · 판정은 단계 2 몫이라 넣지 않는다."""
     no = {p.col: p.no for p in result.processes}
     order = list(no)
     last = max(lot.dates, key=lambda c: (lot.dates[c].date(), order.index(c)), default=None)
     names = lambda cols: ", ".join(no[c] for c in cols) or None
     return {"행": lot.row, "조회대상 LOT": lot.lot, "모델코드": lot.model, "상세목적": lot.purpose, "PJT": lot.pjt,
-            "최초투입일": plain(lot.first_in), "현공정번호": lot.current, "진행 공정 수": len(lot.dates), "마지막 진행 공정": no.get(last),
-            "마지막 진행일": plain(lot.dates[last]) if last else None, "목표(일)": lot.target, "재작업 공정": names(lot.rework),
-            "재작업 전 기록": names(lot.stale), "복귀 중 공정": no.get(lot.returning), "중간 빈 공정": names(lot.gaps),
+            "최초투입일": plain(lot.first_in), "현공정번호": lot.current or None, "진행 공정 수": len(lot.dates), "마지막 진행 공정": no.get(last),
+            "마지막 진행일": plain(lot.dates[last]) if last else None, "완성": "완성" if lot.done else "진행 중",
+            "완성일": plain(lot.done), "목표(일)": lot.target, "재작업 공정": names(lot.rework),
+            "재작업 전 기록": names(lot.stale), "현공정 역행": no.get(lot.returning), "건너뛴 공정": names(lot.gaps),
             "사람 확인": "예" if lot.needs_check else None}
 
 
@@ -68,7 +70,7 @@ def sample_checks():
     summary = dict(expected["요약"])
     for name, v in {"입력 행": result.input_rows, "중복 제외": result.duplicates, "LOT": len(result.lots),
                     "LOT 번호 종류": len({x.lot for x in result.lots}), "계산 제외": sum(x.unusable for x in result.lots),
-                    "재작업 후보": sum(bool(x.rework) for x in result.lots), "복귀 중 후보": sum(x.returning is not None for x in result.lots),
+                    "재작업 후보": sum(bool(x.rework) for x in result.lots), "현공정 역행": sum(x.returning is not None for x in result.lots),
                     "사람 확인": sum(x.needs_check for x in result.lots)}.items():
         ok(f"요약 {name}", summary[name] == v, f"기대 {summary[name]}, 읽음 {v}")
     issues = sorted((i.cell, i.level, i.kind) for i in result.issues)
@@ -191,13 +193,22 @@ def variants(folder):
     # 날짜
     for v, kind in {"2026-13-01": "없는 날짜", "2026-02-30": "없는 날짜", "12/09/2026": "월·일 순서가 불분명한 날짜", "12월 9일": "연도 없는 날짜",
                     "완료": "날짜가 아닌 값", 15: "날짜가 아닌 값", True: "날짜가 아닌 값", "2027-01-02": "기준 시각 뒤 날짜",
-                    "20/12/26": "최초투입보다 빠른 날짜", "-": "빈칸 표시"}.items():
+                    "20/12/26": "최초투입보다 빠른 날짜", "-": "빈칸 표시", "2026-12-13 13:05 AM": "없는 날짜", "2026-12-13 0:05 PM": "없는 날짜", "12/13 2:05 PM": "연도 없는 날짜"}.items():
         r = run(put(K7=v))
         ok(f"진행일 {v!r} → {kind}", has(r, kind, "K7") and 11 not in r.lots[2].dates)
     for v, want in {"2026-12-13": d(13), "2026-12-13 14:05": d(13, 14, 5), "2026. 12. 13.": d(13), "20261213": d(13), "26/12/13": d(13),
+                    "2026-12-13 2:05:09 PM": d(13, 14, 5, 9), "2026-12-13 오후 2:05:09": d(13, 14, 5, 9), "2026-12-13 PM 2:05": d(13, 14, 5),
+                    "2026-12-13 12:30:00 AM": d(13, 0, 30), "2026-12-13 12:30 pm": d(13, 12, 30), "2026년 12월 13일 오전 9:01": d(13, 9, 1),
                     46369.5: d(13, 12), "2026-12-13T14:05:00": d(13, 14, 5)}.items():
         got = run(put(K7=v)).lots[2].dates.get(11)
         ok(f"진행일 {v!r} 읽기", got == want, got)
+    for shown in ("m/d", "mm/dd", 'm"월" d"일"', "[$-409]yyyy-mm-dd h:mm:ss AM/PM;@"):
+        def style(wb):
+            wb["일정"]["K7"] = d(13, 14, 5, 9)
+            wb["일정"]["K7"].number_format = shown
+        r = run(style)
+        ok(f"표시 형식 {shown}이어도 시각까지 그대로", r.lots[2].dates.get(11) == d(13, 14, 5, 9) and not has(r, "숫자로 저장된 날짜", "K7"))
+    ok("미리보기에 보일 값은 초까지", (M.show(d(13, 14, 5, 9)), M.show(d(13))) == ("2026-12-13 14:05:09", "2026-12-13"))
     r = run(put(H5=d(1, 7)))
     ok("같은 날 투입 시각보다 이른 시각은 오류", has(r, "최초투입보다 빠른 날짜", "H5"))
 
@@ -206,8 +217,41 @@ def variants(folder):
     ok("같은 날 두 공정은 역행이 아님", not r.lots[2].rework)
     r = run(put(H7=d(10, 10), I7=d(11, 9), J7=d(12, 15), K7=d(12, 11)))
     ok("모든 칸에 시각이 있으면 같은 날도 순서를 봄", r.lots[2].rework == [10])
-    r = run(put(G8=2100))
+    r = run(put(G8=95000))
     ok("역행과 현공정번호가 안 맞으면 불일치도 알림", has(r, "현공정번호 불일치", "G8") and has(r, "재작업 후보", "I8"))
+
+    # 현공정번호 = 마지막으로 끝낸 공정
+    r = run(put(G7=2100))
+    ok("다음 공정 번호는 불일치", has(r, "현공정번호 불일치", "G7") and r.lots[2].needs_check)
+    r = run(put(G7=1200))
+    ok("앞 공정 번호는 역행", has(r, "현공정번호 역행", "G7") and r.lots[2].returning == 10)
+    ok("진행일이 없는데 현공정번호가 있으면 불일치", has(run(put(G20=1000)), "현공정번호 불일치", "G20"))
+    ok("진행일이 있는데 현공정번호가 비면 확인", has(run(put(G7=None)), "빈 칸", "G7"))
+    r = run(put(I20="확인중"))
+    ok("못 읽는 진행일만 있어도 빈 현공정번호를 알림", has(r, "빈 칸", "G20"))
+
+    # 완성 = 95000 진행
+    ok("95000이 비면 완성 아님", run(put(O5=None, G5=2300)).lots[0].done is None)
+    ok("완성일은 시각까지", base.lots[0].done == load_workbook(SOURCE)["일정"]["O5"].value)
+    r = run(put(N5=d(12, 9), G5=2300))
+    ok("95000 뒤에 앞 공정이 다시 진행되면 완성으로 보지 않음", r.lots[0].done is None and has(r, "재작업 후보", "N5"))
+    r = run(put(G5=1200))
+    ok("95000은 있는데 현공정번호가 역행이면 완성으로 보지 않음", r.lots[0].done is None and has(r, "현공정번호 역행", "G5"))
+
+    def after(wb):
+        for x, v in zip((2, 3, 4), (96000, "출하", "FINAL")):
+            wb["일정"].cell(x, 16, v)
+        wb["일정"]["P6"], wb["일정"]["G6"] = d(12, 9), 96000
+    r = run(after)
+    ok("95000 뒤에 열이 더 있어도 완성일은 95000", r.lots[0].done == base.lots[0].done and r.lots[1].done == base.lots[1].done and not r.lots[1].needs_check)
+    r = run(put(O2=94000))
+    ok("95000 열이 없으면 알리고 완성 0건", has(r, "완성 공정 없음", "H2") and not any(x.done for x in r.lots))
+
+    # 빈 칸 = 건너뛴 공정
+    r = run(put(I6=None, L6=None))
+    skipped = [i for i in r.issues if i.row == 6]
+    ok("건너뛴 공정은 LOT마다 참고 한 줄, 사람 확인 아님", [(i.cell, i.level, i.kind) for i in skipped] == [("I6", "참고", "건너뛴 공정")]
+       and "3개 공정(1100, 1200, 2100)" in skipped[0].message and not r.lots[1].needs_check and r.lots[1].done and r.lots[1].gaps == [9, 10, 12])
 
     def repeat(wb):
         ws = wb["일정"]
@@ -249,8 +293,15 @@ def variants(folder):
     r = run(tat(C3="240시간", C4="7일"))
     ok("TAT 단위가 적혀 있으면 그대로 구분", (r.lots[0].target, r.lots[0].target_unit, r.lots[1].target_unit) == (240, "시간", "일"))
     ok("단위가 없으면 추측하지 않음", base.lots[0].target_unit is None)
-    r = run(lambda wb: (put(F5="FM-A", D5="1신뢰성평가")(wb)))
-    ok("모델+목적 글자가 겹치면 목표를 정하지 않음", any(i.kind == "TAT 키가 겹침" for i in r.issues))
+    for order in ((("MA", "BC"), ("MAB", "C")), (("MAB", "C"), ("MA", "BC"))):
+        def clash(wb):
+            for x, (model, purpose) in zip((5, 6), order):
+                wb["일정"].cell(x, 6, model), wb["일정"].cell(x, 4, purpose)
+            wb["TAT"]["B7"], wb["TAT"]["C7"] = "MABC", 7
+        r = run(clash)
+        ok(f"모델+목적 글자가 겹치면 행 순서와 상관없이 둘 다 목표 없음 · 확인 필요 {order[0]}", all(
+            x.target is None and x.needs_check and not x.unusable and has(r, "TAT 키가 겹침", f"F{x.row}") for x in r.lots[:2]))
+        ok(f"겹치지 않는 LOT의 목표는 그대로 {order[0]}", {x.row: x.target for x in r.lots if x.row not in (5, 6, 17)} == {x.row: x.target for x in base.lots if x.row > 6})
 
     # 열 맞추기 저장 · 재사용 (CLI까지)
     def cli(*args):
@@ -277,6 +328,12 @@ def variants(folder):
     ok("미리보기: 원본 글자를 코드로 넣지 않음", "<script" not in html and "&lt;script&gt;" in html)
     ok("미리보기: 문제 칸 연결", 'href="#J13"' in html and 'id="J13" class="err"' in html)
 
+    ok("미리보기: 이동한 칸이 고정된 머리글에 가리지 않게 여백을 둠", ".grid td{scroll-margin:36px" in html)
+    limit, preview.ROW_LIMIT = preview.ROW_LIMIT, 3
+    _, _, html = cli()
+    preview.ROW_LIMIT = limit
+    ok("미리보기: 행이 넘치면 참고보다 오류 행을 먼저 보임", all(f'id="B{x}"' in html for x in (13, 14, 16)) and 'id="B6"' not in html)
+
     # 파일
     for name, data in {"a.xlsx": b"\xd0\xcf\x11\xe0" + b"0" * 600, "b.csv": b"a,b"}.items():
         (folder / name).write_bytes(data)
@@ -297,9 +354,9 @@ def variants(folder):
         for c, f in enumerate(M.FIELDS, 2):
             ws.cell(x, c, f)
         for c in range(150):
-            ws.cell(x, 8 + c, [1000 + c, f"공정{c}", "L1"][x - 2])
+            ws.cell(x, 8 + c, [1000 + c if c < 149 else 95000, f"공정{c}", "L1"][x - 2])
     for n in range(2000):
-        for c, v in enumerate([d(1), f"BG{n}", "평가", "P", "M", 1149] + [d(1 + c // 10) for c in range(150)], 2):
+        for c, v in enumerate([d(1), f"BG{n}", "평가", "P", "M", 95000] + [d(1 + c // 10) for c in range(150)], 2):
             ws.cell(5 + n, c, v)
     wb.create_sheet("TAT").append([None, "M평가", 20])
     wb.save(path)
