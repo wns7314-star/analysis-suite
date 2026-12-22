@@ -252,9 +252,13 @@ def variants(folder):
     ok("95000이 비면 완성 아님", run(put(O5=None, G5=2300)).lots[0].done is None)
     ok("완성일은 시각까지", base.lots[0].done == load_workbook(SOURCE)["일정"]["O5"].value)
     r = run(put(N5=d(12, 9), G5=2300))
-    ok("95000 뒤에 앞 공정이 다시 진행되면 완성으로 보지 않음", r.lots[0].done is None and has(r, "재작업 후보", "N5"))
+    ok("95000 뒤에 앞 공정이 다시 진행돼도 완성 (완성일은 95000 진행일), 확인은 남김", r.lots[0].done == base.lots[0].done and not r.lots[0].unusable
+       and r.lots[0].needs_check and any(i.cell == "N5" and i.kind == "재작업 후보" and "완성으로 봤어요" in i.message for i in r.issues))
     r = run(put(G5=1200))
-    ok("95000은 있는데 현공정번호가 역행이면 완성으로 보지 않음", r.lots[0].done is None and has(r, "현공정번호 역행", "G5"))
+    ok("95000은 있는데 현공정번호가 역행이어도 완성, 확인은 남김", r.lots[0].done == base.lots[0].done and has(r, "현공정번호 역행", "G5"))
+    r = run(put(H5=d(12, 9), G5=1000))
+    ok("95000 뒤에 1000이 다시 진행되면 완성이지만 TAT가 음수라 계산 제외", r.lots[0].done == base.lots[0].done and r.lots[0].unusable
+       and has(r, "투입일이 완성일보다 늦음", "H5"))
 
     def after(wb):
         for x, v in zip((2, 3, 4), (96000, "출하", "FINAL")):
@@ -305,12 +309,12 @@ def variants(folder):
 
     # 행
     r = run(put(C21="FK004", D21="신뢰성평가"))
-    ok("같은 LOT · 다른 내용은 합치지 않고 알림", len(r.lots) == 16 and has(r, "같은 LOT 여러 행", "C21") and r.lots[3].needs_check)
+    ok("같은 LOT · 다른 내용은 합치지 않고 알림", len(r.lots) == len(base.lots) and has(r, "같은 LOT 여러 행", "C21") and r.lots[3].needs_check)
     ok("LOT 빈 칸", has(run(put(C7=None)), "빈 필수 칸", "C7"))
     r = run(put(C20="조회대상 LOT"))
-    ok("데이터 안에 반복된 제목 줄", has(r, "제목 줄 반복", "C20") and len(r.lots) == 15)
+    ok("데이터 안에 반복된 제목 줄", has(r, "제목 줄 반복", "C20") and len(r.lots) == len(base.lots) - 1)
     r = run(lambda wb: wb["일정"].insert_rows(9))
-    ok("중간 빈 행 뒤도 읽음", len(r.lots) == 16)
+    ok("중간 빈 행 뒤도 읽음", len(r.lots) == len(base.lots))
     r = run(lambda wb: setattr(wb["일정"].row_dimensions[7], "hidden", True))
     ok("숨긴 행도 읽고 알림", key(r) == key(base) and has(r, "숨긴 행 포함"))
     r = run(lambda wb: wb["일정"].merge_cells("K7:L7"))

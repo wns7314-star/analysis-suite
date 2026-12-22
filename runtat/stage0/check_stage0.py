@@ -93,13 +93,13 @@ def reference(source, ref):
         gaps = [i for i, x in enumerate(days) if x is None and nos[i] != "1000" and any(k > i for k, _ in good)]
         back = cur if cur in nos and last and nos.index(cur) < last[0] else None
         end = nos.index("95000")
-        done = any(i == end for i, _ in good) and end not in stale and not back
+        done = any(i == end for i, _ in good)                           # 그 뒤에 앞 공정이 다시 진행돼도 완성
         unlike = cur != (nos[last[0]] if last else None) and not (cur in nos and isinstance(days[nos.index(cur)], str))
         first, last = first and first.date(), last and (last[0], last[1].date())
         done_day = dict(good)[end].date() if done else None
         start = dict(good).get(nos.index("1000"))
         start = start and start.date()
-        bad = bad or bool(good and not start)
+        bad = bad or bool(good and not start) or bool(done and start and dict(good)[end] < dict(good)[nos.index("1000")])
         check = check or bad
         state = "완성" if done else "진행 중" if good else "투입 전"
         target = targets.get(f"{model}{purpose}")

@@ -21,7 +21,7 @@ ALIASES = {"최초투입시간": ["최초투입일시", "최초투입일"], "조
            "상세목적": [], "PJT": ["프로젝트"], "모델코드": ["모델"], "현공정번호": ["현재공정번호"]}
 SHEET, TAT_SHEET = "일정", "TAT"
 HEADER_SEARCH_ROWS = 30
-START_NO, DONE_NO = "1000", "95000"                    # 투입일 = 1000 진행일, 완성 = 95000 진행 (쥬드님 확정, 작업방 #197~199)
+START_NO, DONE_NO = "1000", "95000"                    # 투입일 = 1000 진행일, 완성 = 95000 진행 (쥬드님 확정, 작업방 #197~199 · #206)
 BLANK_MARKS = {"-", "–", "—"}
 ERROR, CHECK, INFO = "오류", "확인", "참고"          # 값을 못 씀 / 읽었지만 사람이 볼 것 / 알림
 
@@ -93,7 +93,7 @@ class Lot:
     repeated: list = field(default_factory=list)    # 같은 공정번호 열에 날짜가 두 번 이상 (열 번호)
     returning: int | None = None                    # 현공정번호가 진행일이 가장 늦은 공정보다 앞 (열 번호)
     gaps: list = field(default_factory=list)        # 비어 있는 앞 공정 = 건너뛴 공정으로 봄 (열 번호)
-    done: datetime | None = None                    # 95000 진행일.  그 뒤에 앞 공정으로 돌아간 흔적이 있으면 None
+    done: datetime | None = None                    # 95000 진행일.  그 뒤에 앞 공정이 다시 진행돼도 완성
     unusable: bool = False                          # 오류 칸이 있어 시간 계산에 쓰면 안 됨
     needs_check: bool = False
 
@@ -501,11 +501,19 @@ def check_order(lot, processes, blank, unread, add):
         add(lot.row, None, CHECK, "현공정번호 불일치", f"진행일이 가장 늦은 공정({label[latest] if dated else '없음'})과 달라요. "
             "현공정번호는 마지막으로 끝낸 공정이어야 해요", lot.current)
 
+    finals = [p.col for p in processes if is_no(p, DONE_NO) and p.col in lot.dates]
+    if finals:                                                          # 그 뒤에 앞 공정이 다시 진행돼도 완성 (작업방 #206)
+        lot.done = lot.dates[finals[-1]]
+        began = next((p.col for p in processes if is_no(p, START_NO) and p.col in lot.dates), None)
+        if began is not None and when[finals[-1]] < when[began]:
+            add(lot.row, began, ERROR, "투입일이 완성일보다 늦음", f"{DONE_NO}번 진행 뒤에 {START_NO}번이 다시 진행돼 원래 투입일이 덮인 것 같아요. TAT를 계산할 수 없어요", show(lot.dates[began]))
+
     if lot.rework:
         c = lot.rework[0]
         first = any(is_no(p, START_NO) and p.col in lot.rework for p in processes)
         why = "현공정번호와도 맞아요" if fits else "현공정번호로는 확인되지 않아요. 날짜 입력 오류일 수도 있어요"
         why += f". {START_NO}번도 다시 진행돼서 원래 투입일이 덮였을 수 있어요" if first else ""
+        why += f". {DONE_NO}번이 진행돼서 완성으로 봤어요" if finals and finals[-1] in lot.stale else ""
         add(lot.row, c, CHECK, "재작업 후보", f"{names(lot.rework)}의 진행일이 뒤 공정 {names(lot.stale)}보다 늦어요. {why}", show(lot.dates[c]))
     for c in lot.repeated:
         add(lot.row, c, CHECK, "같은 공정 두 번 진행", f"공정 {label[c]}에 진행일이 두 번 있어요 (재작업 후보)", show(lot.dates[c]))
@@ -515,9 +523,6 @@ def check_order(lot, processes, blank, unread, add):
     if lot.gaps:                                                        # LOT마다 한 줄만 (공정이 많으면 목록이 묻히므로)
         few = names(lot.gaps[:5]) + (" 등" if len(lot.gaps) > 5 else "")
         add(lot.row, lot.gaps[0], INFO, "건너뛴 공정", f"뒤 공정이 진행돼서 비어 있는 {len(lot.gaps)}개 공정({few})은 건너뛴 것으로 봤어요")
-    finals = [p.col for p in processes if is_no(p, DONE_NO) and p.col in lot.dates]
-    if finals and finals[-1] not in lot.stale and lot.returning is None:
-        lot.done = lot.dates[finals[-1]]
 
 
 def attach_targets(lots, targets, add):
