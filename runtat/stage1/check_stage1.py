@@ -210,7 +210,7 @@ def variants(folder):
         r = run(style)
         ok(f"표시 형식 {shown}이어도 시각까지 그대로", r.lots[2].dates.get(11) == d(13, 14, 5, 9) and not has(r, "숫자로 저장된 날짜", "K7"))
     ok("미리보기에 보일 값은 초까지", (M.show(d(13, 14, 5, 9)), M.show(d(13))) == ("2026-12-13 14:05:09", "2026-12-13"))
-    r = run(put(H5=d(1, 7)))
+    r = run(put(H5=d(1, 7), H17=d(1, 7)))                               # 17행 = 5행과 똑같은 행.  한쪽만 바꾸면 같은 LOT 충돌이 됨
     ok("1000 진행일이 최초투입시간보다 빨라도 투입일로 쓰고 알림", r.lots[0].start == d(1, 7) and not r.lots[0].unusable
        and has(r, "최초투입시간보다 빠른 투입일", "H5"))
     ok("같은 날 투입 시각보다 이른 시각은 오류", has(run(put(I7=d(10, 7))), "투입보다 빠른 날짜", "I7"))
@@ -251,12 +251,12 @@ def variants(folder):
     # 완성 = 95000 진행
     ok("95000이 비면 완성 아님", run(put(O5=None, G5=2300)).lots[0].done is None)
     ok("완성일은 시각까지", base.lots[0].done == load_workbook(SOURCE)["일정"]["O5"].value)
-    r = run(put(N5=d(12, 9), G5=2300))
+    r = run(put(N5=d(12, 9), G5=2300, N17=d(12, 9), G17=2300))
     ok("95000 뒤에 앞 공정이 다시 진행돼도 완성 (완성일은 95000 진행일), 확인은 남김", r.lots[0].done == base.lots[0].done and not r.lots[0].unusable
        and r.lots[0].needs_check and any(i.cell == "N5" and i.kind == "재작업 후보" and "완성으로 봤어요" in i.message for i in r.issues))
     r = run(put(G5=1200))
     ok("95000은 있는데 현공정번호가 역행이어도 완성, 확인은 남김", r.lots[0].done == base.lots[0].done and has(r, "현공정번호 역행", "G5"))
-    r = run(put(H5=d(12, 9), G5=1000))
+    r = run(put(H5=d(12, 9), G5=1000, H17=d(12, 9), G17=1000))
     ok("95000 뒤에 1000이 다시 진행되면 완성이지만 TAT가 음수라 계산 제외", r.lots[0].done == base.lots[0].done and r.lots[0].unusable
        and has(r, "투입일이 완성일보다 늦음", "H5"))
 
@@ -310,6 +310,9 @@ def variants(folder):
     # 행
     r = run(put(C21="FK004", D21="신뢰성평가"))
     ok("같은 LOT · 다른 내용은 합치지 않고 알림", len(r.lots) == len(base.lots) and has(r, "같은 LOT 여러 행", "C21") and r.lots[3].needs_check)
+    ok("같은 LOT 충돌은 두 행 모두 계산 제외, 1건으로 묶음", [x.row for x in r.lots if x.unusable and x.lot == "FK004"] == [8, 21]
+       and [[x.row for x in g] for g in r.groups() if len(g) > 1] == [[8, 21]] and len(r.groups()) == len(r.lots) - 1)
+    ok("LOT 번호가 빈 행끼리는 묶지 않음", all(len(g) == 1 for g in run(put(C7=None, C10=None)).groups()))
     ok("LOT 빈 칸", has(run(put(C7=None)), "빈 필수 칸", "C7"))
     r = run(put(C20="조회대상 LOT"))
     ok("데이터 안에 반복된 제목 줄", has(r, "제목 줄 반복", "C20") and len(r.lots) == len(base.lots) - 1)

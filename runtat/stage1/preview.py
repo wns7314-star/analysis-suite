@@ -29,8 +29,9 @@ def page(title, body):
 
 def headline(result):
     n = Counter(i.level for i in result.issues)
-    usable = sum(not lot.unusable for lot in result.lots)
-    return (f"LOT {len(result.lots)}건 중 {usable}건은 시간 계산에 쓸 수 있고, {len(result.lots) - usable}건은 값을 고쳐야 해요. "
+    groups = result.groups()                          # 같은 LOT 충돌은 행이 여럿이어도 1건
+    usable = sum(not members[0].unusable for members in groups)
+    return (f"LOT {len(groups)}건 중 {usable}건은 시간 계산에 쓸 수 있고, {len(groups) - usable}건은 값을 고쳐야 해요. "
             f"오류 {n[ERROR]} · 확인 {n[CHECK]} · 참고 {n[INFO]}")
 
 

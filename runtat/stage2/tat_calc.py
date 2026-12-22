@@ -24,8 +24,9 @@ SAME_PURPOSE, SAME_MODEL = "같은 모델·목적", "같은 모델"
 
 @dataclass
 class Row:
-    lot: M.Lot
-    state: str
+    lot: M.Lot                          # 충돌이면 첫 행
+    state: str                          # 충돌한 행끼리 다르면 "?"
+    members: list                       # 이 LOT의 원본 행 전부.  2개 이상 = 같은 LOT 충돌 (판정하지 않고 1건으로 셈)
     verdict: str = ""
     group: str = ""                     # 정렬 묶음 (GROUPS 순서)
     rank: int = 0
@@ -51,14 +52,13 @@ def latest(lot, index):
 class History:
     """완성 LOT에서 '이 공정을 끝낸 뒤 완성까지 며칠'을 모은다.
 
-    재작업 후보는 날짜가 덮여 구간이 섞이므로, 같은 LOT이 여러 행이면 어느 쪽이 맞는지 몰라서 뺀다."""
+    재작업 후보는 날짜가 덮여 구간이 섞이므로 뺀다.  오류 · 같은 LOT 충돌(unusable)도 뺀다."""
 
     def __init__(self, result, index):
         self.index, self.groups = index, {}
         finals = [p.col for p in result.processes if M.is_no(p, M.DONE_NO)]
-        same = Counter(self.identity(x) for x in result.lots)
         for lot in result.lots:
-            if not lot.done or lot.unusable or lot.rework or lot.repeated or same[self.identity(lot)] > 1:
+            if not lot.done or lot.unusable or lot.rework or lot.repeated:
                 continue
             end = max((c for c in finals if c in lot.dates), key=index.get)
             path = sorted((c for c in lot.dates if index[c] <= index[end]), key=index.get)
@@ -66,10 +66,6 @@ class History:
             steps = {c: (left[c], left[after]) for c, after in zip(path, path[1:])}
             for k in self.keys(lot):
                 self.groups.setdefault(k, []).append(steps)
-
-    @staticmethod
-    def identity(lot):
-        return M.key(lot.lot), M.key(lot.model), M.key(lot.pjt)
 
     @staticmethod
     def keys(lot):
@@ -89,13 +85,20 @@ class History:
         return None, None, 0
 
 
+def agreed(members, get):
+    """원본 행들의 값이 모두 같으면 그 값, 다르면 "?" (충돌한 값 중 하나를 골라 보이지 않게)."""
+    first, *rest = map(get, members)
+    return "?" if any(v != first for v in rest) else first
+
+
 def calculate(result):
     index = {p.col: i for i, p in enumerate(result.processes)}
     number = {p.col: p.no for p in result.processes}
     today, history = result.ref.date(), History(result, index)
     rows = []
-    for lot in result.lots:
-        row = Row(lot, DONE if lot.done else GOING if lot.dates else BEFORE)
+    for members in result.groups():
+        lot = members[0]
+        row = Row(lot, agreed(members, lambda x: DONE if x.done else GOING if x.dates else BEFORE), members)
         rows.append(row)
         if lot.unusable:
             row.verdict = row.group = CHECK
@@ -143,10 +146,10 @@ def summary(rows):
 
 
 COLUMNS = {  # 표 제목 → 값.  화면 · 기대값표가 같은 이름을 쓴다
-    "순위": lambda r: r.rank, "정렬 묶음": lambda r: r.group, "행": lambda r: r.lot.row, "조회대상 LOT": lambda r: r.lot.lot,
-    "모델코드": lambda r: r.lot.model, "상세목적": lambda r: r.lot.purpose, "상태": lambda r: r.state, "판정": lambda r: r.verdict,
-    "목표 차이(일)": lambda r: r.gap, "TAT·경과(일)": lambda r: "?" if r.verdict == CHECK else r.days, "목표(일)": lambda r: r.lot.target,
-    "투입일": lambda r: r.lot.start and r.lot.start.date(), "목표일": lambda r: r.due, "완성일": lambda r: r.lot.done and r.lot.done.date(),
+    "순위": lambda r: r.rank, "정렬 묶음": lambda r: r.group, "행": lambda r: r.lot.row if len(r.members) == 1 else ", ".join(str(x.row) for x in r.members), "조회대상 LOT": lambda r: r.lot.lot,
+    "모델코드": lambda r: r.lot.model, "상세목적": lambda r: agreed(r.members, lambda x: x.purpose), "상태": lambda r: r.state, "판정": lambda r: r.verdict,
+    "목표 차이(일)": lambda r: r.gap, "TAT·경과(일)": lambda r: "?" if r.verdict == CHECK else r.days, "목표(일)": lambda r: agreed(r.members, lambda x: x.target),
+    "투입일": lambda r: agreed(r.members, lambda x: x.start and x.start.date()), "목표일": lambda r: r.due, "완성일": lambda r: agreed(r.members, lambda x: x.done and x.done.date()),
     "마지막 공정": lambda r: r.position, "마지막 진행일": lambda r: r.position_day, "멈춘 날(일)": lambda r: r.idle,
     "예상 완성일": lambda r: r.forecast, "예상 잔여(일)": lambda r: r.left, "예상 TAT(일)": lambda r: r.forecast_days,
     "예상 근거": lambda r: r.basis, "근거 LOT 수": lambda r: r.samples or None, "사람 확인": lambda r: "예" if r.lot.needs_check else None,

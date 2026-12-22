@@ -94,7 +94,7 @@ class Lot:
     returning: int | None = None                    # 현공정번호가 진행일이 가장 늦은 공정보다 앞 (열 번호)
     gaps: list = field(default_factory=list)        # 비어 있는 앞 공정 = 건너뛴 공정으로 봄 (열 번호)
     done: datetime | None = None                    # 95000 진행일.  그 뒤에 앞 공정이 다시 진행돼도 완성
-    unusable: bool = False                          # 오류 칸이 있어 시간 계산에 쓰면 안 됨
+    unusable: bool = False                          # 오류 칸이 있거나 같은 LOT의 다른 행과 충돌해 시간 계산에 쓰면 안 됨
     needs_check: bool = False
 
 
@@ -110,6 +110,13 @@ class Result:
     duplicates: int
     counts: dict                                    # 진행일 칸: 전체 · 읽음 · 기준 시각 뒤 · 오류 · 빈칸 표시
     ref_text: str                                   # 사람에게 보일 기준
+
+    def groups(self):
+        """[[Lot, …], …] 실제 LOT 1건마다 원본 행 묶음 (첫 행 순서).  두 행 이상이면 서로 내용이 다른 충돌."""
+        out = {}
+        for lot in self.lots:                       # LOT 번호가 빈 행끼리는 같은 LOT인지 알 수 없어 묶지 않음
+            out.setdefault((key(lot.lot), key(lot.model), key(lot.pjt)) if lot.lot else lot.row, []).append(lot)
+        return list(out.values())
 
 
 # ── 값 다루기 ─────────────────────────────────────────────────────────────────────────────────────
@@ -666,8 +673,7 @@ def read(book, layout, ref=None):
             others = by_lot.setdefault(key(lot.lot), [])
             twins = [o for o in others if (key(o.model), key(o.pjt)) == (key(lot.model), key(lot.pjt))]
             if twins:
-                add(r, F["조회대상 LOT"], CHECK, "같은 LOT 여러 행", f"{twins[0].row}행과 같은 LOT인데 내용이 달라요. 합치지 않고 따로 뒀어요", lot.lot)
-                twins[0].needs_check = True
+                add(r, F["조회대상 LOT"], CHECK, "같은 LOT 여러 행", f"{twins[0].row}행과 같은 LOT인데 내용이 달라요. 어느 행이 맞는지 정해질 때까지 두 행 모두 계산하지 않아요", lot.lot)
             elif others:
                 add(r, F["조회대상 LOT"], INFO, "다른 모델의 같은 LOT", f"{others[0].row}행과 LOT 번호는 같지만 모델 · PJT가 달라서 따로 셌어요", lot.lot)
             others.append(lot)
@@ -687,4 +693,9 @@ def read(book, layout, ref=None):
             if r1 <= lot.row <= r2:
                 lot.unusable = lot.needs_check = True
     issues.sort(key=lambda i: (i.sheet != s.name, i.row, i.col))
-    return Result(layout, ref, processes, lots, targets, issues, rows, duplicates, counts, ref_text)
+    result = Result(layout, ref, processes, lots, targets, issues, rows, duplicates, counts, ref_text)
+    for members in result.groups():
+        if len(members) > 1:                                            # 어느 행이 맞는지 모르므로 먼저 나온 행도 함께 제외
+            for lot in members:
+                lot.unusable = lot.needs_check = True
+    return result

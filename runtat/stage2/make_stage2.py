@@ -27,7 +27,7 @@ def write_expected(path):
             ws.column_dimensions[get_column_letter(c)].width = 17
         for r, row in enumerate(rows, 3):
             for c, (name, v) in enumerate(zip(header, row), 1):
-                day = name in S.DAY_FIELDS and v is not None
+                day = name in S.DAY_FIELDS and isinstance(v, int)
                 cell = ws.cell(r, c, date(2026, 12, v) if day else v)
                 if day:
                     cell.number_format = "yyyy-mm-dd"

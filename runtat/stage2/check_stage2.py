@@ -19,6 +19,7 @@ HERE = Path(__file__).resolve().parent
 sys.path[:0] = [str(HERE), str(HERE.parent / "stage1"), str(HERE.parent / "stage0")]
 import calc_tat
 import mes_reader as M
+import preview
 import tat_calc as T
 from check_stage0 import SOURCE as SOURCE0
 from check_stage0 import to_when
@@ -109,9 +110,16 @@ def reference(path, ref):
         rework = any(days[a] > days[b] and dates[a] >= dates[b] for a in days for b in days if a < b) and not isinstance(raw[6], str)
         target = targets.get(f"{raw[4]}{raw[2]}")
         check = check or bad or rework or target is None or (str(cur) if cur else None) != (nos[last] if days else None)
-        lots.append(dict(r=r, lot=raw[1], purpose=raw[2], model=raw[4], bad=bad, dates=dates, last=last, rework=rework, target=target, check=check))
+        lots.append(dict(r=r, lot=raw[1], pjt=raw[3], purpose=raw[2], model=raw[4], bad=bad, dates=dates, last=last, rework=rework, target=target, check=check))
+    alike = lambda x: [y for y in lots if (y["lot"], y["model"], y["pjt"]) == (x["lot"], x["model"], x["pjt"])]
+    clash = {x["r"]: alike(x) for x in lots if len(alike(x)) > 1}
+    for x in lots:
+        x["bad"] = x["bad"] or x["r"] in clash
+        x["check"] = x["check"] or x["bad"]
     today, out = ref.date(), []
     for x in lots:
+        if x["r"] in clash and clash[x["r"]][0] is not x:               # 충돌은 첫 행 자리에 1건만
+            continue
         dates, target, last = x["dates"], x["target"], x["last"]
         done = dates.get(end)
         state = "완성" if done else "진행 중" if dates else "투입 전"
@@ -120,6 +128,13 @@ def reference(path, ref):
                   "투입일": dates.get(0), "완성일": done, "사람 확인": "예" if x["check"] else None})
         if x["bad"]:
             v.update({"정렬 묶음": "확인 필요", "판정": "확인 필요", "TAT·경과(일)": "?"})
+            if x["r"] in clash:
+                pack = clash[x["r"]]
+                kind = lambda y: "완성" if end in y["dates"] else "진행 중" if y["dates"] else "투입 전"
+                for f, get in {"상태": kind, "상세목적": lambda y: y["purpose"], "목표(일)": lambda y: y["target"],
+                               "투입일": lambda y: y["dates"].get(0), "완성일": lambda y: y["dates"].get(end)}.items():
+                    v[f] = get(x) if len({get(y) for y in pack}) == 1 else "?"
+                v["행"] = ", ".join(str(y["r"]) for y in pack)
         elif not dates:
             v.update({"정렬 묶음": "투입 전", "판정": "투입 전"})
         else:
@@ -153,19 +168,20 @@ def reference(path, ref):
         out.append(v)
     big = 10 ** 6
     down = lambda n: big if n is None else -n
-    out.sort(key=lambda v: (GROUPS.index(v["정렬 묶음"]), down(v["목표 차이(일)"]), down(v["멈춘 날(일)"]), v["행"]))
+    out.sort(key=lambda v: (GROUPS.index(v["정렬 묶음"]), down(v["목표 차이(일)"]), down(v["멈춘 날(일)"]), int(str(v["행"]).split(",")[0])))
     return [[i if f == "순위" else v[f] for f in FIELDS] for i, v in enumerate(out, 1)]
 
 
 class Table(HTMLParser):
-    def __init__(self, html):
+    def __init__(self, html, name="tat"):
         super().__init__()
+        self.name = name
         self.rows, self.on, self.text = [], False, None
         self.feed(html)
 
     def handle_starttag(self, tag, attrs):
         if tag == "table":
-            self.on = dict(attrs).get("id") == "tat"
+            self.on = dict(attrs).get("id") == self.name
         elif self.on and tag == "tr":
             self.rows.append([])
         elif self.on and tag in ("td", "th"):
@@ -254,6 +270,8 @@ MUTANTS = [  # 규칙을 일부러 되돌린 계산 → 기대값과 달라야 �
     ("많이 넘은 순 정렬 뒤집음", "-row.gap if", "row.gap if"),
     ("멈춘 순 정렬 뒤집음", "-row.idle if", "row.idle if"),
     ("목표일 올림", "math.floor(target)", "math.ceil(target)"),
+    ("같은 LOT 충돌을 행마다 셈", "for members in result.groups():", "for members in [[x] for x in result.lots]:"),
+    ("충돌한 값 중 첫 행 값을 보임", 'return "?" if any(v != first for v in rest) else first', "return first"),
     ("오류 LOT도 계산", "if lot.unusable:\n            row.verdict", "if lot.unusable and not lot.start:\n            row.verdict"),
 ]
 
@@ -267,6 +285,62 @@ def mutants(expected, ref):
         sys.modules["mutant"] = module
         exec(compile(source.replace(old, new), "mutant", "exec"), module.__dict__)
         ok(f"변이 {name}", any(differences(n, expected[n], engine(p, ref, module)) for n, p in SOURCES.items()))
+
+
+def conflicts(ref, folder):
+    """같은 LOT 충돌 (작업방 Dot 단계 2 블로커).  GK002(6행: 목표 10일 · TAT 10일)를 복사해 바꾼 xlsx를 저장 · 재개봉해 확인."""
+    path, out, later = folder / "c.xlsx", folder / "c.html", datetime(2026, 12, 13, 9)
+
+    def run(*copies, first=False):
+        """copies: 복사한 행마다 바꿀 칸 {열: 값}.  first: 바꾼 행이 원래 행보다 앞에 오게."""
+        wb = load_workbook(SOURCES["단계2 샘플"])
+        ws = wb["일정"]
+        base = [ws.cell(6, c).value for c in range(1, 16)]
+        rows = [{**dict(enumerate(base, 1)), **change} for change in copies]
+        spots = [28 + i for i in range(len(rows))]
+        if first:
+            rows, spots = [rows[0], dict(enumerate(base, 1))], [6, 28]
+        for r, row in zip(spots, rows):
+            for c, v in row.items():
+                ws.cell(r, c).value = v
+        wb.save(path)
+        before = path.read_bytes()
+        with contextlib.redirect_stdout(io.StringIO()):
+            calc_tat.main([str(path), "--ref", ref.isoformat(), "--out", str(out)])
+        ok("충돌 xlsx 원본 그대로", path.read_bytes() == before)
+        book = M.Book(path)
+        result = M.read(book, M.find_layout(book), ref)
+        got = T.calculate(result)
+        ok("충돌 xlsx: 따로 계산과 같음", engine(path, ref) == reference(path, ref))
+        html = out.read_text(encoding="utf-8")
+        listed = [r for r in Table(html, "conflict").rows[1:] if r[0] == "GK002"]
+        shown_rows = [r for r in Table(html).rows[1:] if r[3] == "GK002"]
+        return [r for r in got if r.lot.lot == "GK002"], T.summary(got), listed, shown_rows, result
+
+    source = M.Book(SOURCES["단계2 샘플"])
+    clean = T.summary(T.calculate(M.read(source, M.find_layout(source), ref)))
+    # 진행 중 LOT은 GK002가 예상 근거에서 빠져 판정이 달라질 수 있음 (reference와 대조).  나머지 묶음은 그대로여야 함
+    fixed = lambda n: {k: n[k] for k in ("LOT", "완성 초과", T.CHECK, "완성 기준 이내")}
+    held = {"LOT": 22, "완성 초과": 1, T.CHECK: 3, "완성 기준 이내": 4}
+    for label, first in (("뒤", False), ("앞", True)):
+        rows, n, listed, html, result = run({15: later}, first=first)
+        ok(f"충돌 행이 {label}: 확정 0건 · 확인 1건", [(r.verdict, r.days, r.gap, r.due) for r in rows] == [(T.CHECK, None, None, None)], rows)
+        ok(f"충돌 행이 {label}: LOT 수 · 완성 초과 그대로, 기준 이내에서 빠짐", fixed(n) == held, n)
+        ok(f"충돌 행이 {label}: 원본 2행 보존", [x.row for x in result.lots if x.lot == "GK002"] == [6, 28] and [x.row for x in rows[0].members] == [6, 28])
+        days = ("2026-12-13", "2026-12-12") if first else ("2026-12-12", "2026-12-13")
+        ok(f"충돌 행이 {label}: HTML에 원본 두 행과 다른 칸", [r[3] for r in listed] == ["6", "28"]
+           and all(f"O{r[3]} [95000" in r[4] and day in r[4] and " · " not in r[4] for r, day in zip(listed, days)), listed)
+        ok(f"충돌 행이 {label}: HTML 표 1줄 · 완성일 ?", [(r[2], r[7], r[13]) for r in html] == [("6, 28", T.CHECK, "?")], html)
+        ok(f"충돌 행이 {label}: 단계 1 요약도 1건", preview.headline(result).startswith("LOT 22건 중 19건"), preview.headline(result))
+    rows, n, listed, html, _ = run({})
+    ok("똑같은 행은 충돌 아님", n == clean and not listed and [(r.verdict, r.days) for r in rows] == [(T.WITHIN, 10)], rows)
+    for label, change in (("모델", {6: "FM-D2"}), ("PJT", {5: "PJ-Z"})):
+        rows, n, listed, html, _ = run({**change, 15: later})
+        ok(f"{label}이 다른 같은 LOT 번호는 따로 판정", n["LOT"] == clean["LOT"] + 1 and not listed and len(rows) == 2
+           and {r.days for r in rows} == {10, 11} and T.CHECK not in {r.verdict for r in rows}, rows)
+    rows, n, listed, html, _ = run({15: later}, {}, {15: None, 7: 2300}, {4: "조건변경"})
+    ok("세 가지로 다른 행 + 똑같은 행: 충돌 1건, 다른 값은 ?", fixed(n) == held and [r[3] for r in listed] == ["6", "28", "30", "31"]
+       and [(r[2], r[5], r[6], r[10], r[11], r[13]) for r in html] == [("6, 28, 30, 31", "?", "?", "?", "2026-12-02", "?")], html)
 
 
 def variants(ref, folder):
@@ -293,10 +367,12 @@ def variants(ref, folder):
 
     def twin(ws, tat):
         for c in range(2, 16):
-            ws.cell(26, c, ws.cell(5, c).value)
-        ws.cell(26, 15, datetime(2026, 12, 16, 9))
+            ws.cell(28, c, ws.cell(5, c).value)
+        ws.cell(28, 15, datetime(2026, 12, 16, 9))
     r = run(twin)
     ok("같은 LOT 여러 행은 근거에서 뺌", r[8].samples == 2, r[8])
+
+    conflicts(ref, folder)
 
     def beyond(ws, tat):                                                # 95000 열 뒤의 공정만 진행된 LOT
         for row, v in ((2, 96000), (3, "출하"), (4, "FINAL")):

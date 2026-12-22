@@ -35,6 +35,25 @@ def headline(rows):
     return f"진행 중 {going}건 가운데 이미 초과 {n[T.GROUPS[0]]}건, 초과 예상 {n[T.WILL_OVER]}건"
 
 
+def conflict_html(book, result, rows):
+    """같은 LOT 충돌: 원본 행을 하나도 빼지 않고, 행끼리 값이 다른 칸만 골라 원본 값 그대로 보인다."""
+    s, F = book.sheet(result.layout.sheet), result.layout.fields
+    titles = {**{c: f for f, c in F.items()}, **{p.col: f"{p.no} {p.name}".strip() for p in result.processes}}
+    body = ""
+    for r in rows:
+        if len(r.members) < 2:
+            continue
+        differ = [c for c in titles if len({M.text(s.get(x.row, c)) for x in r.members}) > 1]
+        for x in r.members:
+            cells = " · ".join(f"{M.get_column_letter(c)}{x.row} [{titles[c]}] {M.show(s.get(x.row, c)) or '빈 칸'}" for c in differ)
+            body += "<tr>" + "".join(f"<td>{escape(str(v))}</td>" for v in (x.lot, x.model, x.pjt, x.row, cells)) + "</tr>"
+    if not body:
+        return ""
+    return ('<h2>같은 LOT 충돌 (원본 행)</h2><div>LOT · 모델코드 · PJT가 같은데 내용이 다른 행이에요. 맞는 행 하나만 남기면 다시 계산돼요.</div>'
+            '<div class="box"><table id="conflict"><thead><tr><th>조회대상 LOT</th><th>모델코드</th><th>PJT</th><th>행</th><th>행끼리 다른 칸</th></tr></thead>'
+            f"<tbody>{body}</tbody></table></div>")
+
+
 def result_html(book, result, rows):
     n = T.summary(rows)
     head = "".join(f"<th>{escape(c)}</th>" for c in T.COLUMNS)
@@ -47,12 +66,13 @@ def result_html(book, result, rows):
 <p class="big">{headline(rows)}</p>
 <div>LOT {n['LOT']}건 = {counts}</div>
 <h2>LOT별 (급한 순서)</h2><div class="box" style="max-height:70vh"><table id="tat"><thead><tr>{head}</tr></thead><tbody>{body}</tbody></table></div>
+{conflict_html(book, result, rows)}
 <h2>읽는 법</h2><ul>
 <li>TAT = 완성일 − 투입일, 경과 = 기준일 − 투입일. 투입일(1000번 진행일)은 0일이고, 목표보다 클 때만 초과예요.</li>
 <li>목표 차이: +면 넘은 날, −면 남는 날. 진행 중이고 아직 안 넘은 LOT은 예상 TAT로 계산해요.</li>
 <li>예상 완성일은 완성된 LOT들이 같은 공정을 끝낸 뒤 완성까지 걸린 날의 중앙값으로 계산한 추정이에요. 근거 LOT 수가 적으면 크게 틀릴 수 있어요.</li>
 <li>예상 불가: 같은 모델의 완성 LOT이 없어 추정하지 않았어요. 기준 이내라는 뜻이 아니에요.</li>
-<li>확인 필요: 원본 값에 오류가 있어 계산하지 않았어요. 단계 1 미리보기에서 칸을 확인해 주세요.</li></ul>""")
+<li>확인 필요: 원본 값에 오류가 있거나 같은 LOT이 서로 다른 내용으로 여러 행에 있어서 계산하지 않았어요. 충돌한 LOT은 행이 여럿이어도 1건으로 세고, 행끼리 다른 값은 ?로 보여요.</li></ul>""")
 
 
 def main(argv=None):
@@ -82,7 +102,7 @@ def main(argv=None):
     print(headline(rows))
     for r in rows:
         if r.group in T.GROUPS[:4]:
-            print(f"  {r.rank}. {r.group} {r.lot.lot} ({r.lot.model} {r.lot.purpose}, {r.lot.row}행)"
+            print(f"  {r.rank}. {r.group} {r.lot.lot} ({r.lot.model} {T.COLUMNS['상세목적'](r)}, {T.COLUMNS['행'](r)}행)"
                   + (f" 목표 차이 {cell_text('목표 차이(일)', r.gap)}일" if r.gap is not None else ""))
     print(f"미리보기: {out}")
     return 0
