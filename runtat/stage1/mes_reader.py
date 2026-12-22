@@ -109,6 +109,7 @@ class Result:
     input_rows: int
     duplicates: int
     counts: dict                                    # 진행일 칸: 전체 · 읽음 · 기준 시각 뒤 · 오류 · 빈칸 표시
+    ref_text: str                                   # 사람에게 보일 기준
 
 
 # ── 값 다루기 ─────────────────────────────────────────────────────────────────────────────────────
@@ -206,7 +207,9 @@ FIX = {
 
 
 def before(a, b):
-    """a가 b보다 먼저인지.  한쪽이라도 시각이 없으면(00:00) 날짜만 비교해서 같은 날은 '먼저'가 아님."""
+    """원본 칸 a가 원본 칸 b보다 먼저인지.  한쪽이라도 시각이 없으면(00:00) 날짜만 비교해서 같은 날은 '먼저'가 아님.
+
+    기준 시각과 비교할 때는 쓰지 않는다: 기준 시각의 00:00은 '시각 없음'이 아니라 자정이다."""
     if a.time() == time() or b.time() == time():
         return a.date() < b.date()
     return a < b
@@ -536,7 +539,13 @@ def attach_targets(lots, targets, add):
 
 
 def read(book, layout, ref=None):
+    """ref: datetime이면 자정(00:00)도 그 시각 그대로, date(날짜만)면 그날 끝까지, 없으면 지금."""
     ref = ref or datetime.now().replace(second=0, microsecond=0)
+    if isinstance(ref, datetime):
+        ref_text = f"기준 시각 {ref:%Y-%m-%d %H:%M}" + (f":{ref:%S}" if ref.second else "")
+    else:
+        ref_text = f"기준일 {ref:%Y-%m-%d} (그날 끝까지)"
+        ref = datetime.combine(ref, time.max)
     s = book.sheet(layout.sheet)
     issues, titles = [], {c: f for f, c in layout.fields.items()}
 
@@ -600,8 +609,8 @@ def read(book, layout, ref=None):
             first, kind = parse_date(s.get(r, F["최초투입시간"]), book.epoch)
             if kind:
                 add(r, F["최초투입시간"], INFO if first else ERROR, kind, FIX[kind], show(s.get(r, F["최초투입시간"])))
-            if first and before(ref, first):
-                add(r, F["최초투입시간"], ERROR, "기준 시각 뒤 투입", f"기준 시각({ref:%Y-%m-%d %H:%M})보다 늦어요", show(s.get(r, F["최초투입시간"])))
+            if first and first > ref:
+                add(r, F["최초투입시간"], ERROR, "기준 시각 뒤 투입", f"{ref_text}보다 늦어요", show(s.get(r, F["최초투입시간"])))
                 first = None
         lot = Lot(r, val["조회대상 LOT"], val["모델코드"], val["상세목적"], val["PJT"], first, val["현공정번호"])
 
@@ -629,9 +638,9 @@ def read(book, layout, ref=None):
             elif floor and before(when, floor):
                 counts["오류"] += 1
                 add(r, p.col, ERROR, "투입보다 빠른 날짜", f"투입({show(floor)})보다 빨라서 쓰지 않았어요", show(v))
-            elif before(ref, when):
+            elif when > ref:
                 counts["기준 시각 뒤"] += 1
-                add(r, p.col, CHECK, "기준 시각 뒤 날짜", f"기준 시각({ref:%Y-%m-%d %H:%M}) 뒤라서 아직 진행 안 된 것으로 봤어요 (예정일인지 확인)", show(v))
+                add(r, p.col, CHECK, "기준 시각 뒤 날짜", f"{ref_text} 뒤라서 아직 진행 안 된 것으로 봤어요 (예정일인지 확인)", show(v))
             else:
                 counts["읽음"] += 1
                 lot.dates[p.col] = when
@@ -673,4 +682,4 @@ def read(book, layout, ref=None):
             if r1 <= lot.row <= r2:
                 lot.unusable = lot.needs_check = True
     issues.sort(key=lambda i: (i.sheet != s.name, i.row, i.col))
-    return Result(layout, ref, processes, lots, targets, issues, rows, duplicates, counts)
+    return Result(layout, ref, processes, lots, targets, issues, rows, duplicates, counts, ref_text)

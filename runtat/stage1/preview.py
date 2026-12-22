@@ -73,7 +73,7 @@ def result_html(book, result):
                    for r in [*range(lay.header_row, lay.header_row + 3), *shown])
     c = result.counts
     return page("MES 읽기 미리보기", f"""
-<h1>MES 읽기 미리보기</h1><div class="sub">{escape(book.path.name)} · 기준 시각 {result.ref:%Y-%m-%d %H:%M}</div>
+<h1>MES 읽기 미리보기</h1><div class="sub">{escape(book.path.name)} · {result.ref_text}</div>
 <p class="big">{headline(result)}</p>
 <div>열 맞추기({escape(lay.how)}): '{escape(lay.sheet)}' 시트 제목 {lay.header_row}~{lay.header_row + 2}행, 데이터 {lay.data_row}행부터<br>
 {mapping} · 공정 {letter(lay.process_start)}~{letter(lay.process_end)} ({len(result.processes)}개)</div>

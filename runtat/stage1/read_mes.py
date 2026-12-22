@@ -7,7 +7,7 @@
 """
 import argparse
 import sys
-from datetime import datetime
+from datetime import date, datetime
 from pathlib import Path
 
 from openpyxl.utils import column_index_from_string
@@ -32,10 +32,13 @@ def field(v):
 
 
 def when(v):
-    try:
-        return datetime.fromisoformat(v)
-    except ValueError:
-        raise argparse.ArgumentTypeError("예: 2026-12-18T08:00") from None
+    """날짜만 쓰면 date, 시각까지 쓰면(00:00 포함) datetime."""
+    for kind in (date, datetime):
+        try:
+            return kind.fromisoformat(v)
+        except ValueError:
+            pass
+    raise argparse.ArgumentTypeError("예: 2026-12-18T08:00 또는 2026-12-18")
 
 
 def choose_preset(book, path):
@@ -62,7 +65,7 @@ def main(argv=None):
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("file")
     ap.add_argument("--out", help="미리보기 HTML 저장 위치 (기본: 지금 폴더의 MES_미리보기.html)", default="MES_미리보기.html")
-    ap.add_argument("--ref", type=when, help="기준 시각 (기본: 지금)")
+    ap.add_argument("--ref", type=when, help="기준 시각 (기본: 지금). 00:00도 그 시각 그대로, 날짜만 쓰면 그날 끝까지")
     ap.add_argument("--sheet")
     ap.add_argument("--header-row", type=int, help="제목 세 행 중 첫 행")
     ap.add_argument("--data-row", type=int)

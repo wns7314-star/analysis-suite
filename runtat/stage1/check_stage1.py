@@ -8,7 +8,7 @@ import hashlib
 import io
 import sys
 import tempfile
-from datetime import datetime
+from datetime import date, datetime
 from pathlib import Path
 
 from openpyxl import Workbook, load_workbook
@@ -265,6 +265,30 @@ def variants(folder):
     r = run(put(O2=94000))
     ok("95000 열이 없으면 알리고 완성 0건", has(r, "완성 공정 없음", "H2") and not any(x.done for x in r.lots))
 
+    # 기준 시각은 자정이어도 정확한 시각.  저장한 xlsx를 다시 열어 95000(O5) 12/13 13:02:05 완료를 여러 기준으로 읽음 (작업방 #203)
+    def finish(wb):
+        ws = wb["일정"]
+        for c in range(9, 15):
+            ws.cell(5, c).value = None
+        ws["B5"], ws["H5"], ws["O5"], ws["G5"] = d(12, 8), d(12, 9, 15, 30), d(13, 13, 2, 5), 95000
+        ws["H5"].number_format = ws["O5"].number_format = "m/d"
+    book = changed(finish)
+    saved = load_workbook(path)["일정"]
+    ok("자정 기준: 재개봉한 xlsx에 시각이 그대로", (saved["H5"].value, saved["O5"].value, saved["O5"].number_format) == (d(12, 9, 15, 30), d(13, 13, 2, 5), "m/d"))
+    layout = M.find_layout(book)
+    for ref, done in ((d(13), False), (d(13, 0, 1), False), (d(13, 13, 2, 4), False), (d(13, 13, 2, 5), True), (d(13, 13, 3), True), (d(14), True),
+                      (date(2026, 12, 12), False), (date(2026, 12, 13), True)):
+        r = M.read(book, layout, ref)
+        lot = r.lots[0]
+        ok(f"기준 {ref!r}: 95000 {'완료' if done else '미완료'}", (lot.done, 15 in lot.dates, has(r, "기준 시각 뒤 날짜", "O5")) ==
+           ((d(13, 13, 2, 5), True, False) if done else (None, False, True)) and lot.start == d(12, 9, 15, 30), (lot.done, lot.start))
+    late = M.read(book, layout, d(12))
+    ok("자정 기준: 그날 오전의 투입(1000 · 최초투입시간)도 아직", late.lots[0].start is None and late.lots[0].first_in is None
+       and has(late, "기준 시각 뒤 날짜", "H5") and has(late, "기준 시각 뒤 투입", "B5"))
+    book = changed(put(O5=d(13)))
+    ok("시각 없는 칸은 그날 0시: 같은 날 자정 기준이면 진행, 전날이면 아직", M.read(book, layout, d(13)).lots[0].done == d(13)
+       and M.read(book, layout, d(12, 23, 59)).lots[0].done is None)
+
     # 빈 칸 = 건너뛴 공정
     r = run(put(I6=None, L6=None))
     skipped = [i for i in r.issues if i.row == 6]
@@ -338,6 +362,13 @@ def variants(folder):
     changed(rename("LOT 번호"))
     code, said, _ = cli("--preset", str(presets / "a.json"))
     ok("CLI: 제목이 다른 파일에는 저장한 양식을 쓰지 않음", code == 2 and "C2(조회대상 LOT)" in said, said)
+
+    # 기준 시각 입력: 날짜만 쓰면 그날 끝까지, 00:00을 쓰면 자정 그대로
+    changed(finish)
+    for ref, later, label in (("2026-12-13", False, "기준일 2026-12-13 (그날 끝까지)"), ("2026-12-13T00:00", True, "기준 시각 2026-12-13 00:00"),
+                              ("2026-12-13 00:01", True, "기준 시각 2026-12-13 00:01"), ("2026-12-13T13:02:05", False, "기준 시각 2026-12-13 13:02:05")):
+        _, said, html = cli("--ref", ref)
+        ok(f"CLI: --ref {ref}", ("일정!O5" in said and "기준 시각 뒤 날짜" in said) == later and label in html)
 
     # 미리보기
     changed(put(L13="<script>alert(1)</script>"))

@@ -81,7 +81,7 @@ def reference(source, ref):
             if v is not None and (x is None or (first and x.date() < first.date())):
                 bad = check = True
                 x = "bad"
-            elif x and x.date() > ref.date():
+            elif x and x > ref:
                 check, x = True, "later"
             days.append(x)
         good = [(i, x) for i, x in enumerate(days) if x and not isinstance(x, str)]
