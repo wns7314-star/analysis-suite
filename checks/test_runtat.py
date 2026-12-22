@@ -205,6 +205,75 @@ class RunTatPaste(Base):
         self.assertEqual({r.group for r in view.rows}, {V.NO_TARGET, V.CHECK, V.BEFORE})
         self.assertEqual(view.targets_from, "")
 
+    @staticmethod
+    def goals(value):
+        """TAT 시트의 목표 칸(C열)을 전부 value로.  None이면 빈칸."""
+        def change(wb):
+            for (cell,) in wb["TAT"].iter_rows(min_row=1, min_col=3, max_col=3):
+                if isinstance(cell.value, (int, float)):
+                    cell.value = value
+        return change
+
+    NO_GOALS = {"시트 없음": lambda wb: wb.remove(wb["TAT"]), "빈칸": goals(None), "확인 중": goals("확인 중"), "0일": goals(0), "시간 단위": goals("240시간")}
+
+    def gk007(self, view):
+        row = next(r for r in view.rows if r.lot.lot == "GK007")
+        return V.verdict(row), V.spent(row)
+
+    def test_a_new_file_without_targets_never_brings_back_the_old_ones(self):
+        for name, change in self.NO_GOALS.items():                # A(목표 10일) → B(목표 없음) → 붙여넣기
+            with self.subTest(name):
+                self.assertEqual(self.gk007(self.load(self.book("A.xlsx"))), ("3일 넘음", "13일 / 10일"))
+                path = self.book("B.xlsx", change)
+                opened = self.load(path)
+                pasted = self.paste(sheet_xml(load_workbook(path)["일정"]))
+                for view in (opened, pasted):
+                    self.assertEqual(self.gk007(view), ("목표 없음", "13일 / 목표 없음"))
+                    self.assertEqual({r.group for r in view.rows}, {V.NO_TARGET, V.CHECK, V.BEFORE})
+                self.assertEqual(self.told(pasted), self.told(opened))
+                short, warning = V.goal_source(pasted)
+                self.assertEqual(short, "목표 없음")
+                self.assertIn("판정하지 못했어요 — 마지막으로 연 파일(B.xlsx", warning)
+                self.assertNotIn("A.xlsx", warning)
+
+    def test_a_new_file_with_targets_replaces_the_old_ones(self):
+        self.load(self.book("A.xlsx"))
+        path = self.book("B.xlsx", self.goals(20))
+        opened = self.load(path)
+        pasted = self.paste(sheet_xml(load_workbook(path)["일정"]))
+        self.assertEqual([self.gk007(v) for v in (opened, pasted)], [("4일 여유", "13일 / 20일")] * 2)
+        self.assertEqual(self.told(pasted), self.told(opened))
+        self.assertTrue(V.goal_source(pasted)[0].startswith("목표: B.xlsx"))
+        self.assertEqual(V.goal_source(pasted)[1], "")
+
+    def test_a_target_missing_only_in_the_new_file_is_not_filled_from_the_old_one(self):
+        def change(wb):
+            for name, goal in wb["TAT"].iter_rows(min_col=2, max_col=3):
+                if isinstance(goal.value, (int, float)) and str(name.value).startswith("FM-D1"):
+                    goal.value = None
+        self.load(self.book("A.xlsx"))
+        path = self.book("B.xlsx", change)
+        opened = self.load(path)
+        pasted = self.paste(sheet_xml(load_workbook(path)["일정"]))
+        self.assertEqual(self.gk007(pasted), ("목표 없음", "13일 / 목표 없음"))
+        self.assertIn("2.5일 넘을 듯", [V.verdict(r) for r in pasted.rows])     # GK020(다른 모델)은 그대로 판정
+        self.assertEqual(self.told(pasted), self.told(opened))
+
+    def test_a_failed_file_and_the_example_do_not_touch_the_targets(self):
+        good = self.book("A.xlsx", self.goals(20))
+        self.load(good)
+        before = self.store.targets.read_bytes()
+        bad = self.dir / "깨짐.xlsx"
+        bad.write_bytes(b"not an excel file")
+        with self.assertRaises(M.ReadError):
+            self.load(bad)
+        with self.assertRaises(L.NeedLayout):
+            self.load(self.book("다른제목.xlsx", lambda wb: (self.other_titles(wb), wb.remove(wb["TAT"]))))
+        L.load(L.Source("예제", L.EXAMPLE), self.store)
+        self.assertEqual(self.store.targets.read_bytes(), before)
+        pasted = self.paste(sheet_xml(load_workbook(good)["일정"]))
+        self.assertEqual(self.gk007(pasted), ("4일 여유", "13일 / 20일"))
+
     def test_dates_without_a_year_are_refused_not_guessed(self):
         ws = load_workbook(self.book())["일정"]
         for form in ("%m/%d", "%y-%m-%d"):
@@ -318,6 +387,25 @@ class RunTatScreen(Base):
         self.assertEqual(self.app.note.get("1.0", "end-1c"), "쓰던 메모")
         self.until(lambda: self.store.notes.get("GK006", "FM-D1") == "쓰던 메모")
         self.assertEqual(self.app.view.ref, REF)
+
+    def test_targets_removed_from_the_open_file_are_gone_for_the_next_paste(self):
+        path = self.book()
+        self.open(path)
+        self.assertIn("GK007", self.lots())
+        self.book(change=lambda wb: wb.remove(wb["TAT"]))         # 열어 둔 파일이 TAT 시트 없이 다시 저장됨
+        self.until(lambda: not self.app.view.result.targets)
+        data = sheet_xml(load_workbook(path)["일정"])
+        self.app.begin(L.Source("붙여넣기", data=data), REF)
+        self.until(lambda: not self.app.worker and self.app.view.source.kind == "붙여넣기")
+        self.assertEqual(self.lots(), ["GK018", "GK022"])         # 목표 넘음 · 넘을 것 같음이 하나도 없음
+        self.assertIn("목표 없음", self.app.state.get())
+        self.assertIn("마지막으로 연 파일(일정.xlsx", self.app.message.get())
+        self.book()                                               # 목표가 있는 파일을 다시 열면 회복
+        self.open(path)
+        self.app.begin(L.Source("붙여넣기", data=data), REF)
+        self.until(lambda: not self.app.worker and self.app.view.source.kind == "붙여넣기")
+        self.assertIn("GK007", self.lots())
+        self.assertNotIn("판정하지 못했어요", self.app.message.get())
 
     def test_a_file_that_breaks_keeps_the_old_screen_and_says_so(self):
         path = self.book()

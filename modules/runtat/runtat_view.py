@@ -157,6 +157,17 @@ def detail(result, row):
     return out + [("주의", _line(i)) for i in issues(result, row) if i.kind != "TAT 기준 없음"]
 
 
+def goal_source(view):
+    """붙여넣은 표의 목표가 어디서 왔는지 (짧은 말, 못 쓰면 알릴 말).  파일 · 예제는 제 TAT 시트를 쓰므로 빈 글."""
+    if view.source.path:
+        return "", ""
+    if any(days is not None for days, _ in view.result.targets.values()):
+        return f"목표: {view.targets_from}", ""
+    if view.targets_from:
+        return "목표 없음", f"목표가 없어 판정하지 못했어요 — 마지막으로 연 파일({view.targets_from})에 쓸 수 있는 목표가 없어요"
+    return "목표 없음", "목표가 없어 판정하지 못했어요 — TAT 시트가 있는 파일을 한 번 연 뒤 다시 붙여넣어 주세요"
+
+
 def file_problems(result):
     """LOT 한 건이 아니라 파일 전체에 걸린 문제."""
     lay = result.layout

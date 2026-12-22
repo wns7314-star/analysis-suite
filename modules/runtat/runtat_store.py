@@ -60,15 +60,16 @@ class Store:
 
     # 붙여넣은 표에는 TAT 시트가 없으므로, 마지막으로 연 파일의 기준을 쓴다
     def remember_targets(self, book, layout):
+        """파일을 열 때마다 통째로 바꾼다.  시트가 없으면 빈 목록, 못 쓰는 값은 그대로 두어 붙여넣은 표에서도 똑같이 못 쓰게 한다."""
         s = book.sheet(layout.tat_sheet)
-        rows = [[_plain(s.get(r, layout.tat_key)), _plain(s.get(r, layout.tat_value))] for r in range(1, s.max_row + 1)]
-        write_json(self.targets, {"file": book.path.name, "at": f"{datetime.now():%Y-%m-%d %H:%M}", "rows": rows})
+        rows = [[_plain(s.get(r, layout.tat_key)), _plain(s.get(r, layout.tat_value))] for r in range(1, s.max_row + 1)] if s else []
+        write_json(self.targets, {"schema": 2, "file": book.path.name, "at": f"{datetime.now():%Y-%m-%d %H:%M}", "rows": rows})
 
     def last_targets(self):
-        """(줄 목록, '파일 이름, 읽은 때') 또는 ([], '')."""
+        """(줄 목록, '파일 이름, 읽은 때').  줄이 없어도 출처는 있을 수 있다.  연 파일이 없으면 ([], '')."""
         data = _read(self.targets)
         rows = data.get("rows")
-        if not isinstance(rows, list) or not all(isinstance(r, list) and len(r) == 2 for r in rows):
+        if data.get("schema") != 2 or not isinstance(rows, list) or not all(isinstance(r, list) and len(r) == 2 for r in rows):
             return [], ""
         return rows, f"{data.get('file', '')} · {data.get('at', '')}에 읽음"
 

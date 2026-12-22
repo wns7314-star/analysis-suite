@@ -357,6 +357,8 @@ class RunTat:
         self.show_page()
         self.fill(keep)
         problems = V.file_problems(view.result)
+        if no_goal := V.goal_source(view)[1]:
+            problems.insert(0, no_goal)
         if self.notes.warning:
             problems.append(self.notes.warning)
         if problems:
@@ -369,8 +371,8 @@ class RunTat:
             return
         v = self.view
         how = {"파일": "저장되면 자동으로 다시 읽음", "붙여넣기": "자동 갱신 없음, 바뀌면 다시 붙여넣기", "예제": "전부 가짜 데이터"}[v.source.kind]
-        goal = "" if v.source.path else f" · 목표: {v.targets_from}" if v.targets_from else " · 목표 없음 (TAT 시트가 있는 파일을 한 번 열어 주세요)"
-        self.state.set(f"{v.source.name} · {v.result.ref_text} · {v.at:%H:%M}에 읽음 ({how}){goal}")
+        goal = V.goal_source(v)[0]
+        self.state.set(f"{v.source.name} · {v.result.ref_text} · {v.at:%H:%M}에 읽음 ({how})" + (f" · {goal}" if goal else ""))
 
     def choose(self, i):
         self.chip = i

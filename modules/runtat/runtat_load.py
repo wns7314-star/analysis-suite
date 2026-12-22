@@ -51,7 +51,7 @@ class Loaded:
     at: datetime
     signature: tuple | None
     ref: object = None                  # 사용자가 정한 기준.  None이면 읽은 때
-    targets_from: str = ""              # 붙여넣은 표에 쓴 TAT 기준의 출처
+    targets_from: str = ""              # 붙여넣은 표: 마지막으로 연 파일 (쓸 목표가 없는 파일이어도)
 
 
 def signature(path):
@@ -215,7 +215,6 @@ def load(source, store, ref=None, layout=None, save_as=None):
     if save_as:
         store.save_preset(book, used, save_as)
     if source.kind == "파일":
+        store.remember_targets(book, used)                              # 목표가 없는 파일도: 이전 파일의 목표가 남지 않게
         store.remember_file(source.path)
-        if result.targets:
-            store.remember_targets(book, used)
     return Loaded(source, book, result, T.calculate(result), datetime.now(), seen, ref, came)
