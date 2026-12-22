@@ -52,9 +52,9 @@ WRITE = S.write_json
 
 
 def blocked(*names):
-    """메모 파일만 저장이 막힌 상태 (다른 설정은 저장됨)."""
+    """메모 파일만 저장이 막힌 상태 (다른 설정은 저장됨).  '전부'면 폴더 전체 쓰기 금지."""
     def write(path, value):
-        if Path(path).name in (names or ("메모.json",)):
+        if names == ("전부",) or Path(path).name in (names or ("메모.json",)):
             raise PermissionError(13, "막힘")
         WRITE(path, value)
     return patch.object(S, "write_json", write)
@@ -66,6 +66,7 @@ class Base(unittest.TestCase):
         self.addCleanup(self.tmp.cleanup)
         self.dir = Path(self.tmp.name)
         self.store = S.Store(self.dir / "저장")
+        self.addCleanup(S.Store.waiting.clear)
 
     def book(self, name="일정.xlsx", change=None):
         path = self.dir / name
@@ -328,6 +329,56 @@ class RunTatPaste(Base):
         self.assertEqual(self.store.targets.read_bytes(), before)
         pasted = self.paste(sheet_xml(load_workbook(good)["일정"]))
         self.assertEqual(self.gk007(pasted), ("4일 여유", "13일 / 20일"))
+
+    def restart(self):
+        """프로그램을 껐다 켬: 저장하지 못하고 들고 있던 것이 사라짐."""
+        S.Store.waiting.clear()
+        return S.Store(self.store.root)
+
+    def test_a_folder_that_cannot_be_written_still_opens_and_never_judges_by_the_old_targets(self):
+        """피클 N-0: A(목표 10일) → 폴더 전체 쓰기 금지 → B(20일) · C(목표 없음) → 붙여넣기 → 복구."""
+        self.load(self.book("A.xlsx"))
+        b, c = self.book("B.xlsx", self.goals(20)), self.book("C.xlsx", self.NO_GOALS["시트 없음"])
+        data = sheet_xml(load_workbook(b)["일정"])
+        disk = self.store.targets.read_bytes()
+        with blocked("전부"):
+            for path, verdict in ((c, ("목표 없음", "13일 / 목표 없음")), (b, ("4일 여유", "13일 / 20일"))):
+                with self.subTest(path.name):
+                    self.assertEqual(self.gk007(self.load(path)), verdict)
+                    self.store = S.Store(self.store.root)             # 다른 분석 건에서 도구를 새로 열어도 같음
+                    pasted = self.paste(data)
+                    self.assertEqual(self.gk007(pasted), verdict)
+                    self.assertIn(path.name, pasted.targets_from)
+                    self.assertEqual(self.store.last_file(), path)
+            self.assertEqual({name for name, _ in self.store.retry()}, {"목표", "최근 파일"})
+        self.assertEqual(self.store.targets.read_bytes(), disk)
+        self.assertEqual(self.store.retry(), [])
+        self.store = self.restart()
+        self.assertEqual((self.gk007(self.paste(data)), self.store.last_file()), (("4일 여유", "13일 / 20일"), b))
+
+    def test_a_late_save_never_replaces_what_another_window_opened_later(self):
+        self.load(self.book("A.xlsx"))
+        with blocked("전부"):
+            self.load(self.book("B.xlsx", self.goals(20)))
+        S.write_json(self.store.targets, {"schema": 2, "file": "C.xlsx", "at": "나중", "rows": [["x", 5]]})   # 다른 프로그램 창
+        self.assertEqual(self.store.last_targets(), ([["x", 5]], "C.xlsx · 나중에 읽음"))
+        self.assertEqual(self.store.retry(), [])
+        self.assertEqual(self.restart().last_targets()[0], [["x", 5]])
+
+    def test_columns_that_cannot_be_saved_are_still_used(self):
+        path = self.book("다른제목.xlsx", self.other_titles)
+        with self.assertRaises(L.NeedLayout) as caught:
+            self.load(path)
+        layout = M.find_layout(caught.exception.book, "일정", 2, None, {**caught.exception.error.found, "조회대상 LOT": 3})
+        with blocked("전부"):
+            self.assertEqual(len(self.load(path, layout=layout, save_as="양식").rows), 22)
+            self.assertIn("양식", self.load(path).result.layout.how)    # 자동으로 다시 읽을 때도 다시 묻지 않음
+            self.assertEqual([p.stem for p in self.store.preset_files()], ["양식"])
+            self.assertIn("열 맞추기 '양식'", [name for name, _ in self.store.retry()])
+            self.assertFalse(self.store.presets.exists())
+        self.assertEqual(self.store.retry(), [])
+        self.store = self.restart()
+        self.assertIn("양식", self.load(path).result.layout.how)
 
     def test_dates_without_a_year_are_refused_not_guessed(self):
         ws = load_workbook(self.book())["일정"]
@@ -677,6 +728,42 @@ class RunTatScreen(Base):
                     self.assertGreaterEqual(bar.winfo_height(), bar.winfo_reqheight())
                     self.assertGreaterEqual(sum(bool(self.app.tree.bbox(i)) for i in self.app.shown), 3)
         self.app.save_note()
+
+    def test_a_folder_that_cannot_be_written_opens_the_file_with_a_warning(self):
+        """피클 N-0: 폴더 전체 쓰기 금지에서 다른 파일을 열면 열리고, 빨간 줄로 알리고, 풀리면 스스로 저장."""
+        self.panel.RETRY_MS = 100
+        self.open(self.book("A.xlsx"))
+        self.pick("GK007")
+        b = self.book("B.xlsx", RunTatPaste.goals(20))
+        disk = self.store.recent.read_bytes()
+        with blocked("전부"):
+            self.open(b)
+            self.assertEqual((self.app.view.source.name, self.app.message.get()), ("B.xlsx", ""))
+            self.assertEqual({r.lot.target for r in self.app.rows} - {20, None}, set())
+            self.assertIn("파일은 열었지만 다음에 쓸 목표 · 최근 파일 저장을 못 했어요 (막힘)", self.app.unsaved.get())
+            self.assertNotIn("메모", self.app.unsaved.get())
+            with patch.object(self.panel.messagebox, "askyesno") as asked:      # 잃을 글이 없으므로 닫기 · 초기화를 막지 않음
+                self.assertTrue(self.app.may_close())
+                self.assertTrue(self.app.ready_to_reset())
+                asked.assert_not_called()
+            self.app.choose(8)
+            self.pick("GK007")
+            self.write("중요")
+            self.assertFalse(self.app.save_note())
+            self.assertRegex(self.app.unsaved.get(), "GK007 메모를 저장하지 못했어요[^\n]*\n파일은 열었지만")
+            for size in ("1060x710", "1060x548", "740x510"):
+                self.root.geometry(size)
+                self.until(lambda: self.root.winfo_width() == int(size.split("x")[0]))
+                self.root.update()
+                with self.subTest(size):
+                    bar = self.app.unsaved_bar
+                    self.assertLessEqual(bar.winfo_rooty() + bar.winfo_height(), self.root.winfo_rooty() + self.root.winfo_height())
+                    self.assertGreaterEqual(bar.winfo_height(), bar.winfo_reqheight())
+                    self.assertGreaterEqual(sum(bool(self.app.tree.bbox(i)) for i in self.app.shown), 3)
+            self.assertEqual(self.store.recent.read_bytes(), disk)
+        self.until(lambda: not self.app.unsaved.get())
+        self.assertFalse(S.Store.waiting)
+        self.assertEqual((S.Store(self.store.root).last_file(), self.on_disk("GK007")), (b, "중요"))
 
     def test_unknown_titles_open_the_column_screen_and_save_the_choice(self):
         path = self.book("다른제목.xlsx", self.other_titles)

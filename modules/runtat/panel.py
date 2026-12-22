@@ -473,7 +473,7 @@ class RunTat:
             self._later("note", 800, self.save_note)
 
     def save_note(self):
-        """쓰던 메모와 전에 저장하지 못한 메모를 모두 저장.  남은 것이 없으면 True.
+        """쓰던 메모와 전에 저장하지 못한 메모를 모두 저장.  남은 메모가 없으면 True.  저장하지 못한 설정 · 목표도 다시 저장한다.
         실패한 글은 LOT별 초안으로 남으므로 다른 LOT · 파일로 옮겨도 되고, 저장될 때까지 다시 시도한다."""
         here = self.notes
         if self.current and self.note.edit_modified():
@@ -487,7 +487,7 @@ class RunTat:
                 problem = error
             else:
                 saved |= done if notes is here else set()
-        self._show_unsaved(problem)
+        self._show_unsaved(problem, self.store.retry())
         for item, row in self.shown.items():
             if row.lot.lot and (here.key(row.lot.lot, row.lot.model) in saved or here.unsaved(row.lot.lot, row.lot.model)):
                 self.tree.set(item, "note", self.line(row))
@@ -514,15 +514,21 @@ class RunTat:
         return [(("예제 " if notes is self.store.example_notes else "") + d["lot"], d["text"])
                 for notes in (self.store.notes, self.store.example_notes) for d in notes.drafts.values()]
 
-    def _show_unsaved(self, problem):
-        """저장 안 된 메모가 있는 동안 늘 보이는 줄.  다른 안내에 덮이지 않게 따로 둔다."""
-        if problem is None:
+    def _show_unsaved(self, problem, settings):
+        """저장 안 된 것이 있는 동안 늘 보이는 줄.  다른 안내에 덮이지 않게 따로 둔다."""
+        if problem is None and not settings:
             self.unsaved_bar.grid_remove()
             self.unsaved.set("")
             return
-        lots = [lot for lot, _ in self._drafts()]
-        names = ", ".join(lots[:3]) + (f" 외 {len(lots) - 3}건" if len(lots) > 3 else "")
-        self.unsaved.set(f"{names} 메모를 저장하지 못했어요 ({problem.strerror or problem}). 쓴 글은 화면에 남아 있고, 저장될 때까지 자동으로 다시 시도해요.")
+        words = []
+        if problem:
+            lots = [lot for lot, _ in self._drafts()]
+            names = ", ".join(lots[:3]) + (f" 외 {len(lots) - 3}건" if len(lots) > 3 else "")
+            words.append(f"{names} 메모를 저장하지 못했어요 ({problem.strerror or problem}). 쓴 글은 화면에 남아 있고, 저장될 때까지 자동으로 다시 시도해요.")
+        if settings:
+            names, error = " · ".join(name for name, _ in settings), settings[0][1]
+            words.append(f"파일은 열었지만 다음에 쓸 {names} 저장을 못 했어요 ({error.strerror or error}). 저장되기 전에 프로그램을 닫으면 이전에 저장된 것을 써요.")
+        self.unsaved.set("\n".join(words))
         self.unsaved_bar.grid(row=3, column=0, sticky="ew", pady=(4, 0))
         self._later("retry", RETRY_MS, self.save_note)
 

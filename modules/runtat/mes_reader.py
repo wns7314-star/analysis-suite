@@ -366,18 +366,22 @@ def find_layout(book, sheet=None, header_row=None, data_row=None, fields=None, p
                   "사용자 지정" if manual else "자동", tat_sheet or TAT_SHEET, tat_key, tat_value)
 
 
-def save_preset(book, layout, path):
-    """열 맞추기를 저장.  제목 글자도 함께 저장해, 다른 양식의 파일에 잘못 쓰이지 않게 한다 (데이터 값은 저장하지 않음)."""
+def preset_data(book, layout):
+    """저장할 열 맞추기.  제목 글자도 함께 넣어, 다른 양식의 파일에 잘못 쓰이지 않게 한다 (데이터 값은 넣지 않음)."""
     s = book.sheet(layout.sheet)
     data = asdict(layout)
     data["titles"] = {f: [text(s.head(r, c)) for r in range(layout.header_row, layout.header_row + 3)] for f, c in layout.fields.items()}
-    Path(path).write_text(json.dumps(data, ensure_ascii=False, indent=2), encoding="utf-8")
+    return data
 
 
-def load_preset(book, path):
-    """저장한 열 맞추기를 이 파일에 적용.  제목이 다르면 LayoutError."""
+def save_preset(book, layout, path):
+    Path(path).write_text(json.dumps(preset_data(book, layout), ensure_ascii=False, indent=2), encoding="utf-8")
+
+
+def load_preset(book, path, data=None):
+    """저장한 열 맞추기를 이 파일에 적용.  제목이 다르면 LayoutError.  data: 아직 파일에 쓰지 못한 내용이 있으면 그것."""
     try:
-        data = json.loads(Path(path).read_text(encoding="utf-8"))
+        data = data or json.loads(Path(path).read_text(encoding="utf-8"))
         titles, columns, row = data["titles"], {f: int(data["fields"][f]) for f in FIELDS}, int(data["header_row"])
         options = {k: data[k] for k in ("sheet", "data_row", "process_start", "tat_sheet", "tat_key", "tat_value")}
         wanted = {f: list(titles[f]) for f in FIELDS}

@@ -6,6 +6,7 @@
 """
 import json
 import re
+import threading
 from datetime import datetime
 from pathlib import Path
 
@@ -14,6 +15,9 @@ from suite.core import user_dir, write_json
 
 
 class Store:
+    waiting = {}                        # 저장하지 못한 설정 · 목표 {path: (내용, 그때 파일 내용)}.  도구를 다시 만들어도 남게 프로그램 전체가 함께 쓴다
+    lock = threading.Lock()             # 읽기 스레드의 저장과 화면의 다시 저장이 겹치지 않게
+
     def __init__(self, root=None):
         self.root = Path(root) if root else user_dir() / "runtat"
         self.presets = self.root / "설정" / "열맞추기"
@@ -22,18 +26,51 @@ class Store:
         self.notes = Notes(self.root / "데이터" / "메모.json")
         self.example_notes = Notes(self.root / "데이터" / "메모_예제.json")      # 가짜 LOT의 메모가 실제 메모와 섞이지 않게
 
+    # 저장하지 못해도 파일은 열리고, 저장될 때까지 방금 연 파일의 것을 쓴다 (디스크에 남은 이전 파일의 목표로 판정하지 않게)
+    def _keep(self, path, value):
+        with self.lock:
+            try:
+                write_json(path, value)
+            except OSError:
+                self.waiting[path] = value, _read(path)
+            else:
+                self.waiting.pop(path, None)
+
+    def _recall(self, path):
+        """저장하지 못한 것이 있으면 그것.  그사이 다른 창에서 저장했으면 파일의 것이 더 새것이다."""
+        now = _read(path)
+        value, before = self.waiting.get(path, (now, now))
+        return value if now == before else now
+
+    def retry(self):
+        """저장하지 못한 것을 다시 저장하고, 아직 남은 것을 [(이름, 오류)]로 돌려준다."""
+        left = []
+        with self.lock:
+            for path, (value, before) in list(self.waiting.items()):
+                if self.root not in path.parents:
+                    continue
+                try:
+                    if _read(path) == before:           # 다른 창에서 새로 저장한 것은 덮지 않는다
+                        write_json(path, value)
+                except OSError as error:
+                    left.append(({self.recent: "최근 파일", self.targets: "목표"}.get(path, f"열 맞추기 '{path.stem}'"), error))
+                else:
+                    del self.waiting[path]
+        return left
+
     # 최근 파일
     def last_file(self):
-        path = _read(self.recent).get("path")
+        path = self._recall(self.recent).get("path")
         return Path(path) if isinstance(path, str) and path else None
 
     def remember_file(self, path):
-        write_json(self.recent, {"path": str(path)})
+        self._keep(self.recent, {"path": str(path)})
 
     # 열 맞추기
     def preset_files(self):
-        """최근에 저장한 것부터."""
-        return sorted(self.presets.glob("*.json"), key=lambda p: (-p.stat().st_mtime_ns, p.name))
+        """최근에 저장한 것부터.  아직 저장하지 못한 것이 맨 앞."""
+        new = [p for p in reversed(list(self.waiting)) if p.parent == self.presets]
+        return new + sorted((p for p in self.presets.glob("*.json") if p not in new), key=lambda p: (-p.stat().st_mtime_ns, p.name))
 
     def preset_path(self, name):
         name = re.sub(r'[\\/:*?"<>|\x00-\x1f]', "_", name).strip(" .")[:60]
@@ -43,17 +80,20 @@ class Store:
 
     def save_preset(self, book, layout, name):
         path = self.preset_path(name)
-        path.parent.mkdir(parents=True, exist_ok=True)
-        temp = path.with_suffix(".tmp")
-        M.save_preset(book, layout, temp)
-        temp.replace(path)
+        self._keep(path, M.preset_data(book, layout))
         return path
+
+    def delete_preset(self, name):
+        path = self.preset_path(name)
+        path.unlink(missing_ok=True)
+        with self.lock:
+            self.waiting.pop(path, None)
 
     def find_layout(self, book):
         """제목이 맞는 저장된 열 맞추기(최근 것 먼저), 없으면 자동."""
         for path in self.preset_files():
             try:
-                return M.load_preset(book, path)
+                return M.load_preset(book, path, self._recall(path))
             except M.LayoutError:
                 continue
         return M.find_layout(book)
@@ -63,11 +103,11 @@ class Store:
         """파일을 열 때마다 통째로 바꾼다.  시트가 없으면 빈 목록, 못 쓰는 값은 그대로 두어 붙여넣은 표에서도 똑같이 못 쓰게 한다."""
         s = book.sheet(layout.tat_sheet)
         rows = [[_plain(s.get(r, layout.tat_key)), _plain(s.get(r, layout.tat_value))] for r in range(1, s.max_row + 1)] if s else []
-        write_json(self.targets, {"schema": 2, "file": book.path.name, "at": f"{datetime.now():%Y-%m-%d %H:%M}", "rows": rows})
+        self._keep(self.targets, {"schema": 2, "file": book.path.name, "at": f"{datetime.now():%Y-%m-%d %H:%M}", "rows": rows})
 
     def last_targets(self):
         """(줄 목록, '파일 이름, 읽은 때').  줄이 없어도 출처는 있을 수 있다.  연 파일이 없으면 ([], '')."""
-        data = _read(self.targets)
+        data = self._recall(self.targets)
         rows = data.get("rows")
         if data.get("schema") != 2 or not isinstance(rows, list) or not all(isinstance(r, list) and len(r) == 2 for r in rows):
             return [], ""

@@ -193,6 +193,7 @@ def clipboard(widget):
 # ── 읽기 ─────────────────────────────────────────────────────────────────────────────────────────
 def load(source, store, ref=None, layout=None, save_as=None):
     """layout · save_as: 열 맞추기 화면에서 정한 것.  끝까지 읽힌 뒤에만 저장한다.
+    목표 · 최근 파일 · 열 맞추기를 저장하지 못해도 파일은 열린다 (Store가 들고 있다가 다시 저장).
 
     ReadError · PasteError · NeedLayout을 낼 수 있다."""
     seen = signature(source.path) if source.path else None              # 읽는 동안 바뀌면 다음 확인 때 다시 읽게 먼저 본다

@@ -147,5 +147,5 @@ class MappingPage:
     def delete(self):
         name = self.saved.get()
         if name and messagebox.askyesno("열 맞추기", f"저장된 ‘{name}’을(를) 지울까요?", parent=self.frame):
-            self.store.preset_path(name).unlink(missing_ok=True)
+            self.store.delete_preset(name)
             self._list_saved()
