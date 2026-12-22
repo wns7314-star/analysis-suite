@@ -116,6 +116,11 @@ class Session:
             return True
         return getattr(self.app, 'is_generating', False) or (worker is not None and worker.is_alive())
 
+    def may_close(self):
+        """False: the tool still holds something it could not save and the user chose to stay."""
+        ask = getattr(self.app, 'may_close', None)
+        return ask is None or ask()
+
     def close(self, *, remember=True):
         if self.tool.id == 'image':
             if remember:
