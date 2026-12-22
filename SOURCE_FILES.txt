@@ -26,6 +26,7 @@ checks/test_metrology.py
 checks/test_mutation_harness.py
 checks/test_packaging.py
 checks/test_pc_bugfixes.py
+checks/test_runtat.py
 checks/test_tool_restructure.py
 checks/test_user_flow.py
 checks/test_ux_p0.py
@@ -97,6 +98,17 @@ modules/ocr/tests/test_measurement_ocr_v2.py
 modules/ocr/tests/test_offline_policy.py
 modules/ocr/tests/test_ordering_v23.py
 modules/ocr/tests/test_regressions_v22.py
+modules/runtat/examples/가짜_TAT_일정.xlsx
+modules/runtat/guide.json
+modules/runtat/mes_reader.py
+modules/runtat/module.json
+modules/runtat/panel.py
+modules/runtat/preview.py
+modules/runtat/runtat_load.py
+modules/runtat/runtat_mapping.py
+modules/runtat/runtat_store.py
+modules/runtat/runtat_view.py
+modules/runtat/tat_calc.py
 modules/statistics_tool/data_verdict.py
 requirements.txt
 run_module.py
