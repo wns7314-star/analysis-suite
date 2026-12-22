@@ -2,11 +2,13 @@
 from __future__ import annotations
 
 import json
+import math
 import os
 import threading
 import tkinter as tk
+from dataclasses import dataclass, field
 from pathlib import Path
-from tkinter import filedialog, messagebox, ttk
+from tkinter import filedialog, font as tkfont, messagebox, ttk
 
 import numpy as np
 from PIL import Image, ImageDraw, ImageTk
@@ -14,16 +16,18 @@ from PIL import Image, ImageDraw, ImageTk
 import pair_compare as pc
 from comparison_data import read_records
 from measure_io import FORMATS
-from measure_math import AXES, segments
+from measure_math import AXES, UNITS, segments
 from suite import theme
 
 MODES = ('나란히', '겹쳐 보기', '밀어 보기', '차이 강조')
 COLOR = {'a': '#19b39a', 'b': '#ff8a3d'}
+BAR_COLOR = '#ffc765'      # the scale bar the user clicked (same as 직접 측정)
 SLIDER = {'겹쳐 보기': ('불량 B 비율', 50), '밀어 보기': ('경계 위치', 50), '차이 강조': ('차이 기준(밝기)', 30)}
 
 
-GROUPS = ('stage', 'measure')
-SIDE_OF = {'a': 'a', 'b': 'b', 'ma': 'a', 'mb': 'b'}       # a canvas -> the image it shows (measurable canvases)
+# each has its own zoom/position: the pictures (in A's coordinates), and one picture alone in its own pixels while
+# the user clicks the ends of its scale bar
+GROUPS = ('stage', 'scale')
 
 
 SIDE_TAG = {'normal': '[정상] ', 'defect': '[불량] '}
@@ -41,30 +45,38 @@ def old_group_entries(project):
     return []
 
 
-# 피클 #157: the right 직접 측정 pane at the default window 1320×850 — the pictures ask for 80 px (and grow with the
-# window), the table for 3 rows; in a smaller window the table gives up rows first
-MEASURE_HEIGHT = 80
-TABLE_ROWS = 3
+TABLE_ROWS = 3      # the table asks for this many rows and grows with the window
+NEED_TWO = '나란히'  # the view where A and B can be clicked apart
+
+
+@dataclass
+class Bar:
+    """The scale bar of one image as it is being typed in: its two ends (image pixels), length and unit."""
+    value: tk.StringVar
+    unit: tk.StringVar
+    points: list = field(default_factory=list)
+    dirty: bool = False       # changed since the last [적용]
+    error: str = ''
+
 
 class View:
-    """A canvas that draws a picture in A's coordinates with the shared zoom/position."""
+    """A canvas that draws a picture with the shared zoom/position."""
 
-    def __init__(self, panel, parent, side, group='stage', **size):
-        self.panel, self.side, self.group = panel, side, group
-        self.canvas = tk.Canvas(parent, background=theme.INK, highlightthickness=0, cursor='crosshair', **size)
+    def __init__(self, panel, parent, side):
+        self.side = side
+        self.canvas = tk.Canvas(parent, background=theme.INK, highlightthickness=0, cursor='crosshair',
+                                width=280)     # asks for little: the results get the width their numbers need, the rest is the pictures'
         self.photo = None
         self.last_image = None
         self.title = ''
         c = self.canvas
-        g = group
-        c.bind('<Configure>', lambda _e: panel.resized(g))
-        c.bind('<MouseWheel>', lambda e: panel.zoom_at(1.25 if e.delta > 0 else 0.8, e.x, e.y, g))
-        c.bind('<Button-4>', lambda e: panel.zoom_at(1.25, e.x, e.y, g))
-        c.bind('<Button-5>', lambda e: panel.zoom_at(0.8, e.x, e.y, g))
-        c.bind('<ButtonPress-3>', lambda e: panel.pan_start(e.x, e.y, g))
-        c.bind('<B3-Motion>', lambda e: panel.pan_move(e.x, e.y, g))
+        c.bind('<Configure>', lambda _e: panel.resized())
+        c.bind('<MouseWheel>', lambda e: panel.zoom_at(1.25 if e.delta > 0 else 0.8, e.x, e.y))
+        c.bind('<Button-4>', lambda e: panel.zoom_at(1.25, e.x, e.y))
+        c.bind('<Button-5>', lambda e: panel.zoom_at(0.8, e.x, e.y))
+        c.bind('<ButtonPress-3>', lambda e: panel.pan_start(e.x, e.y))
+        c.bind('<B3-Motion>', lambda e: panel.pan_move(e.x, e.y))
         c.bind('<Button-1>', lambda e: panel.click(self.side, e.x, e.y))
-        c.bind('<Motion>', lambda e: panel.hover(self.side, e.x, e.y))
 
     def size(self):
         return max(self.canvas.winfo_width(), 20), max(self.canvas.winfo_height(), 20)
@@ -74,8 +86,8 @@ class View:
         self.last_image = image
         self.photo = ImageTk.PhotoImage(image, master=self.canvas)
         self.canvas.create_image(0, 0, anchor='nw', image=self.photo)
-        if self.title:          # 피클 #157: the name sits on the picture, not on a line of its own above it
-            item = self.canvas.create_text(4, 2, anchor='nw', text=self.title, fill=COLOR.get(self.side[-1], 'white'),
+        if self.title:          # the name sits on the picture: which of the two is A, which is B
+            item = self.canvas.create_text(4, 2, anchor='nw', text=self.title, fill=COLOR.get(self.side, 'white'),
                                            font=(theme.font_family(self.canvas), 9, 'bold'))
             box = self.canvas.bbox(item)
             if box:
@@ -94,8 +106,6 @@ class PairPanel:
         self.aligned = self.mask = None
         self.rows: list[pc.PairRow] = []
         self.pending = {'a': [], 'b': []}
-        # each group of canvases has its own zoom/position, in A's coordinates: the left stage (the view modes) and
-        # the right 직접 측정 pane (A and B side by side, always — 뮤즈 149-2)
         self.tf = {g: {'zoom': 1.0, 'origin': (0.0, 0.0), 'fit': True, 'moved': False} for g in GROUPS}
         self.cache = {}
         self.changed = None
@@ -106,7 +116,15 @@ class PairPanel:
         self.axis = tk.StringVar(parent, value=AXES[2])
         self.level = tk.DoubleVar(parent, value=50)
         self.info = {'a': tk.StringVar(parent), 'b': tk.StringVar(parent)}
+        self.reason = tk.StringVar(parent)
+        self.bars = {s: Bar(tk.StringVar(parent), tk.StringVar(parent)) for s in ('a', 'b')}
+        self.scale_side = None          # the image whose scale bar is being clicked (shown alone on the left)
+        self.loading_bar = False
+        self.typed = {}                 # {image digest: (scale, source)} typed on this screen: back when the image is
 
+        style = ttk.Style(parent)          # lower buttons where the height is short
+        style.configure('Small.TButton', padding=(8, 3))
+        style.configure('Small.Primary.TButton', padding=(10, 3))
         page = ttk.Frame(parent)
         page.pack(fill='both', expand=True)
         self.frame = page
@@ -147,13 +165,13 @@ class PairPanel:
             ttk.Radiobutton(tools, text=m, value=m, variable=self.mode, command=self.mode_changed).pack(side='left', padx=(0, 6))
         self.slider_label = ttk.Label(tools, text='')
         self.slider_label.pack(side='left', padx=(10, 4))
-        self.slider = ttk.Scale(tools, from_=0, to=100, variable=self.level, command=lambda _v: self.slid(), length=160)
+        self.slider = ttk.Scale(tools, from_=0, to=100, variable=self.level, command=lambda _v: self.slid(), length=140)
         self.slider.pack(side='left')
         ttk.Separator(tools, orient='vertical').pack(side='left', fill='y', padx=10)
         ttk.Button(tools, text='위치 자동 맞춤', command=self.auto_align).pack(side='left')
         for text, d in (('←', (-1, 0)), ('→', (1, 0)), ('↑', (0, -1)), ('↓', (0, 1))):
             ttk.Button(tools, text=text, width=3, command=lambda d=d: self.nudge(*d)).pack(side='left', padx=1)
-        ttk.Button(tools, text='맞춤 보기', command=self.fit).pack(side='right')
+        ttk.Button(tools, text='맞춤 보기', command=lambda: self.fit()).pack(side='right')
 
         # 도구 재편 단계 7: 다르게 보이는 영역 — 어느 보기에서나 윤곽, 면적률, 민감도, 캡처 (판정이 아님)
         region_row = ttk.Frame(page)
@@ -173,72 +191,293 @@ class PairPanel:
         self.sensitivity_scale.pack(side='left')
         self.sensitivity_scale.state(['disabled'])
         ttk.Label(region_row, textvariable=self.region_text, foreground=theme.RED).pack(side='left', padx=(10, 0))
+        # in the free part of this row: the right side is left to the results
+        ttk.Label(region_row, text='관찰 내용').pack(side='left', padx=(14, 4))
+        ttk.Entry(region_row, textvariable=self.note, width=12).pack(side='left', fill='x', expand=True, padx=(0, 10))
         self.region_caution = ttk.Label(page, text=f'{pc.REGION_NOTE} · {pc.ALIGN_CAUTION}', foreground=theme.MUTED)
 
+        self.build_scale_line(page)
         ttk.Label(page, textvariable=self.status, wraplength=1000, foreground=theme.MUTED).pack(side='bottom', anchor='w', pady=(4, 0))
         body = ttk.PanedWindow(page, orient='horizontal')
         body.pack(fill='both', expand=True)
         self.stage = ttk.Frame(body)
-        side = ttk.Frame(body, width=380)
+        side = ttk.Frame(body)
         body.add(self.stage, weight=3)
-        body.add(side, weight=2)
+        body.add(side, weight=1)
         self.stage.rowconfigure(0, weight=1)
         self.views = {'a': View(self, self.stage, 'a'), 'b': View(self, self.stage, 'b'), 'o': View(self, self.stage, 'o')}
 
         ttk.Label(side, textvariable=self.result, wraplength=330, foreground=theme.INK,
                   font=(theme.font_family(parent), 10, 'bold')).pack(anchor='w', pady=(0, 4))
-        note = ttk.Frame(side)
-        note.pack(fill='x', pady=(0, 6))
-        ttk.Label(note, text='관찰 내용').pack(side='left')
-        ttk.Entry(note, textvariable=self.note).pack(side='left', fill='x', expand=True, padx=(4, 0))
-        # 뮤즈 149-2 (쥬드님 실사용): 직접 측정은 오른쪽에서 — A와 B를 한 번에 보며 같은 곳을 두 점씩 찍음 (왼쪽 보기와 상관없이)
-        box = ttk.LabelFrame(side, text='직접 측정 · A·B 함께 보며 재기', padding=6)
+        # 쥬드님 #236: no pictures here — the left ones are measured, this side holds only the results
+        box = ttk.LabelFrame(side, text='직접 측정 결과', padding=6)
         self.measure_box = box
         box.pack(fill='both', expand=True)
         self.steps = tk.StringVar(parent)
-        steps = ttk.Label(box, textvariable=self.steps, foreground=theme.INK)
-        steps.pack(anchor='w', fill='x')
-        steps.bind('<Configure>', lambda e: steps.configure(wraplength=max(e.width - 4, 200)))
-        # 피클 #157: at the default window (1320×850) the table showed 0 rows and the buttons were squashed.  pack
-        # gives space in packing order and takes it back from the last packed first, so the order here is the
-        # priority: buttons → the two pictures (MEASURE_HEIGHT each, never squeezed out) → 방향 line → file lines →
-        # the table last (the one that gets fewer rows in a small window).  Extra height goes to pictures and table.
+        self.steps_line = ttk.Frame(box)
+        self.steps_line.pack(side='top', fill='x')
+        self.side_by_side_button = ttk.Button(self.steps_line, text='‘나란히’로 바꾸기', style='Small.Primary.TButton',
+                                              command=self.to_side_by_side)
+        self.steps_label = self.wrapped(ttk.Label(self.steps_line, textvariable=self.steps, foreground=theme.INK))
+        self.steps_label.pack(side='left', fill='x', expand=True)
+        # pack takes space back from the last packed first, so this order is the priority: buttons → 방향 line →
+        # the table → the reason line (in a small window it goes first; picking a row shows it at the bottom too)
         line = ttk.Frame(box)
         line.pack(side='bottom', fill='x', pady=(4, 0))
-        ttk.Button(line, text='선택 삭제', command=self.remove).pack(side='left')
-        ttk.Button(line, text='찍던 점 취소', command=self.cancel_points).pack(side='left', padx=4)
-        ttk.Button(line, text='두 행 짝짓기', command=self.pair_rows).pack(side='left')
-        ttk.Button(line, text='짝 풀기', command=self.unpair_rows).pack(side='left', padx=(4, 0))
-        pane = ttk.Frame(box)
-        pane.pack(side='top', fill='both', expand=True, pady=(2, 0))
-        pane.columnconfigure(0, weight=1, uniform='measure')
-        pane.columnconfigure(1, weight=1, uniform='measure')
-        pane.rowconfigure(0, weight=1)
-        for col, name in enumerate(('ma', 'mb')):
-            self.views[name] = View(self, pane, name, 'measure', height=MEASURE_HEIGHT, width=160)
-            self.views[name].canvas.grid(row=0, column=col, sticky='nsew', padx=(0, 2) if col == 0 else (2, 0))
+        ttk.Button(line, text='선택 삭제', style='Small.TButton', command=self.remove).pack(side='left')
+        ttk.Button(line, text='찍던 점 취소', style='Small.TButton', command=self.cancel_points).pack(side='left', padx=4)
+        ttk.Button(line, text='두 행 짝짓기', style='Small.TButton', command=self.pair_rows).pack(side='left')
+        ttk.Button(line, text='짝 풀기', style='Small.TButton', command=self.unpair_rows).pack(side='left', padx=(4, 0))
         line = ttk.Frame(box)
-        line.pack(side='top', fill='x', pady=(2, 0))
+        line.pack(side='top', fill='x', pady=(4, 0))
         ttk.Label(line, text='방향').pack(side='left')
         ttk.Combobox(line, textvariable=self.axis, values=AXES, state='readonly', width=6).pack(side='left', padx=4)
-        ttk.Button(line, text='맞춤', command=lambda: self.fit('measure')).pack(side='left', padx=(4, 0))
-        ttk.Button(line, text='직접 측정 기록 가져오기', command=self.import_records).pack(side='right')
-        info = ttk.Frame(box)
-        info.pack(side='top', fill='x')
-        for s_ in ('a', 'b'):     # one line each (no wrapping): the table below needs the height
-            ttk.Label(info, textvariable=self.info[s_], foreground=theme.MUTED,
-                      font=(theme.font_family(parent), 8)).pack(anchor='w')
+        ttk.Button(line, text='직접 측정 기록 가져오기', style='Small.TButton', command=self.import_records).pack(side='right')
         self.table = ttk.Treeview(box, columns=('axis', 'a', 'b', 'diff', 'pct', 'why'), height=TABLE_ROWS,
                                   selectmode='extended')
-        for c, t, w in (('#0', '#', 30), ('axis', '방향', 56), ('a', '정상 A', 72), ('b', '불량 B', 72),
-                        ('diff', '차이 B−A', 64), ('pct', '변화율', 58), ('why', '짝·비교 불가 사유', 220)):
+        small = tkfont.Font(root=parent, family=theme.font_family(parent), size=10)
+        head = tkfont.Font(root=parent, family=theme.font_family(parent), size=9, weight='bold')
+        # as wide as the longest value (whatever the PC's font and display scale); the last column is shown only where
+        # there is room left for it — its full text is on the line below the table
+        self.column_width = {}
+        for c, t, sample in (('#0', '#', '00'), ('axis', '방향', '가로'), ('a', '정상 A', '188.8 µm'), ('b', '불량 B', '188.8 µm'),
+                             ('diff', '차이 불량B−정상A', '+188.8 µm'), ('pct', '변화율', '+100.0%'), ('why', '짝·사유', '같은 위치(자동)')):
             self.table.heading(c, text=t)
-            self.table.column(c, width=w, minwidth=28, anchor='center', stretch=False)
-        self.table.pack(side='top', fill='both', expand=True, pady=(2, 0))
+            wide = max(small.measure(sample) + 14, head.measure(t) + 18)
+            self.column_width[c] = wide
+            self.table.column(c, width=wide, minwidth=wide, anchor='center', stretch=c == 'why')
+        self.table.configure(displaycolumns=self.table['columns'][:-1])
+        self.table.pack(side='top', fill='both', expand=True, pady=(4, 0))
+        self.table.bind('<Configure>', lambda e: self.fit_columns(e.width))
+        self.wrapped(ttk.Label(box, textvariable=self.reason, foreground=theme.MUTED,
+                               font=(theme.font_family(parent), 9))).pack(side='bottom', anchor='w', fill='x', pady=(3, 0))
         self.table.tag_configure('big', foreground=theme.RED, background=theme.RED_SOFT)
-        self.table.bind('<<TreeviewSelect>>', lambda _e: self.repaint())
+        self.table.bind('<<TreeviewSelect>>', lambda _e: self.row_picked())
         self.mode_changed()
         self.panel_shown()
+
+    @staticmethod
+    def wrapped(label):
+        """A label that wraps at its own width."""
+        label.bind('<Configure>', lambda e: label.configure(wraplength=max(e.width - 4, 160)))
+        return label
+
+    # ------------------------------------------------------------------ scale bar (쥬드님 #236)
+    def build_scale_line(self, page):
+        """One line above the pictures, A on the left and B on the right: click the two ends of the bar on the picture →
+        type its length → [적용].  The same steps and the same calculation (measure_math.Scale) as 직접 측정."""
+        box = ttk.Frame(page)
+        self.scale_box = box
+        box.pack(fill='x', pady=(0, 4))
+        self.bar_names, self.bar_buttons, self.bar_entries, self.bar_states = {}, {}, {}, {}
+        for col, s in enumerate(('a', 'b')):
+            box.columnconfigure(col, weight=1, uniform='bar')
+            half = ttk.Frame(box)
+            half.grid(row=0, column=col, sticky='new', padx=(0, 8) if col == 0 else (8, 0))
+            line = ttk.Frame(half)
+            line.pack(fill='x')
+            bar = self.bars[s]
+            self.bar_names[s] = ttk.Label(line, foreground=COLOR[s], font=(theme.font_family(page), 10, 'bold'))
+            self.bar_names[s].pack(side='left')
+            self.bar_buttons[s] = ttk.Button(line, style='Small.TButton', command=lambda s=s: self.pick_bar(s))
+            self.bar_buttons[s].pack(side='left', padx=(6, 8))
+            ttk.Label(line, text='바 길이').pack(side='left')
+            entry = ttk.Entry(line, textvariable=bar.value, width=7, justify='right')
+            entry.pack(side='left', padx=4)
+            entry.bind('<Return>', lambda _e, s=s: self.apply_bar(s))
+            self.bar_entries[s] = entry
+            ttk.Combobox(line, textvariable=bar.unit, values=list(UNITS), state='readonly', width=4).pack(side='left')
+            ttk.Button(line, text='적용', style='Small.Primary.TButton',
+                       command=lambda s=s: self.apply_bar(s)).pack(side='left', padx=(6, 0))
+            for var in (bar.value, bar.unit):
+                var.trace_add('write', lambda *_a, s=s: self.bar_edited(s))
+            self.bar_states[s] = self.wrapped(ttk.Label(half, textvariable=self.info[s], foreground=theme.MUTED,
+                                                        font=(theme.font_family(page), 9)))
+            self.bar_states[s].pack(anchor='w', fill='x')
+
+    def fill_bar(self, side):
+        """The boxes show the scale in use (the bar the program read, or the one typed before)."""
+        scale = getattr(self, side).scale
+        bar = self.bars[side]
+        known = scale is not None and scale.method != 'HFW'       # an HFW scale has no bar to show
+        bar.points = [tuple(p) for p in scale.points] if known else []
+        bar.dirty, bar.error = False, ''
+        self.loading_bar = True
+        try:
+            bar.value.set(repr(float(scale.label_value)).removesuffix('.0') if known else '')
+            bar.unit.set(scale.label_unit if known else '')
+        finally:
+            self.loading_bar = False
+
+    def bar_edited(self, side):
+        if self.loading_bar:
+            return
+        self.bars[side].dirty, self.bars[side].error = True, ''
+        self.show_bars()
+
+    def pick_bar(self, side):
+        """[양 끝 찍기]: the picture alone on the left, in its own pixels (B is otherwise drawn moved onto A, and its
+        footer can be outside), until the length is applied.  Pressed again: cancelled."""
+        if self.scale_side == side:
+            self.end_pick()
+            self.refresh()
+            return
+        if getattr(self, side) is None:
+            self.status.set('먼저 이미지를 고르세요.')
+            return
+        if self.scale_side:
+            self.end_pick()
+        bar = self.bars[side]
+        self.before_pick = (bar.points, bar.dirty)
+        bar.points, bar.dirty, bar.error = [], True, ''
+        self.scale_side = side
+        self.pending = {'a': [], 'b': []}
+        self.tf['scale'].update(fit=True, moved=False)
+        self.layout_stage()
+        self.refresh()
+
+    def end_pick(self):
+        """Back to the view chosen above; ends clicked only halfway are dropped and the earlier ones stay."""
+        bar = self.bars[self.scale_side]
+        if len(bar.points) < 2:
+            bar.points = self.before_pick[0]
+            bar.dirty = self.before_pick[1]
+        bar.error = ''
+        self.scale_side = None
+        self.layout_stage()
+
+    def bar_click(self, x, y):
+        side = self.scale_side
+        picture, bar = getattr(self, side), self.bars[side]
+        point = self.to_a(x, y)
+        if not (0 <= point[0] < picture.image.width and 0 <= point[1] < picture.image.height):
+            return
+        if len(bar.points) == 2:          # a third click starts over
+            bar.points = []
+        if bar.points and max(abs(bar.points[0][k] - point[k]) for k in (0, 1)) < 2:
+            bar.error = '두 끝이 너무 가깝습니다. 바의 반대쪽 끝을 클릭하세요.'
+        else:
+            bar.points = [*bar.points, point]
+            bar.error = ''
+            bar.dirty = True
+            if len(bar.points) == 2:
+                self.bar_entries[side].focus_set()
+                self.bar_entries[side].selection_range(0, 'end')
+        self.refresh()
+
+    def apply_bar(self, side):
+        picture, bar = getattr(self, side), self.bars[side]
+        if picture is None:
+            self.status.set('먼저 이미지를 고르세요.')
+            return
+        if len(bar.points) != 2:
+            bar.error = '먼저 [양 끝 찍기]를 누르고 왼쪽 사진에서 스케일바의 양 끝을 클릭하세요.'
+            self.show_bars()
+            return
+        if picture.scale and not bar.dirty:
+            if self.scale_side == side:
+                self.end_pick()
+            self.refresh()
+            return
+        try:
+            scale = pc.typed_scale(picture, bar.points, bar.value.get().strip(), bar.unit.get())
+        except (ValueError, OverflowError) as exc:
+            bar.error = str(exc)
+            self.show_bars()
+            return
+        doubts = pc.scale_doubts(picture, scale, self.b if side == 'a' else self.a)
+        measured = sum(1 for r in self.rows if getattr(r, side))
+        if picture.scale and measured and abs(scale.x_nm / picture.scale.x_nm - 1) > 1e-9:
+            doubts.append(f'이미 잰 {self.model[side + "_label"]} 측정 {measured}개를 새 축척으로 다시 계산합니다.')
+        if doubts and not messagebox.askyesno('축척 확인', '\n\n'.join(doubts) + '\n\n이대로 적용할까요?',
+                                              parent=self.frame, default='no'):
+            return
+        picture.scale, picture.manual = scale, True
+        picture.scale_source = '직접 입력한 스케일바'
+        self.typed[picture.digest] = scale, picture.scale_source
+        bar.dirty, bar.error = False, ''
+        if self.scale_side:
+            self.end_pick()
+        other = 'b' if side == 'a' else 'a'
+        self.scale_changed()
+        self.keep_status = True
+        self.status.set(f"{self.model[side + '_label']} 축척을 적용했습니다: 1 px = {pc.fmt(scale.x_nm, 'nm')}." +
+                        ('' if getattr(self, other) is None or getattr(self, other).scale else
+                         f" {self.model[other + '_label']}도 스케일바 길이를 넣어야 두 값의 차이가 나옵니다."))
+        self.refresh()
+        self.keep_status = False
+
+    def scale_changed(self):
+        """A new scale can change the size ratio of the two pictures: line them up again only then."""
+        if self.a and self.b and abs(pc.ratio_of(self.a, self.b) - self.ratio) > 1e-6:
+            self.auto_align()
+        else:
+            self.refresh()
+
+    def bar_text(self, side):
+        """(what to do next or what is in use, colour) for one image's scale."""
+        picture, bar = getattr(self, side), self.bars[side]
+        if picture is None:
+            return '이미지를 고르지 않았습니다.', theme.MUTED
+        if bar.error:
+            return bar.error, theme.RED
+        span = math.dist(*bar.points) if len(bar.points) == 2 else None
+        if self.scale_side == side:
+            if span is None:
+                which = '한쪽' if not bar.points else '반대쪽'
+                return (f'왼쪽 사진에서 스케일바의 {which} 끝을 클릭하세요 ({len(bar.points)}/2) · 휠로 확대',
+                        theme.BLUE)
+            rough = f' · 바가 짧아 1 px 차이에 {100 / span:.1f}% 달라집니다 (확대해 찍기)' if span < 100 else ''
+            return f'바 = {span:.1f} px. 사진에 적힌 바 길이·단위를 넣고 [적용]을 누르세요{rough}', theme.BLUE
+        if bar.dirty:
+            if span is None:
+                return '[양 끝 찍기]로 스케일바의 양 끝도 찍어야 적용됩니다.', theme.RED
+            return ('아직 적용 전입니다 — 바 길이·단위를 확인하고 [적용]을 누르세요.' +
+                    (f' (지금 값은 1 px = {pc.fmt(picture.scale.x_nm, "nm")} 기준)' if picture.scale else ''), theme.RED)
+        if picture.scale:
+            s = picture.scale
+            what = '전체 폭(HFW)' if s.method == 'HFW' else '바'
+            return (f'✓ {what} {s.label_value:g} {s.label_unit} = {s.reference_px:.4g} px → 1 px = {pc.fmt(s.x_nm, "nm")} · '
+                    f'{picture.scale_source}', theme.GREEN)
+        if span is not None:
+            return f'녹색 바 양 끝을 찾았습니다({span:.0f} px). 사진에 적힌 바 길이와 단위만 넣고 [적용]을 누르세요.', theme.RED
+        return picture.scale_source, theme.MUTED if picture.scale_source.startswith('스케일바 읽는 중') else theme.RED
+
+    def short(self, side):
+        return self.model[side + '_label'].replace(' (역할 미확인)', '')
+
+    def show_bars(self):
+        for side in ('a', 'b'):
+            text, colour = self.bar_text(side)
+            self.info[side].set(text)
+            self.bar_states[side].configure(foreground=colour)
+            self.bar_names[side].configure(text=self.short(side) + ' 스케일바')
+            self.bar_buttons[side].configure(text='찍기 그만' if self.scale_side == side else '양 끝 찍기')
+
+    def to_side_by_side(self):
+        self.mode.set(NEED_TWO)
+        self.mode_changed()
+
+    def fit_columns(self, width):
+        """The numbers are never cut: the last column (pair · reason) gives way first."""
+        every = self.table['columns']
+        shown = every if width >= sum(self.column_width.values()) else every[:-1]
+        if tuple(self.table['displaycolumns']) != tuple(shown):
+            self.table.configure(displaycolumns=shown)
+
+    def row_picked(self):
+        self.show_reason()
+        if self.table.selection() and self.reason.get():
+            self.status.set(self.reason.get())
+        self.repaint()
+
+    def show_reason(self):
+        """The full text of the last column: of the row picked, else of the first row that could not be compared."""
+        t = self.table
+        chosen = t.selection()
+        rows = [(k, t.item(k, 'values')) for k in (chosen[:1] or t.get_children())]
+        hit = next(((k, v[-1]) for k, v in rows if v[-1] and (chosen or v[-1] not in pc.MATCH_LABEL.values())), None)
+        self.reason.set(f'#{hit[0]} {hit[1]}' if hit else '')
 
     # ------------------------------------------------------------------ images
     def panel_shown(self):
@@ -317,12 +556,10 @@ class PairPanel:
             self.titles[side].configure(text=m[side + '_label'])
             for role in ('normal', 'defect'):
                 self.role_vars[(side, role)].set(self.roles[side] == role)
-        self.table.heading('a', text=m['a_label'])
-        self.table.heading('b', text=m['b_label'])
+        for side in ('a', 'b'):      # short here: the full name is above and on the picture
+            self.table.heading(side, text=self.short(side))
+            self.views[side].title = m[side + '_label']
         self.table.heading('diff', text=f"차이 {m['difference'].replace(' ', '')}")
-        self.measure_box.configure(text=f"직접 측정 · {m['a_label']}·{m['b_label']} 함께 보며 재기")
-        for side in ('a', 'b'):
-            self.views['m' + side].title = m[side + '_label']
         if self.a and self.b and not (self.roles['a'] == 'normal' and self.roles['b'] == 'defect'):
             self.note_roles = ('정상/불량을 정하지 않아 A·B로 비교합니다 — A·B 옆 [정상]/[불량]을 누르면 '
                                '정상·불량 비교로 저장됩니다.')
@@ -393,7 +630,13 @@ class PairPanel:
         except (OSError, ValueError, EOFError, Image.DecompressionBombError) as exc:
             self.status.set(f'{Path(path).name} 열기 실패 · {exc}')
             return
+        if self.scale_side:
+            self.end_pick()
+        if picture.digest in self.typed:        # the length typed for this image earlier on this screen
+            picture.scale, picture.scale_source = self.typed[picture.digest]
+            picture.manual = True
         setattr(self, side, picture)
+        self.fill_bar(side)
         for r in self.rows:  # lines on the replaced image no longer apply
             setattr(r, side, None)
         self.rows = [r for r in self.rows if r.a or r.b]
@@ -411,12 +654,12 @@ class PairPanel:
 
     def read_footer(self, side, picture):
         """Read the scale bar in the background; the values switch to nm when found."""
-        picture.scale_source = '축척 읽는 중… (값은 우선 px)'
+        picture.scale_source = '스케일바 읽는 중… (값은 우선 px)'
         box = []
 
         def work():
             try:
-                box.append(pc.footer_scale(picture.image))
+                box.append(pc.footer_scale(picture.image, picture.footer))
             except Exception:
                 box.append(None)
         worker = threading.Thread(target=work, daemon=True)
@@ -431,17 +674,29 @@ class PairPanel:
         self.frame.after(150, wait)
 
     def footer_done(self, side, picture, scale):
+        picture.read_scale = scale
         if getattr(self, side) is not picture:
             return
-        if scale:
-            picture.scale = scale
-            picture.scale_source = f'하단 스케일바 자동 판독 ({scale.label_value:g} {scale.label_unit} · {scale.x_nm:.4g} nm/px)'
-            if self.a and self.b and self.a.scale and self.b.scale and abs(pc.ratio_of(self.a, self.b) - self.ratio) > 1e-6:
-                self.auto_align()
-                return
-        else:
-            picture.scale_source = '축척을 읽지 못함 · 값은 px (직접 측정에서 축척을 확정해 저장하면 nm로 비교)'
-        self.refresh()
+        if picture.manual:          # typed before the reading was done: the user's stays, a disagreement is said
+            if pc.scale_doubts(picture, picture.scale):
+                picture.scale_source = '직접 입력한 스케일바 — 사진에서 읽은 값과 3% 넘게 다릅니다. 길이·단위를 확인하세요.'
+                self.refresh()
+            return
+        bar = self.bars[side]
+        if not scale:
+            picture.scale_source = '스케일바를 읽지 못해 값이 px입니다 — [양 끝 찍기] 후 바 길이를 넣으세요.'
+            if picture.footer.get('green_points') and not bar.dirty:
+                bar.points = [tuple(map(float, p)) for p in picture.footer['green_points']]
+            self.refresh()
+            return
+        if bar.dirty:          # the user is already typing it in: theirs is not replaced under their hands
+            picture.scale_source = '값이 px입니다.'
+            self.refresh()
+            return
+        picture.scale = scale
+        picture.scale_source = '자동으로 읽음 (사진과 다르면 고치세요)'
+        self.fill_bar(side)
+        self.scale_changed()
 
     # ------------------------------------------------------------------ alignment
     def auto_align(self):
@@ -496,12 +751,12 @@ class PairPanel:
             self.region_data = pc.region(self.a, self.b, self.ratio, self.offset, self.sensitivity.get())
         return self.region_data
 
-    def draw_region(self, picture, size, group='stage'):
+    def draw_region(self, picture, size):
         r = self.region()
         if r is None:
             return picture
         key = ('region', round(r.sensitivity, 3), self.offset, self.ratio)
-        line = self.rendered(r.outline.convert('RGB'), size, key, group).convert('L').point(lambda v: 255 if v > 40 else 0)
+        line = self.rendered(r.outline.convert('RGB'), size, key).convert('L').point(lambda v: 255 if v > 40 else 0)
         return pc.outlined(picture, line)
 
     def save_capture(self):
@@ -519,18 +774,29 @@ class PairPanel:
         return folder
 
     # ------------------------------------------------------------------ view
-    def mode_changed(self):
-        mode = self.mode.get()
+    def layout_stage(self):
+        """Which pictures are on the left: the chosen view, or one picture alone while its scale bar is clicked."""
         for v in self.views.values():
-            if v.group == 'stage':          # the right 직접 측정 pane stays in every view
-                v.canvas.grid_forget()
+            v.canvas.grid_forget()
         for i in (0, 1):
             self.stage.columnconfigure(i, weight=1, uniform='pair')
-        if mode == '나란히':
+        if self.scale_side:
+            self.views[self.scale_side].canvas.grid(row=0, column=0, columnspan=2, sticky='nsew')
+        elif self.mode.get() == NEED_TWO:
             self.views['a'].canvas.grid(row=0, column=0, sticky='nsew', padx=(0, 2))
             self.views['b'].canvas.grid(row=0, column=1, sticky='nsew', padx=(2, 0))
         else:
             self.views['o'].canvas.grid(row=0, column=0, columnspan=2, sticky='nsew')
+
+    def mode_changed(self):
+        mode = self.mode.get()
+        if self.scale_side:
+            self.end_pick()
+        self.layout_stage()
+        if mode == NEED_TWO:
+            self.side_by_side_button.pack_forget()
+        else:
+            self.side_by_side_button.pack(side='right', padx=(6, 0), before=self.steps_label)
         label, default = SLIDER.get(mode, ('', None))
         self.slider_label.configure(text=label)
         if default is None:
@@ -548,10 +814,14 @@ class PairPanel:
             self.refresh()
         self.repaint()
 
-    def active_views(self, group='stage'):
-        if group == 'measure':
-            return ('ma', 'mb')
-        return ('a', 'b') if self.mode.get() == '나란히' else ('o',)
+    def active_views(self):
+        if self.scale_side:
+            return (self.scale_side,)
+        return ('a', 'b') if self.mode.get() == NEED_TWO else ('o',)
+
+    @property
+    def group(self):
+        return 'scale' if self.scale_side else 'stage'
 
     @property
     def zoom(self):
@@ -561,30 +831,32 @@ class PairPanel:
     def origin(self):
         return self.tf['stage']['origin']
 
-    def fit(self, group=None):
-        for g in (group,) if group else GROUPS:
-            self.tf[g]['fit'], self.tf[g]['moved'] = True, False
+    def fit(self):
+        self.tf[self.group].update(fit=True, moved=False)
         self.repaint()
 
-    def resized(self, group='stage'):
-        if not self.tf[group]['moved']:
-            self.tf[group]['fit'] = True  # keep the whole picture in view until the user zooms or moves
+    def resized(self):
+        for g in GROUPS:
+            if not self.tf[g]['moved']:
+                self.tf[g]['fit'] = True  # keep the whole picture in view until the user zooms or moves
         self.repaint()
 
-    def apply_fit(self, group='stage'):
-        if not self.a:
+    def apply_fit(self):
+        picture = getattr(self, self.scale_side) if self.scale_side else self.a
+        if not picture:
             return
-        w, h = self.views[self.active_views(group)[0]].size()
-        zoom = min(w / self.a.image.width, h / self.a.image.height)
-        self.tf[group].update(zoom=zoom, fit=False,
-                              origin=((self.a.image.width - w / zoom) / 2, (self.a.image.height - h / zoom) / 2))
+        w, h = self.views[self.active_views()[0]].size()
+        zoom = min(w / picture.image.width, h / picture.image.height)
+        self.tf[self.group].update(zoom=zoom, fit=False,
+                                   origin=((picture.image.width - w / zoom) / 2, (picture.image.height - h / zoom) / 2))
 
-    def to_screen(self, p, group='stage'):
-        t = self.tf[group]
+    def to_screen(self, p):
+        t = self.tf[self.group]
         return (p[0] - t['origin'][0]) * t['zoom'], (p[1] - t['origin'][1]) * t['zoom']
 
-    def to_a(self, x, y, group='stage'):
-        t = self.tf[group]
+    def to_a(self, x, y):
+        """A screen point in A's pixels (in the picture's own pixels while its scale bar is clicked)."""
+        t = self.tf[self.group]
         return t['origin'][0] + x / t['zoom'], t['origin'][1] + y / t['zoom']
 
     def b_to_a(self, p):
@@ -593,29 +865,30 @@ class PairPanel:
     def a_to_b(self, p):
         return (p[0] - self.offset[0]) / self.ratio, (p[1] - self.offset[1]) / self.ratio
 
-    def zoom_at(self, factor, x, y, group='stage'):
-        if not self.a:
+    def zoom_at(self, factor, x, y):
+        if not (self.a or self.scale_side):
             return
-        ax, ay = self.to_a(x, y, group)
-        t = self.tf[group]
+        ax, ay = self.to_a(x, y)
+        t = self.tf[self.group]
         t['moved'] = True
         t['zoom'] = min(40.0, max(0.02, t['zoom'] * factor))
         t['origin'] = (ax - x / t['zoom'], ay - y / t['zoom'])
         self.repaint()
 
-    def pan_start(self, x, y, group='stage'):
-        self.tf[group]['moved'] = True
-        self.drag = (x, y, self.tf[group]['origin'])
+    def pan_start(self, x, y):
+        t = self.tf[self.group]
+        t['moved'] = True
+        self.drag = (x, y, t['origin'])
 
-    def pan_move(self, x, y, group='stage'):
+    def pan_move(self, x, y):
         x0, y0, (ox, oy) = self.drag
-        t = self.tf[group]
+        t = self.tf[self.group]
         t['origin'] = (ox - (x - x0) / t['zoom'], oy - (y - y0) / t['zoom'])
         self.repaint()
 
-    def rendered(self, image, size, key, group='stage'):
-        """`image` (A grid) as seen on a canvas of `size` with the group's zoom/position."""
-        t = self.tf[group]
+    def rendered(self, image, size, key):
+        """`image` (A grid) as seen on a canvas of `size` with the zoom/position in use."""
+        t = self.tf[self.group]
         zoom, origin = t['zoom'], t['origin']
         k = (key, size, round(zoom, 6), round(origin[0], 3), round(origin[1], 3))
         if k in self.cache:
@@ -640,25 +913,27 @@ class PairPanel:
         return self.cache[k]
 
     def repaint(self):
-        for g in GROUPS:
-            if self.tf[g]['fit']:
-                self.apply_fit(g)
+        if self.tf[self.group]['fit']:
+            self.apply_fit()
+        if self.scale_side:
+            view = self.views[self.scale_side]
+            view.show(self.rendered(getattr(self, self.scale_side).image, view.size(), 'bar ' + self.scale_side))
+            self.draw_bar(view, self.scale_side, self.to_screen)
+            return
         mode = self.mode.get()
-        for name in self.active_views() + self.active_views('measure'):
+        for name in self.active_views():
             view = self.views[name]
-            g = view.group
             size = view.size()
             if not self.a:
                 view.canvas.delete('all')
                 view.canvas.create_text(12, 12, anchor='nw', fill='#e8e4c8', width=max(size[0] - 20, 60),
-                                        text='정상부 A와 불량부 B 이미지를 고르세요 (같은 위치를 찍은 사진).'
-                                        if g == 'stage' else '이미지를 고르면 여기서 바로 잽니다.')
+                                        text='정상부 A와 불량부 B 이미지를 고르세요 (같은 위치를 찍은 사진).')
                 continue
-            a_img = self.rendered(self.a.image, size, 'a', g)
-            if SIDE_OF.get(name) == 'a':
+            a_img = self.rendered(self.a.image, size, 'a')
+            if name == 'a':
                 picture = a_img
-            elif SIDE_OF.get(name) == 'b':
-                picture = self.rendered(self.aligned, size, 'b', g) if self.aligned is not None else Image.new('RGB', size, (28, 28, 20))
+            elif name == 'b':
+                picture = self.rendered(self.aligned, size, 'b') if self.aligned is not None else Image.new('RGB', size, (28, 28, 20))
             elif self.aligned is None:
                 picture = a_img
             else:
@@ -680,14 +955,14 @@ class PairPanel:
                     base = np.asarray(a_img.convert('L').convert('RGB'), dtype=np.float32) * 0.75
                     base[diff] = base[diff] * 0.3 + np.array([230, 40, 40]) * 0.7
                     picture = Image.fromarray(base.astype(np.uint8))
-            view.show(self.draw_region(picture, size, g))
+            view.show(self.draw_region(picture, size))
             self.draw_lines(view, name)
 
     def draw_lines(self, view, name):
         c = view.canvas
-        g = view.group
-        to_screen = lambda p: self.to_screen(p, g)  # noqa: E731
-        shown = SIDE_OF.get(name, 'o')
+        to_screen, shown = self.to_screen, name
+        if name in ('a', 'b') and getattr(self, name):
+            self.draw_bar(view, name, to_screen if name == 'a' else lambda p: to_screen(self.b_to_a(p)))
         selected = self.table.selection()
         for n, row in enumerate(self.rows, 1):
             for side in ('a', 'b'):
@@ -700,7 +975,12 @@ class PairPanel:
                 width = 4 if str(n) in selected else 2
                 c.create_line(*to_screen(p), *to_screen(q), fill=COLOR[side], width=width)
                 x, y = to_screen(q)
-                c.create_text(x + 6, y + 6, anchor='nw', text=str(n), fill=COLOR[side],
+                label = str(n)
+                if shown == side:       # the value beside its line (one picture per canvas: room for it)
+                    picture = getattr(self, side)
+                    label += '  ' + pc.fmt(pc.line_value(getattr(row, side), row.axis_a if side == 'a' else row.b_axis,
+                                                         picture.scale), picture.unit)
+                c.create_text(x + 6, y + 6, anchor='nw', text=label, fill=COLOR[side],
                               font=(theme.font_family(c), 10, 'bold'))
         for side in ('a', 'b'):
             if shown == side and self.pending[side]:
@@ -709,20 +989,36 @@ class PairPanel:
                 x, y = to_screen(p)
                 c.create_oval(x - 5, y - 5, x + 5, y + 5, outline='#ffe14d', width=2)
 
+    def draw_bar(self, view, side, to_screen):
+        """The scale bar in use (or being clicked): two gold ends and a dashed line, to check against the picture."""
+        c = view.canvas
+        points = [to_screen(p) for p in self.bars[side].points]
+        for x, y in points:
+            c.create_oval(x - 4, y - 4, x + 4, y + 4, outline=BAR_COLOR, width=2, tags='bar')
+        if len(points) == 2:
+            c.create_line(*points[0], *points[1], fill=BAR_COLOR, dash=(4, 3), tags='bar')
+
     # ------------------------------------------------------------------ measuring
     def click(self, name, x, y):
-        if name not in SIDE_OF or not (self.a and self.b):
-            if name == 'o':
-                self.status.set('측정은 오른쪽 ‘직접 측정’ 칸(또는 ‘나란히’ 보기)에서 A와 B에 각각 두 점씩 찍으세요.')
+        if self.scale_side:
+            self.bar_click(x, y)
             return
-        p = self.to_a(x, y, self.views[name].group)
-        name = SIDE_OF[name]
+        if name not in ('a', 'b') or not (self.a and self.b):
+            if name == 'o':
+                self.status.set('이 보기에서는 A와 B가 겹쳐 있어 잴 수 없습니다. ‘나란히’ 보기에서 A와 B에 각각 두 점씩 찍으세요.')
+            return
+        p = self.to_a(x, y)
         picture = self.a if name == 'a' else self.b
         point = p if name == 'a' else self.a_to_b(p)
         if not (0 <= point[0] < picture.image.width and 0 <= point[1] < picture.image.height):
             return
         self.pending[name].append(point)
         if len(self.pending[name]) == 2:
+            (p, q), = segments(pc.DISTANCE, self.axis.get(), self.pending[name])
+            if math.dist(p, q) == 0:        # no length in this direction: no value now, and an error once there is a scale
+                self.pending[name].pop()
+                self.status.set(f'{self.axis.get()} 방향 길이가 0입니다. 다른 곳을 클릭하거나 방향을 바꾸세요.')
+                return
             pts, self.pending[name] = self.pending[name], []
             # Only the line just started on this screen gets its partner; imported lines are never filled up by order.
             row = next((r for r in self.rows if r.source == '이 화면' and r.match == 'user' and getattr(r, name) is None), None)
@@ -746,25 +1042,24 @@ class PairPanel:
     def step_text(self):
         """Where the user is in one measurement, said as the next thing to do (149-2: ‘how do I use this?’)."""
         if not (self.a and self.b):
-            return '두 이미지를 고르면 여기서 A와 B를 함께 보며 같은 곳을 잽니다.'
+            return '두 이미지를 고르면 왼쪽 사진에서 재고, 결과가 여기에 나옵니다.'
+        if self.scale_side:
+            return '스케일바를 찍는 중 — [적용]한 뒤 이어서 잽니다.'
+        if self.mode.get() != NEED_TWO:
+            return '재려면 A와 B를 따로 봐야 합니다.'
         open_row = next((r for r in self.rows if r.source == '이 화면' and r.match == 'user'
                          and (r.a is None) != (r.b is None)), None)
         if open_row is not None:
             side = 'b' if open_row.b is None else 'a'
-            where = '오른쪽' if side == 'b' else '왼쪽'
             n = len(self.pending[side])
-            return (f"② {where} {self.model[side + '_label']}에서 같은 곳의 양 끝을 클릭하세요 ({n}/2) — "
-                    f"#{self.rows.index(open_row) + 1}")
+            return f"② {self.short(side)} 사진에서 같은 곳 양 끝 클릭 ({n}/2) — #{self.rows.index(open_row) + 1}"
         started = next((s_ for s_ in ('a', 'b') if self.pending[s_]), None)
         if started:
-            return (f"① {self.model[started + '_label']}에서 끝점 하나를 더 클릭하세요 (1/2)")
+            return f"① {self.short(started)} 사진에서 반대쪽 끝 클릭 (1/2)"
         done = sum(1 for r in self.rows if r.a is not None and r.b is not None)
-        if done:        # one line at the default window (피클 #157): the pictures below need the height
-            return f'① A·B 한쪽 양 끝 클릭 → ② 다른 쪽 같은 곳 · 비교 {done}개 완료'
-        return '① A·B 중 한쪽에서 양 끝 클릭 → ② 다른 쪽 같은 곳 양 끝 클릭'
-
-    def hover(self, name, x, y):
-        pass
+        if done:
+            return f'비교 {done}개 완료 · 계속: ① A 양 끝 클릭 → ② B 같은 곳'
+        return '① 왼쪽 A에서 잴 곳 양 끝 클릭 → ② B에서 같은 곳'
 
     def cancel_points(self):
         self.pending = {'a': [], 'b': []}
@@ -833,8 +1128,12 @@ class PairPanel:
             picture = getattr(self, side)
             hit = self.records.get((picture.digest, 1, picture.image.size), [])
             if hit:
-                picture.scale = hit[0].scale
-                picture.scale_source = f'직접 측정 기록의 축척 ({hit[0].scale.x_nm:.4g} nm/px)'
+                picture.read_scale = hit[0].scale
+                if not picture.manual:       # a length typed on this screen stays the one in use
+                    picture.scale = hit[0].scale
+                    picture.scale_source = '직접 측정 기록의 축척'
+                    if not self.bars[side].dirty:
+                        self.fill_bar(side)
         if self.a.scale and self.b.scale and abs(pc.ratio_of(self.a, self.b) - self.ratio) > 1e-6:
             self.auto_align()          # the scales change the size ratio: align again, pairs follow
             found = [r for r in self.rows if r.auto]
@@ -868,7 +1167,7 @@ class PairPanel:
             t.insert('', 'end', iid=str(n), text=str(n),
                      values=(pc.axis_text(row.axis_a, row.b_axis),
                              pc.fmt(va, self.a.unit) if self.a else '-', pc.fmt(vb, self.b.unit) if self.b else '-',
-                             '-' if diff is None else f'{diff:+.4g}', '-' if pct is None else f'{pct:+.1f}%',
+                             pc.fmt_difference(diff, self.a.unit if self.a else ''), '-' if pct is None else f'{pct:+.1f}%',
                              (r['reason'] or pc.MATCH_LABEL.get(r['match'], '')) if r else ''),
                      tags=('big',) if big else ())
             if r and r['a_value'] is not None and r['b_value'] is not None and not r['comparable']:
@@ -878,13 +1177,9 @@ class PairPanel:
             if pct is not None and (biggest is None or abs(pct) > abs(biggest[1])):
                 biggest = (n, pct)
         t.selection_set([k for k in keep if t.exists(k)])
-        for side in ('a', 'b'):
-            picture = getattr(self, side)
-            name = self.model[side + '_label']
-            self.info[side].set(f'{name}: {picture.path.name} · {picture.scale_source}' if picture else f'{name}: 선택 안 됨')
+        self.show_bars()
+        self.show_reason()
         if self.a and self.b:
-            if self.a.unit != self.b.unit:
-                self.info['b'].set(self.info['b'].get() + f' · A({self.a.unit})와 단위가 달라 차이를 계산하지 않습니다.')
             parts = []     # 149-2: no ‘밝기 차이가 큰 부분 %’ here — [다르게 보이는 영역 표시] is the one place for that
             if biggest:
                 parts.append(f'가장 큰 측정 변화 #{biggest[0]} {biggest[1]:+.1f}%')
@@ -897,7 +1192,7 @@ class PairPanel:
                 f' · 배율 {self.ratio:.3g}배' if abs(self.ratio - 1) > 1e-9 else '')
             score = '' if self.score is None else (' · 자동 맞춤 잘 맞음' if self.score > 0.2 else ' · 자동 맞춤이 약함: 화살표로 조정하세요')
             if not any(self.pending.values()) and not getattr(self, 'keep_status', False):
-                self.status.set(f'{moved}{score}. 휠 확대 · 오른쪽 끌기 이동 · 오른쪽 ‘직접 측정’에서 A·B에 두 점씩 찍어 측정')
+                self.status.set(f'{moved}{score}. 휠 확대 · 오른쪽 끌기 이동 · ‘나란히’에서 A·B 사진에 두 점씩 찍어 측정')
         else:
             self.result.set('')
             self.status.set('같은 위치를 찍은 정상부 A와 불량부 B 이미지를 고르세요. 겹쳐 보거나 같은 부분을 측정해 비교합니다.')
