@@ -260,6 +260,17 @@ class Book:
             raise ReadError(f"{self.path.name}: 파일을 열 권한이 없거나 다른 프로그램이 잠갔어요.") from None
         except (zipfile.BadZipFile, KeyError, ValueError, OSError) as error:
             raise ReadError(f"{self.path.name}: Excel 파일로 열 수 없어요. 암호나 보안(DRM)이 걸렸거나 손상됐을 수 있어요. ({error})") from None
+        self._take(values, formulas)
+
+    @classmethod
+    def from_workbook(cls, wb, name):
+        """파일 없이 만든 표 (붙여넣기)."""
+        book = cls.__new__(cls)
+        book.path = Path(name)
+        book._take(wb, wb)
+        return book
+
+    def _take(self, values, formulas):
         self.epoch = values.epoch
         self.sheets = {ws.title: Sheet(ws, formulas[ws.title]) for ws in values.worksheets}
 

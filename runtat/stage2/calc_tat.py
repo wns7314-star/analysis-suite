@@ -10,13 +10,15 @@ from datetime import date
 from html import escape
 from pathlib import Path
 
-sys.path[:0] = [str(Path(__file__).resolve().parent), str(Path(__file__).resolve().parent.parent / "stage1")]
+sys.path[:0] = [str(Path(__file__).resolve().parent), str(Path(__file__).resolve().parent.parent / "stage1"),
+                str(Path(__file__).resolve().parents[2] / "modules/runtat")]
 import mes_reader as M
 import preview
 import read_mes
+import runtat_view as V
 import tat_calc as T
 
-COLOR = {T.GROUPS[0]: "err", T.WILL_OVER: "chk", T.GROUPS[2]: "err", T.CHECK: "inf", T.NO_FORECAST: "inf", T.NO_TARGET: "inf"}
+COLOR = {T.GROUPS[0]: "err", T.WILL_OVER: "chk", T.GROUPS[2]: "err", T.CHECK: "inf", T.NO_FORECAST: "unk", T.NO_TARGET: "unk"}
 
 
 def cell_text(name, v):
@@ -54,6 +56,16 @@ def conflict_html(book, result, rows):
             f"<tbody>{body}</tbody></table></div>")
 
 
+def reasons_html(result, rows):
+    """'확인 필요'인 LOT마다 계산하지 못한 이유와 칸 주소."""
+    body = "".join("<tr>" + "".join(f"<td>{escape(str(v))}</td>" for v in (r.lot.lot or "(빈 칸)", r.lot.model, T.COLUMNS["행"](r))) + f"<td class=msg>{escape(line)}</td></tr>"
+                   for r in rows if r.group == T.CHECK for line in V.blockers(result, r))
+    if not body:
+        return ""
+    return ('<h2>확인이 필요한 이유</h2><div class="box"><table id="reasons"><thead><tr><th>조회대상 LOT</th><th>모델코드</th><th>행</th><th>이유</th></tr></thead>'
+            f"<tbody>{body}</tbody></table></div>")
+
+
 def result_html(book, result, rows):
     n = T.summary(rows)
     head = "".join(f"<th>{escape(c)}</th>" for c in T.COLUMNS)
@@ -66,7 +78,7 @@ def result_html(book, result, rows):
 <p class="big">{headline(rows)}</p>
 <div>LOT {n['LOT']}건 = {counts}</div>
 <h2>LOT별 (급한 순서)</h2><div class="box" style="max-height:70vh"><table id="tat"><thead><tr>{head}</tr></thead><tbody>{body}</tbody></table></div>
-{conflict_html(book, result, rows)}
+{reasons_html(result, rows)}{conflict_html(book, result, rows)}
 <h2>읽는 법</h2><ul>
 <li>TAT = 완성일 − 투입일, 경과 = 기준일 − 투입일. 투입일(1000번 진행일)은 0일이고, 목표보다 클 때만 초과예요.</li>
 <li>목표 차이: +면 넘은 날, −면 남는 날. 진행 중이고 아직 안 넘은 LOT은 예상 TAT로 계산해요.</li>

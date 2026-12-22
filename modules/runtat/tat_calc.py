@@ -3,17 +3,14 @@
     rows = calculate(result)      급한 순서로 정렬된 LOT별 Row
     summary(rows)                 판정별 건수
 
-모든 계산은 날짜 단위(일).  투입일은 0일.  규칙 설명은 단계2_사용법.md
+모든 계산은 날짜 단위(일).  투입일은 0일.  규칙 설명은 runtat/stage2/단계2_사용법.md
 """
 import math
-import sys
 from collections import Counter
 from dataclasses import dataclass
 from datetime import date, time, timedelta
-from pathlib import Path
 from statistics import median
 
-sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "stage1"))
 import mes_reader as M
 
 DONE, GOING, BEFORE = "완성", "진행 중", "투입 전"

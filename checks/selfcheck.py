@@ -1310,6 +1310,7 @@ from test_pc_bugfixes import ExcelColumns, DecimalPoint, SaveWhere, HistoryOpens
 from test_tool_restructure import MenuRestructure, TagRules, ReviewScreenTags, TagsSavedAndRestored, PairScreenTidy, \
     ComparisonTable, ComparisonScreen, ReviewListFits, \
     CriteriaJudgement, CriteriaMemory, CriteriaScreen, ComparisonExcel, ComparisonRecord, RecordFollowsTheExcel, HubComparisonTable, OnePageSummary, OnePageMemos, OnePageButton, ReportTableSection, RegionRules, RegionEdge, RegionScreen, RegionGuide, SideBySideFont, CleanupStage8
+from test_runtat import RunTatWords, RunTatStorage, RunTatPaste, RunTatScreen, RunTatInTheHub  # noqa: E402
 from test_user_flow import CaseResults, HubFlow, NoReferenceCycles, Warmup
 
 if __name__=='__main__':

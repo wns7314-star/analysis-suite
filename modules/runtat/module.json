@@ -1,0 +1,11 @@
+{
+  "schema": 1,
+  "id": "runtat",
+  "title": "Run · TAT 현황",
+  "version": "1.0.0",
+  "order": 60,
+  "description": "MES 일정 Excel을 읽어 목표 일수를 넘었거나 넘을 것 같은 LOT을 먼저 보여 줍니다.",
+  "entry": "panel.py",
+  "panel_entry": "panel.py",
+  "runtime": "python"
+}

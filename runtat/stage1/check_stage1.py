@@ -14,7 +14,7 @@ from pathlib import Path
 from openpyxl import Workbook, load_workbook
 
 HERE = Path(__file__).resolve().parent
-sys.path[:0] = [str(HERE), str(HERE.parent / "stage0")]
+sys.path[:0] = [str(HERE), str(HERE.parents[1] / "modules/runtat"), str(HERE.parent / "stage0")]
 import mes_reader as M
 import preview
 import read_mes
