@@ -1,0 +1,327 @@
+"""단계 1 검사: 단계 0의 xlsx를 실제로 읽은 결과를 기대값표.xlsx · 원본 칸과 직접 대조하고, 양식이 달라진 사본으로 실패 경로를 확인한다.
+
+실행: python runtat/stage1/check_stage1.py     (실패가 있으면 종료 코드 1)
+기대값은 xlsx에서만 읽는다 (stage0_data.py 상수는 쓰지 않음).  기대값표에 시트나 항목이 빠져 있으면 실패한다.
+"""
+import contextlib
+import hashlib
+import io
+import sys
+import tempfile
+from datetime import datetime
+from pathlib import Path
+
+from openpyxl import Workbook, load_workbook
+
+HERE = Path(__file__).resolve().parent
+sys.path[:0] = [str(HERE), str(HERE.parent / "stage0")]
+import mes_reader as M
+import read_mes
+from check_stage0 import EXPECTED, LOT_FIELDS, SOURCE, load_expected, plain
+
+FAILED = []
+DONE = 0
+
+
+def ok(name, condition, detail=""):
+    global DONE
+    DONE += 1
+    if not condition:
+        FAILED.append(name)
+        print(f"실패 · {name}" + (f" · {detail}" if detail != "" else ""))
+
+
+def d(day, *hm):
+    return datetime(2026, 12, day, *hm)
+
+
+def reader_row(lot, result):
+    """기대값표 LOT별의 항목 중 단계 1이 책임지는 값.  TAT · 판정 · 완성은 단계 2 몫이라 넣지 않는다."""
+    no = {p.col: p.no for p in result.processes}
+    order = list(no)
+    last = max(lot.dates, key=lambda c: (lot.dates[c].date(), order.index(c)), default=None)
+    names = lambda cols: ", ".join(no[c] for c in cols) or None
+    return {"행": lot.row, "조회대상 LOT": lot.lot, "모델코드": lot.model, "상세목적": lot.purpose, "PJT": lot.pjt,
+            "최초투입일": plain(lot.first_in), "현공정번호": lot.current, "진행 공정 수": len(lot.dates), "마지막 진행 공정": no.get(last),
+            "마지막 진행일": plain(lot.dates[last]) if last else None, "목표(일)": lot.target, "재작업 공정": names(lot.rework),
+            "재작업 전 기록": names(lot.stale), "복귀 중 공정": no.get(lot.returning), "중간 빈 공정": names(lot.gaps),
+            "사람 확인": "예" if lot.needs_check else None}
+
+
+def sample_checks():
+    digest = hashlib.sha256(SOURCE.read_bytes()).hexdigest()
+    expected = load_expected(EXPECTED)
+    ref = expected["기준"][0][1]
+    book = M.Book(SOURCE)
+    layout = M.find_layout(book)
+    result = M.read(book, layout, ref)
+    ok("제목 2행 · 데이터 5행 · B~G · H~O 자동 감지", (layout.header_row, layout.data_row, list(layout.fields.values()),
+       layout.process_start, layout.process_end) == (2, 5, [2, 3, 4, 5, 6, 7], 8, 15), layout)
+
+    want = [dict(zip(LOT_FIELDS, map(plain, r))) for r in expected["LOT별"]]
+    got = [reader_row(lot, result) for lot in result.lots]
+    ok("LOT 수", len(want) == len(got), f"기대 {len(want)}, 읽음 {len(got)}")
+    for w, g in zip(want, got):
+        for f, v in g.items():
+            ok(f"{w['행']}행 {f}", w[f] == v, f"기대 {w[f]!r}, 읽음 {v!r}")
+    ok("계산 제외 LOT", [w["행"] for w in want if w["TAT·경과(일)"] == "?"] == [x.row for x in result.lots if x.unusable])
+    summary = dict(expected["요약"])
+    for name, v in {"입력 행": result.input_rows, "중복 제외": result.duplicates, "LOT": len(result.lots),
+                    "LOT 번호 종류": len({x.lot for x in result.lots}), "계산 제외": sum(x.unusable for x in result.lots),
+                    "재작업 후보": sum(bool(x.rework) for x in result.lots), "복귀 중 후보": sum(x.returning is not None for x in result.lots),
+                    "사람 확인": sum(x.needs_check for x in result.lots)}.items():
+        ok(f"요약 {name}", summary[name] == v, f"기대 {summary[name]}, 읽음 {v}")
+    issues = sorted((i.cell, i.level, i.kind) for i in result.issues)
+    listed = sorted(tuple(r) for r in expected["문제 목록"])
+    ok("문제 목록 전체 일치 (칸 · 정도 · 종류)", issues == listed, f"더 나옴 {set(issues) - set(listed)}, 빠짐 {set(listed) - set(issues)}")
+
+    # 원본 칸 하나하나: 날짜 칸은 그 값 그대로 읽혔거나 문제 목록에 있어야 함 (조용히 사라진 칸 0)
+    ws = load_workbook(SOURCE)["일정"]
+    at = {(i.row, i.col) for i in result.issues}
+    by_row = {x.row: x for x in result.lots}
+    cells = 0
+    for row in ws.iter_rows(min_row=5, min_col=8):
+        for c in row:
+            if c.value is None or c.row not in by_row:
+                continue
+            cells += 1
+            read = by_row[c.row].dates.get(c.column)
+            ok(f"원본 {c.coordinate}", read == c.value or (c.row, c.column) in at, f"{c.value!r} → {read!r}")
+    ok("진행일 칸 수 합계", result.counts["전체"] == cells == sum(v for k, v in result.counts.items() if k != "전체"), result.counts)
+    ok("공정 제목", [(p.no, p.name, p.layer) for p in result.processes] ==
+       [tuple(str(ws.cell(r, c).value) for r in (2, 3, 4)) for c in range(8, ws.max_column + 1)])
+    ok("원본 파일이 그대로", hashlib.sha256(SOURCE.read_bytes()).hexdigest() == digest)
+    return len(got), len(issues), cells
+
+
+# ── 양식이 달라진 사본 ───────────────────────────────────────────────────────────────────────────────
+def variants(folder):
+    path = folder / "v.xlsx"
+
+    def changed(change):
+        wb = load_workbook(SOURCE)
+        change(wb)
+        wb.save(path)
+        return M.Book(path)
+
+    def run(change, **options):
+        book = changed(change)
+        return M.read(book, M.find_layout(book, **options), d(18, 8))
+
+    def fails(name, change, words, **options):
+        try:
+            run(change, **options)
+        except M.LayoutError as error:
+            ok(name, all(w in str(error) for w in words), str(error))
+        else:
+            ok(name, False, "오류 없이 읽음")
+
+    def has(result, kind, cell=None):
+        return any(i.kind == kind and (cell is None or i.cell == cell) for i in result.issues)
+
+    def put(**cells):
+        def change(wb):
+            for name, v in cells.items():
+                wb["일정"][name] = v
+                if not isinstance(v, datetime):
+                    wb["일정"][name].number_format = "General"
+        return change
+
+    def clear_from(wb, row):
+        wb["일정"].delete_rows(row, 100)
+
+    base = run(lambda wb: None)
+    key = lambda r: [(x.lot, x.model, sorted(v for v in x.dates.values()), x.target, x.needs_check) for x in r.lots]
+
+    # 제목 자동 감지
+    r = run(lambda wb: wb["일정"].insert_rows(1, 3))
+    ok("위에 조회조건 3줄이 더 있어도 감지", r.layout.header_row == 5 and key(r) == key(base))
+    r = run(lambda wb: wb["일정"].insert_cols(1, 2))
+    ok("왼쪽에 빈 열이 더 있어도 감지", r.layout.process_start == 10 and key(r) == key(base))
+
+    def merge(wb):
+        for c in "BCDEFG":
+            wb["일정"].merge_cells(f"{c}2:{c}4")
+    ok("B~G 제목이 세로 병합돼 있어도 감지", key(run(merge)) == key(base))
+
+    def swap(wb):
+        ws = wb["일정"]
+        for row in ws.iter_rows(min_row=2, min_col=3, max_col=4):
+            row[0].value, row[1].value = row[1].value, row[0].value
+    r = run(swap)
+    ok("속성 열 순서가 달라도 이름으로 맞춤", (r.layout.fields["조회대상 LOT"], r.lots[0].lot) == (4, "FK001"))
+    r = run(lambda wb: setattr(wb["일정"], "title", "Sheet1"))
+    ok("시트 이름이 달라도 제목이 맞으면 읽고 알림", r.layout.sheet == "Sheet1" and has(r, "다른 시트 사용"))
+
+    # 필드 누락 · 경계
+    def rename(name):
+        def change(wb):
+            for x in (2, 3, 4):
+                wb["일정"].cell(x, 3, name)
+        return change
+    fails("LOT 제목이 없으면 읽지 않음", rename("LOT NO"), ["조회대상 LOT"])
+    for c, f in enumerate(M.FIELDS, 2):
+        fails(f"'{f}' 제목 누락", lambda wb: [setattr(wb["일정"].cell(x, c), "value", None) for x in (2, 3, 4)], [f])
+    r = run(rename("LOT NO"), fields={"조회대상 LOT": 3})
+    ok("없는 제목은 열을 지정하면 읽음", key(r) == key(base) and r.layout.how == "사용자 지정")
+    fails("같은 제목 두 번", lambda wb: [wb["일정"].cell(x, 4, "조회대상 LOT") for x in (2, 3, 4)], ["상세목적"])
+    fails("공정 시작 열이 속성 열과 겹침", lambda wb: None, ["공정 시작 열"], process_start=5)
+    fails("없는 시트 지정", lambda wb: None, ["없는시트", "TAT"], sheet="없는시트")
+    fails("제목 행을 잘못 지정", lambda wb: None, ["못 찾은 항목"], header_row=3)
+
+    def extra(wb):
+        ws = wb["일정"]
+        ws.insert_cols(8)
+        for x in (2, 3, 4):
+            ws.cell(x, 8, "비고")
+        ws["H5"] = "메모"
+    r = run(extra)
+    ok("G 뒤에 모르는 속성 열이 있으면 공정으로 읽지 않고 알림", r.layout.process_start == 9 and key(r) == key(base) and has(r, "읽지 않은 열", "H2"))
+
+    def process_inside(wb):
+        ws = wb["일정"]
+        ws.insert_cols(5)
+        for x, v in zip((2, 3, 4), (500, "세정", "L0")):
+            ws.cell(x, 5, v)
+    fails("속성 열 사이의 공정 열", process_inside, ["E", "공정이 시작하는 열"])
+    ok("공정번호 없는 열", has(run(put(J2=None)), "공정번호 없음", "J2"))
+    ok("제목이 다 빈 열에 데이터", has(run(put(J2=None, J3=None, J4=None)), "제목 없는 열", "J2"))
+    ok("공정명 · Layer 누락 위치", has(run(put(J3=None)), "공정명 없음", "J3") and has(run(put(J4=None)), "Layer 없음", "J4"))
+
+    # 날짜
+    for v, kind in {"2026-13-01": "없는 날짜", "2026-02-30": "없는 날짜", "12/09/2026": "월·일 순서가 불분명한 날짜", "12월 9일": "연도 없는 날짜",
+                    "완료": "날짜가 아닌 값", 15: "날짜가 아닌 값", True: "날짜가 아닌 값", "2027-01-02": "기준 시각 뒤 날짜",
+                    "20/12/26": "최초투입보다 빠른 날짜", "-": "빈칸 표시"}.items():
+        r = run(put(K7=v))
+        ok(f"진행일 {v!r} → {kind}", has(r, kind, "K7") and 11 not in r.lots[2].dates)
+    for v, want in {"2026-12-13": d(13), "2026-12-13 14:05": d(13, 14, 5), "2026. 12. 13.": d(13), "20261213": d(13), "26/12/13": d(13),
+                    46369.5: d(13, 12), "2026-12-13T14:05:00": d(13, 14, 5)}.items():
+        got = run(put(K7=v)).lots[2].dates.get(11)
+        ok(f"진행일 {v!r} 읽기", got == want, got)
+    r = run(put(H5=d(1, 7)))
+    ok("같은 날 투입 시각보다 이른 시각은 오류", has(r, "최초투입보다 빠른 날짜", "H5"))
+
+    # 재작업 · 순서
+    r = run(put(K7=d(12)))
+    ok("같은 날 두 공정은 역행이 아님", not r.lots[2].rework)
+    r = run(put(H7=d(10, 10), I7=d(11, 9), J7=d(12, 15), K7=d(12, 11)))
+    ok("모든 칸에 시각이 있으면 같은 날도 순서를 봄", r.lots[2].rework == [10])
+    r = run(put(G8=2100))
+    ok("역행과 현공정번호가 안 맞으면 불일치도 알림", has(r, "현공정번호 불일치", "G8") and has(r, "재작업 후보", "I8"))
+
+    def repeat(wb):
+        ws = wb["일정"]
+        for x, v in zip((2, 3, 4), (1100, "증착A", "L1")):
+            ws.cell(x, 16, v)
+        ws["P7"] = d(16)
+    r = run(repeat)
+    ok("같은 공정번호 열이 또 있으면 두 번째 진행으로", has(r, "같은 공정번호 열", "P2") and r.lots[2].repeated == [16] and has(r, "같은 공정 두 번 진행", "P7"))
+
+    # 행
+    r = run(put(C21="FK004", D21="신뢰성평가"))
+    ok("같은 LOT · 다른 내용은 합치지 않고 알림", len(r.lots) == 16 and has(r, "같은 LOT 여러 행", "C21") and r.lots[3].needs_check)
+    ok("LOT 빈 칸", has(run(put(C7=None)), "빈 필수 칸", "C7"))
+    r = run(put(C20="조회대상 LOT"))
+    ok("데이터 안에 반복된 제목 줄", has(r, "제목 줄 반복", "C20") and len(r.lots) == 15)
+    r = run(lambda wb: wb["일정"].insert_rows(9))
+    ok("중간 빈 행 뒤도 읽음", len(r.lots) == 16)
+    r = run(lambda wb: setattr(wb["일정"].row_dimensions[7], "hidden", True))
+    ok("숨긴 행도 읽고 알림", key(r) == key(base) and has(r, "숨긴 행 포함"))
+    r = run(lambda wb: wb["일정"].merge_cells("K7:L7"))
+    ok("데이터 병합 칸", has(r, "병합된 칸", "K7") and r.lots[2].unusable)
+    r = run(put(K7="=J7+2"))
+    ok("계산 결과가 저장되지 않은 수식", has(r, "수식 결과 없음", "K7") and r.lots[2].unusable)
+    ok("데이터 0행", has(run(lambda wb: clear_from(wb, 5)), "데이터 없음"))
+
+    # TAT 시트
+    def tat(**cells):
+        def change(wb):
+            for name, v in cells.items():
+                wb["TAT"][name] = v
+        return change
+    r = run(lambda wb: wb.remove(wb["TAT"]))
+    ok("TAT 시트 없음", has(r, "TAT 시트 없음") and all(x.target is None for x in r.lots))
+    for written in ("FM-A1&신뢰성평가", "FM-A1 신뢰성평가", "fm-a1_신뢰성평가"):
+        ok(f"TAT 키 표기 {written}", run(tat(B3=written)).lots[0].target == 10)
+    r = run(tat(B7="FM-A1신뢰성평가", C7=99))
+    ok("서로 다른 기준이 겹치면 목표를 쓰지 않음", has(r, "TAT 기준이 서로 다름", "B7") and r.lots[0].target is None)
+    ok("숫자가 아닌 TAT 기준", has(run(tat(C4="미정")), "TAT 기준이 숫자가 아님", "C4"))
+    r = run(tat(C3="240시간", C4="7일"))
+    ok("TAT 단위가 적혀 있으면 그대로 구분", (r.lots[0].target, r.lots[0].target_unit, r.lots[1].target_unit) == (240, "시간", "일"))
+    ok("단위가 없으면 추측하지 않음", base.lots[0].target_unit is None)
+    r = run(lambda wb: (put(F5="FM-A", D5="1신뢰성평가")(wb)))
+    ok("모델+목적 글자가 겹치면 목표를 정하지 않음", any(i.kind == "TAT 키가 겹침" for i in r.issues))
+
+    # 열 맞추기 저장 · 재사용 (CLI까지)
+    def cli(*args):
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            code = read_mes.main([str(path), "--out", str(folder / "p.html"), "--ref", "2026-12-18T08:00", *args])
+        return code, out.getvalue(), (folder / "p.html").read_text(encoding="utf-8")
+    changed(rename("LOT NO"))
+    code, _, html = cli()
+    ok("CLI: 자동 실패 → 2, 표와 지정 방법 안내", code == 2 and "열 맞추기가 필요해요" in html and "LOT NO" in html)
+    presets = folder / "양식"
+    presets.mkdir()
+    code, _, _ = cli("--field", "조회대상 LOT=C", "--save-preset", str(presets / "a.json"))
+    ok("CLI: 열 지정 후 저장", code == 1 and "FK001" not in (presets / "a.json").read_text(encoding="utf-8"))
+    code, _, html = cli("--preset", str(presets))
+    ok("CLI: 폴더에서 맞는 양식을 골라 씀", code == 1 and "저장한 열 맞추기" in html)
+    changed(rename("LOT 번호"))
+    code, said, _ = cli("--preset", str(presets / "a.json"))
+    ok("CLI: 제목이 다른 파일에는 저장한 양식을 쓰지 않음", code == 2 and "C2(조회대상 LOT)" in said, said)
+
+    # 미리보기
+    changed(put(L13="<script>alert(1)</script>"))
+    _, _, html = cli()
+    ok("미리보기: 원본 글자를 코드로 넣지 않음", "<script" not in html and "&lt;script&gt;" in html)
+    ok("미리보기: 문제 칸 연결", 'href="#J13"' in html and 'id="J13" class="err"' in html)
+
+    # 파일
+    for name, data in {"a.xlsx": b"\xd0\xcf\x11\xe0" + b"0" * 600, "b.csv": b"a,b"}.items():
+        (folder / name).write_bytes(data)
+        try:
+            M.Book(folder / name)
+        except M.ReadError as error:
+            ok(f"못 여는 파일 {name}", ("DRM" in str(error)) == (name == "a.xlsx"))
+        else:
+            ok(f"못 여는 파일 {name}", False)
+
+    # 큰 파일: LOT 2,000 × 공정 150
+    wb = Workbook()
+    ws = wb.active
+    ws.title = "일정"
+    for x in (2, 3, 4):
+        ws.append([])
+    for x in (2, 3, 4):
+        for c, f in enumerate(M.FIELDS, 2):
+            ws.cell(x, c, f)
+        for c in range(150):
+            ws.cell(x, 8 + c, [1000 + c, f"공정{c}", "L1"][x - 2])
+    for n in range(2000):
+        for c, v in enumerate([d(1), f"BG{n}", "평가", "P", "M", 1149] + [d(1 + c // 10) for c in range(150)], 2):
+            ws.cell(5 + n, c, v)
+    wb.create_sheet("TAT").append([None, "M평가", 20])
+    wb.save(path)
+    start = datetime.now()
+    book = M.Book(path)
+    r = M.read(book, M.find_layout(book), d(18, 8))
+    took = (datetime.now() - start).total_seconds()
+    ok("LOT 2,000 × 공정 150", (len(r.lots), r.counts["읽음"], len(r.issues)) == (2000, 300000, 0), (len(r.lots), r.counts, r.issues[:2]))
+    return took
+
+
+def main():
+    lots, issues, cells = sample_checks()
+    with tempfile.TemporaryDirectory() as folder:
+        took = variants(Path(folder))
+    if FAILED:
+        print(f"실패 {len(FAILED)}건 / 검사 {DONE}건")
+        return 1
+    print(f"통과 · 검사 {DONE}건: LOT {lots}건 · 문제 {issues}건 · 진행일 {cells}칸을 xlsx와 직접 대조, 나머지는 양식 변형. "
+          f"LOT 2,000 × 공정 150 읽기 {took:.0f}초")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

@@ -1,188 +1,191 @@
-"""단계 0 검사: 원본표에서 참조 계산으로 다시 구한 값이 손계산 기대값과 같은지, 시간 합계가 맞는지 확인.
+"""단계 0 검사: xlsx 두 개를 직접 열어, 원본에서 따로 계산한 값과 기대값표의 모든 칸을 대조한다.
 
-실행: python runtat/stage0/check_stage0.py      (실패 항목이 있으면 종료 코드 1)
-참조 계산은 단계 2 엔진이 아니다.  시간 명세(시간_명세.md)를 가장 단순하게 옮긴 것으로, 손계산 실수를 잡는 용도다.
+실행: python runtat/stage0/check_stage0.py [--quick]     (다르거나 빠진 것이 있으면 종료 코드 1)
+stage0_data.py(파이썬 상수)와 단계 1 읽기 코드는 쓰지 않는다.  --quick 이 아니면 기대값표 칸을 하나씩 틀리게 바꾼 사본과
+열·행·시트를 뺀 사본이 전부 실패하는지도 확인한다.
 """
+import re
 import sys
-from collections import defaultdict
+import tempfile
+from datetime import datetime, timedelta
 from pathlib import Path
 
-sys.path.insert(0, str(Path(__file__).resolve().parent))
-from stage0_data import (COLUMNS, RAW, REF_TIME, STAGNATION_H, ROUTING, TARGETS, RUN_PLAN, LOT_FIELDS,
-                         EXPECTED_LOTS, RUN_FIELDS, EXPECTED_RUNS, EXPECTED_SUMMARY)
+from openpyxl import load_workbook
 
-C = {name: i for i, name in enumerate(COLUMNS)}
-FINAL_STEP = ROUTING[-1][0]
-NEXT_STEP = {a[0]: b for a, b in zip(ROUTING, ROUTING[1:])}
-
-
-def hours(td):
-    h = td.total_seconds() / 3600
-    return int(h) if h == int(h) else round(h, 2)
+HERE = Path(__file__).resolve().parent
+SOURCE, EXPECTED = HERE / "가짜_MES_일정.xlsx", HERE / "기대값표.xlsx"
+LOT_FIELDS = ["행", "조회대상 LOT", "모델코드", "상세목적", "PJT", "최초투입일", "현공정번호", "진행 공정 수", "마지막 진행 공정",
+              "마지막 진행일", "완성", "완성일", "TAT·경과(일)", "목표(일)", "판정", "재작업 공정", "재작업 전 기록", "복귀 중 공정",
+              "중간 빈 공정", "사람 확인"]
+SUMMARY_FIELDS = ["입력 행", "중복 제외", "LOT", "LOT 번호 종류", "완성", "진행 중", "완성 중 목표 판정", "완성 초과", "완성 목표 미설정",
+                  "진행 중 경과 계산", "진행 중 초과", "계산 제외", "재작업 후보", "복귀 중 후보", "사람 확인"]
+SHEETS = {"LOT별": LOT_FIELDS, "요약": ["항목", "기대값"], "문제 목록": ["칸", "정도", "종류"], "기준": ["항목", "값"]}
 
 
-def dedupe(rows):
-    seen, kept, dup = set(), [], 0
-    for r in rows:
-        k = tuple(r)                     # 모든 열이 같은 행 = 재수입 중복
-        if k in seen:
-            dup += 1
+def plain(v):
+    return v.date() if isinstance(v, datetime) else v
+
+
+def load_expected(path):
+    """{시트: 행 목록}.  시트 · 열 제목이 하나라도 없거나 다르면 ValueError."""
+    wb = load_workbook(path)
+    if wb.sheetnames != list(SHEETS):
+        raise ValueError(f"기대값표 시트가 다름: {wb.sheetnames} (필요: {list(SHEETS)})")
+    out = {}
+    for name, fields in SHEETS.items():
+        ws = wb[name]
+        header = [c.value for c in ws[2]]
+        if header != fields:
+            raise ValueError(f"기대값표 '{name}' 열 제목이 다름: 없는 항목 {[f for f in fields if f not in header]}, 읽은 제목 {header}")
+        out[name] = [list(r) for r in ws.iter_rows(min_row=3, max_col=len(fields), values_only=True)]
+    if [r[0] for r in out["기준"]] != ["기준 시각"] or not isinstance(out["기준"][0][1], datetime):
+        raise ValueError("기대값표 '기준'에 기준 시각이 없음")
+    return out
+
+
+def to_date(v):
+    """가짜 샘플에 쓰인 형식만 아는 가장 단순한 해석.  못 읽으면 None."""
+    if isinstance(v, datetime):
+        return v.date()
+    if isinstance(v, int):
+        return datetime.strptime(str(v), "%Y%m%d").date() if v > 10**7 else (datetime(1899, 12, 30) + timedelta(days=v)).date()
+    n = [int(x) for x in re.findall(r"\d+", v or "")]
+    return datetime(n[0] + (2000 if n[0] < 100 else 0), n[1], n[2]).date() if len(n) >= 3 else None
+
+
+def reference(source, ref):
+    """원본 xlsx를 고정 위치(2~4행 제목, B~G, H~)로 읽어 LOT별 · 요약 값을 계산."""
+    wb = load_workbook(source)
+    ws, tat = wb["일정"], wb["TAT"]
+    names = ["최초투입시간", "조회대상 LOT", "상세목적", "PJT", "모델코드", "현공정번호"]
+    for r in (2, 3, 4):
+        if [ws.cell(r, c).value for c in range(2, 8)] != names:
+            raise ValueError(f"일정 시트 {r}행 B~G 제목이 다름")
+    nos = [str(ws.cell(2, c).value) for c in range(8, ws.max_column + 1)]
+    if "None" in nos or any(ws.cell(r, c).value is None for r in (3, 4) for c in range(8, ws.max_column + 1)):
+        raise ValueError("H열부터의 공정번호 · 공정명 · Layer 중 빈 칸이 있음")
+    targets = {tat.cell(r, 2).value: tat.cell(r, 3).value for r in range(3, tat.max_row + 1)}
+    lots, seen, total = [], set(), 0
+    for r in range(5, ws.max_row + 1):
+        raw = tuple(ws.cell(r, c).value for c in range(2, 8 + len(nos)))
+        total += 1
+        if raw in seen:
             continue
-        seen.add(k)
-        kept.append(r)
-    return kept, dup
-
-
-def target_for(model, first_in):
-    valid = [(start, h) for m, h, start in TARGETS if m == model and start.date() <= first_in.date()]
-    return max(valid)[1] if valid else ""
-
-
-def lot_calc(key, rows):
-    model, run, lot = key
-    procs = [r for r in rows if r[C["구분"]] == "공정"]
-    holds = [r for r in rows if r[C["구분"]] == "HOLD"]
-    problems = []
-    for r in procs:
-        a, b = r[C["투입/시작 시각"]], r[C["완료/종료 시각"]]
-        if a is None:
-            problems.append(f"{r[C['공정 순번']]} {r[C['공정 코드']]} 투입 시각 없음")
-        elif b is not None and b < a:
-            problems.append(f"{r[C['공정 순번']]} {r[C['공정 코드']]} 완료 < 투입")
-    known = sorted((r for r in procs if r[C["투입/시작 시각"]] is not None), key=lambda r: r[C["투입/시작 시각"]])
-    first_in = known[0][C["투입/시작 시각"]]
-    complete = any(r[C["공정 순번"]] == FINAL_STEP and r[C["완료/종료 시각"]] is not None for r in procs)
-    last = max(procs, key=lambda r: (r[C["투입/시작 시각"]] or r[C["완료/종료 시각"]]))
-    if complete:
-        end, position, stag = max(r[C["완료/종료 시각"]] for r in procs if r[C["완료/종료 시각"]]), "완성", ""
-    else:
-        end = REF_TIME
-        if last[C["완료/종료 시각"]] is None:
-            position = f"{last[C['공정 순번']]} {last[C['공정 코드']]} 처리 중"
-            stag_h = hours(REF_TIME - last[C["투입/시작 시각"]])
+        seen.add(raw)
+        first, lot, purpose, pjt, model, cur = raw[:6]
+        first, cur = to_date(first), str(cur)
+        bad = first is None
+        check = bad
+        days = []
+        for v in raw[6:]:
+            x = None if v is None else to_date(v)
+            if v is not None and (x is None or (first and x < first)):
+                bad = check = True
+                x = "bad"
+            elif x and x > ref.date():
+                check, x = True, "later"
+            days.append(x)
+        good = [(i, x) for i, x in enumerate(days) if x and not isinstance(x, str)]
+        rework = [i for i, x in good if any(k > i and y < x for k, y in good)]
+        stale = [i for i, x in good if any(k < i and y > x for k, y in good)]
+        last = max(good, key=lambda p: (p[1], p[0])) if good else None
+        gaps = [i for i, x in enumerate(days) if x is None and any(k > i for k, _ in good)]
+        back = cur if cur in nos and last and nos.index(cur) < last[0] else None
+        done = bool(good) and good[-1][0] == len(nos) - 1 and last[0] == len(nos) - 1
+        target = targets.get(f"{model}{purpose}")
+        tat_days = "?" if bad else ((last[1] if done else ref.date()) - first).days
+        if bad:
+            verdict = "확인 필요"
+        elif target is None:
+            verdict = "목표 미설정"
+        elif done:
+            verdict = "초과" if tat_days > target else "정상"
         else:
-            nxt = NEXT_STEP[last[C["공정 순번"]]]
-            position = f"{nxt[0]} {nxt[1]} 대기"
-            stag_h = hours(REF_TIME - last[C["완료/종료 시각"]])
-        stag = stag_h if stag_h >= STAGNATION_H else ""
-    target = target_for(model, first_in)
-    out = {"모델": model, "Run": run, "Lot ID": lot, "상태": "완성" if complete else "진행 중", "현재 위치": position,
-           "첫 투입": first_in, "끝 시각": end, "목표": target, "정체(h)": stag}
-    if problems:
-        out.update({k: "?" for k in ("TAT/경과", "처리", "재작업(처리 중)", "대기", "Hold", "미분리")})
-        out.update({"판정": "확인 필요", "확인 필요 사유": ", ".join(problems)})
-        return out, []
-    # 회차: 같은 Lot·같은 공정 순번 안에서 투입 순서대로 1, 2, ...
-    count, steps = defaultdict(int), []
-    proc_h = rework_h = 0
-    for r in known:
-        count[r[C["공정 순번"]]] += 1
-        a, b = r[C["투입/시작 시각"]], r[C["완료/종료 시각"]] or REF_TIME
-        h = hours(b - a)
-        proc_h += h
-        if count[r[C["공정 순번"]]] >= 2:
-            rework_h += h
-        steps.append([model, run, lot, r[C["공정 순번"]], r[C["공정 코드"]], count[r[C["공정 순번"]]], a,
-                      r[C["완료/종료 시각"]], h, "예" if count[r[C["공정 순번"]]] >= 2 else ""])
-    # 앞 공정 끝 → 이번 투입 사이 빈 시간을 Hold / 대기 / 미분리로 나눔
-    hold_h, unsplit_h, wait_h, hold_unknown = 0, 0, 0, False
-    for prev, cur in zip(steps, steps[1:]):
-        g0, g1 = prev[7], cur[6]
-        gap = hours(g1 - g0)
-        in_gap = [hd for hd in holds if g0 <= hd[C["투입/시작 시각"]] < g1]
-        h_known = sum(hours(hd[C["완료/종료 시각"]] - hd[C["투입/시작 시각"]]) for hd in in_gap
-                      if hd[C["완료/종료 시각"]] is not None)
-        u = sum(hours(g1 - hd[C["투입/시작 시각"]]) for hd in in_gap if hd[C["완료/종료 시각"]] is None)
-        hold_unknown |= u > 0
-        hold_h, unsplit_h, wait_h = hold_h + h_known, unsplit_h + u, wait_h + gap - h_known - u
-    if not complete and steps[-1][7] is not None:          # 마지막 공정 끝 → 기준 시각 = 다음 공정 대기
-        wait_h += hours(REF_TIME - steps[-1][7])
-    tat = hours(end - first_in)
-    assert tat == proc_h + wait_h + hold_h + unsplit_h, (key, tat, proc_h, wait_h, hold_h, unsplit_h)
-    over = target != "" and tat > target
-    verdict = "목표 미설정" if target == "" else ("초과" if over else "정상") + ("" if complete else "(진행 중)")
-    verdict = verdict.replace("정상(진행 중)", "정상")
-    out.update({"TAT/경과": tat, "처리": proc_h, "재작업(처리 중)": rework_h, "대기": wait_h,
-                "Hold": "?" if hold_unknown else hold_h, "미분리": unsplit_h, "판정": verdict,
-                "확인 필요 사유": "30 HOLD 해제 시각 없음 (Hold/대기 %sh 미분리)" % unsplit_h if hold_unknown else ""})
-    return out, steps
+            verdict = "초과(진행 중)" if tat_days > target else "진행 중"
+        check = check or bool(rework or gaps or back) or target is None or cur not in nos
+        join = lambda idx: ", ".join(nos[i] for i in idx) or None
+        lots.append([r, lot, model, purpose, pjt, first, cur, len(good), nos[last[0]] if last else None, last[1] if last else None,
+                     "완성" if done else "진행 중", last[1] if done else None, tat_days, target, verdict,
+                     join(rework), join(stale), back, join(gaps), "예" if check else None])
+    f = {n: i for i, n in enumerate(LOT_FIELDS)}
+    count = lambda cond: sum(1 for x in lots if cond(x))
+    done, calc = (lambda x: x[f["완성"]] == "완성"), (lambda x: x[f["TAT·경과(일)"]] != "?")
+    verdict = lambda x: x[f["판정"]]
+    summary = [total, total - len(lots), len(lots), len({x[1] for x in lots}), count(done), count(lambda x: not done(x)),
+               count(lambda x: verdict(x) in ("정상", "초과")), count(lambda x: verdict(x) == "초과"),
+               count(lambda x: done(x) and verdict(x) == "목표 미설정"), count(lambda x: not done(x) and calc(x)),
+               count(lambda x: verdict(x) == "초과(진행 중)"), count(lambda x: not calc(x)), count(lambda x: x[f["재작업 공정"]]),
+               count(lambda x: x[f["복귀 중 공정"]]), count(lambda x: x[f["사람 확인"]])]
+    return {"LOT별": lots, "요약": [list(p) for p in zip(SUMMARY_FIELDS, summary)]}
 
 
-def compute():
-    rows, dup = dedupe(RAW)
-    lots = defaultdict(list)
-    for r in rows:
-        lots[(r[C["모델"]], r[C["Run"]], r[C["Lot ID"]])].append(r)
-    lot_out, step_out = {}, []
-    for key, rs in lots.items():
-        lot_out[key], st = lot_calc(key, rs)
-        step_out += st
-    plan = dict(RUN_PLAN)
-    runs = {}
-    for run in plan:
-        mine = [v for k, v in lot_out.items() if k[1] == run]
-        done = sum(v["상태"] == "완성" for v in mine)
-        prog = len(mine) - done
-        if plan[run] is None:
-            state = "확인 필요"
-        elif prog or len(mine) < plan[run]:
-            state = "미완성"
-        else:
-            state = "완성"
-        runs[run] = [run, plan[run] if plan[run] is not None else "", len(mine), done, prog, state]
-    valid_done = [v for v in lot_out.values() if v["상태"] == "완성" and v["TAT/경과"] != "?"]
-    judged = [v for v in valid_done if v["목표"] != ""]
-    summary = {
-        "입력 행": len(RAW), "중복 제외 행": dup, "Lot (모델·Run·Lot ID 기준)": len(lot_out),
-        "Lot ID 종류 (참고: Lot ID만 쓰면 잘못 합쳐짐)": len({k[2] for k in lot_out}),
-        "완성 Lot": sum(v["상태"] == "완성" for v in lot_out.values()),
-        "진행 중 Lot": sum(v["상태"] == "진행 중" for v in lot_out.values()),
-        "완료 TAT 집계 Lot": len(valid_done), "완료 목표 판정 Lot": len(judged),
-        "완료 목표 초과": sum(v["판정"] == "초과" for v in judged),
-        "진행 중 목표 초과": sum(v["판정"] == "초과(진행 중)" for v in lot_out.values()),
-        "정체 (≥8h)": sum(v["정체(h)"] != "" for v in lot_out.values()),
-        "데이터 확인 필요 Lot": sum(v["판정"] == "확인 필요" for v in lot_out.values()),
-        "Hold 미확인 Lot": sum(v["Hold"] == "?" and v["TAT/경과"] != "?" for v in lot_out.values()),
-        "재작업 발생 Lot": sum(isinstance(v["재작업(처리 중)"], (int, float)) and v["재작업(처리 중)"] > 0
-                          for v in lot_out.values()),
-    }
-    return lot_out, step_out, runs, summary
+def compare(expected, actual):
+    """칸 단위 비교 → 다른 칸 목록.  행이 많거나 적어도 다름."""
+    out = []
+    for name, rows in actual.items():
+        want = expected[name]
+        if len(want) != len(rows):
+            out.append(f"{name}: 기대 {len(want)}행, 계산 {len(rows)}행")
+        for i, (w, a) in enumerate(zip(want, rows)):
+            for field, x, y in zip(SHEETS[name], w, a):
+                if plain(x) != plain(y) or isinstance(x, str) != isinstance(y, str):
+                    out.append(f"{name} {i + 3}행 '{field}': 기대 {plain(x)!r}, 계산 {plain(y)!r}")
+    return out
 
 
-def main():
-    lot_out, step_out, runs, summary = compute()
-    fails = []
-    skip = {"사례"}
-    for exp in EXPECTED_LOTS:
-        e = dict(zip(LOT_FIELDS, exp))
-        got = lot_out.get((e["모델"], e["Run"], e["Lot ID"]))
-        if got is None:
-            fails.append(f"{e['Lot ID']}: 참조 계산에 Lot 없음")
-            continue
-        for f in LOT_FIELDS:
-            if f not in skip and got[f] != e[f]:
-                fails.append(f"{e['모델']}/{e['Lot ID']} {f}: 기대 {e[f]!r} · 참조 {got[f]!r}")
-    if len(EXPECTED_LOTS) != len(lot_out):
-        fails.append(f"Lot 수: 기대 {len(EXPECTED_LOTS)} · 참조 {len(lot_out)}")
-    for exp in EXPECTED_RUNS:
-        got = runs[exp[0]]
-        if got != exp[:6]:
-            fails.append(f"Run {exp[0]}: 기대 {exp[:6]} · 참조 {got}")
-    for name, val in EXPECTED_SUMMARY:
-        if name in summary and summary[name] != val:
-            fails.append(f"요약 {name}: 기대 {val} · 참조 {summary[name]}")
-    # 회차 합계 = Lot 처리 시간 (계산 가능한 Lot)
-    for key, v in lot_out.items():
-        if v["처리"] != "?":
-            s = sum(st[8] for st in step_out if tuple(st[:3]) == key)
-            if s != v["처리"]:
-                fails.append(f"{key} 회차 처리 합 {s} ≠ Lot 처리 {v['처리']}")
-    if fails:
-        print("단계 0 검사 실패:\n  " + "\n  ".join(fails))
+def problems(expected_path, source=SOURCE):
+    try:
+        expected = load_expected(expected_path)
+        return compare(expected, reference(source, expected["기준"][0][1]))
+    except ValueError as error:
+        return [str(error)]
+
+
+def tampered():
+    """기대값표를 한 군데씩 망가뜨린 사본이 모두 실패하는지. → (시도 수, 놓친 것)"""
+    tried, missed = 0, []
+    with tempfile.TemporaryDirectory() as folder:
+        path = Path(folder) / "t.xlsx"
+
+        def attempt(label, change):
+            nonlocal tried
+            wb = load_workbook(EXPECTED)
+            change(wb)
+            wb.save(path)
+            tried += 1
+            if not problems(path):
+                missed.append(label)
+
+        book = load_workbook(EXPECTED)
+        for name in ("LOT별", "요약"):
+            ws = book[name]
+            for r in range(3, ws.max_row + 1):
+                for c in range(1, ws.max_column + 1):
+                    attempt(f"{name} {ws.cell(r, c).coordinate} 값 변경", lambda wb: wb[name].cell(r, c, 999))
+            for c in range(1, ws.max_column + 1):
+                attempt(f"{name} {c}번째 열 삭제", lambda wb: wb[name].delete_cols(c))
+            for r in range(3, ws.max_row + 1):
+                attempt(f"{name} {r}행 삭제", lambda wb: wb[name].delete_rows(r))
+        for name in SHEETS:
+            attempt(f"{name} 시트 삭제", lambda wb: wb.remove(wb[name]))
+        attempt("기준 시각 하루 뒤로", lambda wb: wb["기준"].cell(3, 2, datetime(2026, 12, 19, 8)))
+    return tried, missed
+
+
+def main(quick=False):
+    found = problems(EXPECTED)
+    for p in found:
+        print("다름 ·", p)
+    if found:
         return 1
-    print(f"단계 0 검사 통과 · Lot {len(lot_out)} · 회차 {len(step_out)} · Run {len(runs)} · 요약 {len(EXPECTED_SUMMARY)}항목")
+    rows = load_expected(EXPECTED)
+    print(f"통과 · xlsx 직접 대조: LOT {len(rows['LOT별'])}건 × {len(LOT_FIELDS)}항목, 요약 {len(rows['요약'])}항목")
+    if not quick:
+        tried, missed = tampered()
+        print(f"일부러 틀린 기대값표 {tried}개 중 {tried - len(missed)}개 잡아냄" + "".join(f"\n놓침 · {m}" for m in missed))
+        return 1 if missed else 0
     return 0
 
 
 if __name__ == "__main__":
-    sys.exit(main())
+    sys.exit(main("--quick" in sys.argv[1:]))
