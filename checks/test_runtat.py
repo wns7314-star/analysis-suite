@@ -48,6 +48,18 @@ def sheet_text(ws, form):
     return "\r\n".join("\t".join(show(v) for v in row) for row in ws.iter_rows(values_only=True))
 
 
+WRITE = S.write_json
+
+
+def blocked(*names):
+    """메모 파일만 저장이 막힌 상태 (다른 설정은 저장됨)."""
+    def write(path, value):
+        if Path(path).name in (names or ("메모.json",)):
+            raise PermissionError(13, "막힘")
+        WRITE(path, value)
+    return patch.object(S, "write_json", write)
+
+
 class Base(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory(prefix="런탯 ")
@@ -150,6 +162,49 @@ class RunTatStorage(Base):
             with self.assertRaises(OSError):
                 notes.set("A2", "M", "둘")
         self.assertEqual(notes.path.read_bytes(), before)
+
+    def test_a_failed_note_is_kept_until_it_is_saved(self):
+        notes = self.store.notes
+        notes.set("GK007", "FM-D1", "옛 글")
+        with blocked():
+            for lot, text in (("GK007", "새 글"), ("GK006", "둘째")):
+                with self.assertRaises(OSError):
+                    notes.set(lot, "FM-D1", text)
+            notes.reload()                                        # 파일 전환 · 자동 갱신 때마다 다시 읽음
+            self.assertEqual([notes.get(x, "FM-D1") for x in ("GK007", "GK006")], ["새 글", "둘째"])
+            self.assertEqual(notes.others("GK006", "FM-D2"), [("FM-D1", "둘째")])
+        self.assertEqual(S.Store(self.store.root).notes.get("GK007", "FM-D1"), "옛 글")
+        notes.set("GK009", "FM-D2", "셋째")                       # 다른 LOT 저장이 초안을 지우지 않고 함께 저장함
+        last = S.Store(self.store.root).notes
+        self.assertEqual([last.get(*x) for x in (("GK007", "FM-D1"), ("GK006", "FM-D1"), ("GK009", "FM-D2"))], ["새 글", "둘째", "셋째"])
+        self.assertEqual(notes.drafts, {})
+
+    def test_a_late_save_keeps_what_another_window_wrote(self):
+        one, two = self.store.notes, S.Store(self.store.root).notes
+        with blocked(), self.assertRaises(OSError):
+            one.set("A1", "M", "내 글")
+        with blocked(), self.assertRaises(OSError):
+            one.set("A1", "M", "내 글 고침")
+        two.set("A1", "M", "다른 창 글")
+        two.set("A2", "M", "둘")
+        self.assertEqual(one.flush(), {one.key("A1", "M")})
+        last = S.Store(self.store.root).notes
+        self.assertEqual((last.get("A1", "M"), last.get("A2", "M")), ("다른 창 글\n\n내 글 고침", "둘"))
+
+    def test_erasing_a_note_or_going_back_to_the_old_text_while_blocked(self):
+        notes = self.store.notes
+        notes.set("A1", "M", "하나")
+        notes.set("A2", "M", "둘")
+        with blocked():
+            for lot, text in (("A1", ""), ("A2", "둘째")):
+                with self.assertRaises(OSError):
+                    notes.set(lot, "M", text)
+            self.assertEqual(notes.get("A1", "M"), "")            # 지운 글이 되살아나 보이지 않음
+            notes.keep("A2", "M", "둘")
+            self.assertFalse(notes.unsaved("A2", "M"))
+        notes.flush()
+        last = S.Store(self.store.root).notes
+        self.assertEqual((last.get("A1", "M"), last.get("A2", "M")), ("", "둘"))
 
     def test_saved_columns_are_used_again_only_when_titles_match(self):
         path = self.book("다른제목.xlsx", self.other_titles)
@@ -429,11 +484,199 @@ class RunTatScreen(Base):
         self.open(self.book())
         self.pick("GK007")
         self.app.note.insert("1.0", "중요")
-        with patch.object(S, "write_json", side_effect=PermissionError(13, "막힘")):
+        with blocked():
             self.assertFalse(self.app.save_note())
-        self.assertEqual(self.app.note.get("1.0", "end-1c"), "중요")
-        self.assertIn("저장하지 못했어요", self.app.message.get())
+            self.root.update()
+            self.assertEqual(self.app.note.get("1.0", "end-1c"), "중요")
+            self.assertIn("GK007 메모를 저장하지 못했어요 (막힘)", self.app.unsaved.get())
+            self.assertTrue(self.app.unsaved_bar.winfo_ismapped())
+            self.assertIn("저장 안 됨", self.app.note_state.get())
+            self.assertFalse(self.app.ready_to_reset())
         self.assertTrue(self.app.save_note())
+        self.root.update()
+        self.assertFalse(self.app.unsaved_bar.winfo_ismapped())
+        self.assertIn("저장됨", self.app.note_state.get())
+
+    def write(self, text):
+        self.app.note.delete("1.0", "end")
+        self.app.note.insert("1.0", text)
+        self.root.update()
+
+    def on_disk(self, lot, model="FM-D1"):
+        return S.Store(self.store.root).notes.get(lot, model)
+
+    def test_a_failed_note_survives_moving_to_another_lot(self):
+        self.store.notes.set("GK007", "FM-D1", "old memo")        # Dot #235의 순서 그대로
+        self.open(self.book())
+        self.pick("GK007")
+        self.write("new unsaved memo")
+        with blocked():
+            self.pick("GK006")
+            self.assertEqual(self.app.note.get("1.0", "end-1c"), "")
+            self.assertIn("GK007", self.app.unsaved.get())
+            line = next(self.app.tree.item(i, "values")[4] for i, r in self.app.shown.items() if r.lot.lot == "GK007")
+            self.assertIn("메모(저장 안 됨): new unsaved memo", line)
+        self.assertEqual(self.on_disk("GK007"), "old memo")
+        self.write("GK006 memo")
+        self.app.save_note()
+        self.pick("GK007")
+        self.assertEqual(self.app.note.get("1.0", "end-1c"), "new unsaved memo")
+        self.assertEqual((self.on_disk("GK007"), self.on_disk("GK006")), ("new unsaved memo", "GK006 memo"))
+        self.assertEqual(self.app.unsaved.get(), "")
+
+    def test_a_failed_note_survives_the_automatic_reread_and_is_saved_by_itself(self):
+        self.panel.RETRY_MS = 100
+        path = self.book()
+        self.open(path)
+        self.pick("GK006")
+        with blocked():
+            self.write("쓰던 메모")
+            self.until(lambda: self.app.unsaved.get())            # 0.8초 뒤 자동 저장이 실패함
+            self.pick("GK007")
+            self.write("또 하나")
+            def later(wb):
+                wb["일정"]["J10"] = None
+                wb["일정"]["G10"] = 1100
+            self.book(change=later)
+            self.until(lambda: self.app.view.result.lots[5].current == "1100")
+            self.assertEqual(self.app.note.get("1.0", "end-1c"), "또 하나")
+            self.app.reload()
+            self.until(lambda: not self.app.worker)
+            self.assertIn("GK006, GK007 메모를 저장하지 못했어요", self.app.unsaved.get())
+            self.pick("GK006")
+            self.assertEqual(self.app.note.get("1.0", "end-1c"), "쓰던 메모")
+            self.assertEqual(self.on_disk("GK006"), "")
+            self.app.page.after_cancel(self.app.timers["note"])   # 글을 쓴 뒤의 자동 저장이 아니라 다시 시도로 저장되는지 봄
+        self.until(lambda: not self.app.unsaved.get())            # 아무것도 누르지 않아도 저장됨
+        self.assertEqual((self.on_disk("GK006"), self.on_disk("GK007")), ("쓰던 메모", "또 하나"))
+
+    @staticmethod
+    def next_week(wb):
+        """파일 B: GK007은 같은 번호의 다른 모델, GK006은 완성 이력이 없는 새 모델, 목표는 전부 20일."""
+        for line in wb["일정"].iter_rows(min_row=5):
+            for cell in line:
+                if cell.value in ("GK007", "GK006"):
+                    model = next(c for c in line if str(c.value).startswith("FM-"))
+                    model.value = "FM-NEW" if cell.value == "GK006" else "FM-D2"
+        RunTatPaste.goals(20)(wb)
+
+    def screen(self, app):
+        """화면에 보이는 값 전부 (읽은 시각만 뺌)."""
+        app.choose(8)
+        self.root.update()
+        out = []
+        for item, row in app.shown.items():
+            app.tree.selection_set(item)
+            self.root.update()
+            out.append((app.tree.item(item, "text"), app.tree.item(item, "values"), app.detail.get("1.0", "end"), app.note.get("1.0", "end-1c")))
+        app.choose(0)
+        return out, app.headline.get(), [b.cget("text") for b in app.chips], app.message.get()
+
+    def test_file_a_fails_to_save_then_file_b_with_a_new_model_then_a_again(self):
+        """제미나이 #242: A → 메모 저장 실패 → B(새 모델) → A 다시 열기 → 프로그램 다시 열기."""
+        a, b = self.book("A.xlsx"), self.book("B.xlsx", self.next_week)
+        self.open(a)
+        self.app.choose(3)
+        self.app.choose(0)
+        self.app.find.set("GK00")
+        self.pick("GK006")
+        with blocked():
+            self.write("A의 GK006 메모")
+            self.pick("GK007")
+            self.write("A의 GK007 메모")
+            self.app.find.set("GK009")
+            self.app.find.set("GK00")
+            self.pick("GK009")
+            self.app.choose(3)
+            self.pick("GK022")                                     # B의 첫 화면에도 있지만 첫 줄은 아닌 LOT
+            self.app.find.set("GK02")
+            self.open(b)
+            # 찾기 · 묶음 · 고른 줄 · 기준은 새 파일의 처음 상태
+            self.assertEqual((self.app.find.get(), self.app.chip), ("", 0))
+            self.assertIn("GK022", self.lots()[1:])
+            self.assertEqual(self.app.tree.selection()[0], next(iter(self.app.shown)))
+            self.assertIn("GK006, GK007", self.app.unsaved.get())  # 남은 메모는 계속 알림
+            rows = {r.lot.lot: r for r in self.app.rows}
+            new = rows["GK006"]                                    # A에서는 목표 10일 · 예상 12-24였음
+            self.assertEqual((new.lot.model, V.verdict(new), V.finish(new, REF), new.samples), ("FM-NEW", "목표 없음", "예상 못 함", 0))
+            self.assertEqual({r.lot.target for r in self.app.rows} - {20, None}, set())
+            for lot in ("GK006", "GK007"):                         # 이전 파일 LOT의 메모가 다른 모델에 붙지 않음
+                self.assertEqual(self.app.note_text(rows[lot]), "")
+            after = self.screen(self.app)
+            self.open(a)
+            self.app.choose(8)
+            for lot in ("GK006", "GK007"):
+                self.pick(lot)
+                self.assertEqual(self.app.note.get("1.0", "end-1c"), f"A의 {lot} 메모")
+                self.assertEqual(self.app.note_state.get(), "메모 · 아직 저장 안 됨")
+        self.assertEqual((self.on_disk("GK006"), self.on_disk("GK007")), ("", ""))
+        self.assertTrue(self.app.save_note())
+        self.assertEqual([self.on_disk("GK006"), self.on_disk("GK007"), self.on_disk("GK006", "FM-NEW"), self.on_disk("GK007", "FM-D2")],
+                         ["A의 GK006 메모", "A의 GK007 메모", "", ""])
+        # A를 거쳐 온 B 화면은 B만 처음 연 화면과 같음 (목표 · 중앙값 · 예상 · 문구 잔존 0건).  다른 모델 메모 안내 줄만 다름
+        self.app.close_panel()
+        self.app.page.destroy()
+        self.app = self.panel.RunTat(self.root, self.project, S.Store(self.dir / "처음"))
+        self.open(b)
+        clean = self.screen(self.app)
+        plain = lambda s: ([(t, v, "\n".join(x for x in d.splitlines() if not x.startswith("번호가 같은 다른 모델")), m) for t, v, d, m in s[0]], *s[1:])
+        self.assertEqual(plain(after), plain(clean))
+        self.assertEqual(sum(d.count("번호가 같은 다른 모델") for _, _, d, _ in after[0]), 2)
+        # 프로그램을 다시 연 뒤에도 A의 메모가 보임
+        self.app.close_panel()
+        self.app.page.destroy()
+        self.app = self.panel.RunTat(self.root, self.project, S.Store(self.store.root))
+        self.open(a)
+        self.pick("GK006")
+        self.assertEqual(self.app.note.get("1.0", "end-1c"), "A의 GK006 메모")
+
+    def test_the_example_and_real_notes_stay_apart_while_blocked(self):
+        with blocked("메모.json", "메모_예제.json"):
+            self.app.open_example()
+            self.until(lambda: self.app.view is not None)
+            self.pick("GK007")
+            self.write("연습")
+            self.open(self.book())
+            self.pick("GK007")
+            self.assertEqual(self.app.note.get("1.0", "end-1c"), "")
+            self.write("진짜")
+            self.app.save_note()
+            self.assertIn("GK007, 예제 GK007", self.app.unsaved.get())
+        self.assertTrue(self.app.save_note())
+        last = S.Store(self.store.root)
+        self.assertEqual((last.notes.get("GK007", "FM-D1"), last.example_notes.get("GK007", "FM-D1")), ("진짜", "연습"))
+
+    def test_closing_asks_before_throwing_a_failed_note_away(self):
+        self.open(self.book())
+        self.pick("GK007")
+        self.write("중요")
+        ask = patch.object(self.panel.messagebox, "askyesno", return_value=False)
+        with blocked(), ask as asked:
+            self.assertFalse(self.app.may_close())
+            self.assertIn("[GK007]\n중요", asked.call_args[0][1])
+            asked.return_value = True
+            self.assertTrue(self.app.may_close())
+        with ask as asked:
+            self.assertTrue(self.app.may_close())                 # 저장되면 묻지 않음
+            asked.assert_not_called()
+        self.assertEqual(self.on_disk("GK007"), "중요")
+
+    def test_the_unsaved_line_leaves_room_for_the_table(self):
+        self.open(self.book())
+        self.pick("GK007")
+        with blocked():
+            self.write("중요")
+            self.app.save_note()
+            for size in ("1060x710", "1060x548", "740x510"):
+                self.root.geometry(size)
+                self.until(lambda: self.root.winfo_width() == int(size.split("x")[0]))
+                self.root.update()
+                with self.subTest(size):
+                    bar = self.app.unsaved_bar
+                    self.assertLessEqual(bar.winfo_rooty() + bar.winfo_height(), self.root.winfo_rooty() + self.root.winfo_height())
+                    self.assertGreaterEqual(bar.winfo_height(), bar.winfo_reqheight())
+                    self.assertGreaterEqual(sum(bool(self.app.tree.bbox(i)) for i in self.app.shown), 3)
+        self.app.save_note()
 
     def test_unknown_titles_open_the_column_screen_and_save_the_choice(self):
         path = self.book("다른제목.xlsx", self.other_titles)
@@ -508,6 +751,14 @@ class RunTatInTheHub(Base):
                 app = hub.active.app
                 self.assertEqual(app.store.root, self.dir / "사용자" / "AnalysisSuite" / "runtat")
                 app.store.notes.set("GK007", "FM-D1", "남는 메모")
+                app.store.notes.keep("GK006", "FM-D1", "막힌 메모")
+                with blocked(), patch("suite.ui.messagebox.askyesno", return_value=True), patch.object(type(app), "may_close", return_value=False) as asked:
+                    hub.reset_tools()
+                    self.assertIn("초기화 대기", hub.status.get())
+                    hub.tool_action()
+                    hub.request_close()                           # 버리겠다고 답하지 않으면 도구도 허브도 닫지 않음
+                    self.assertEqual(asked.call_count, 2)
+                    self.assertFalse(app.closed or hub.closing)
                 with patch("suite.ui.messagebox.askyesno", return_value=True):
                     hub.reset_tools()
                 root.update()

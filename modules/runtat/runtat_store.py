@@ -91,7 +91,8 @@ class Notes:
 
     def __init__(self, path):
         self.path = Path(path)
-        self.items = {}
+        self.items = {}                                 # 파일에 저장된 메모
+        self.drafts = {}                                # 아직 저장하지 못한 글 {key: lot · model · text · base}
         self.warning = ""
         self.reload()
 
@@ -125,22 +126,47 @@ class Notes:
             self.warning = f"메모 파일이 손상돼 {kept.name}(으)로 옮겨 두었어요."
 
     def get(self, lot, model):
-        return self.items.get(self.key(lot, model), {}).get("text", "")
+        """저장 못 한 글이 있으면 그 글, 없으면 저장된 글."""
+        k = self.key(lot, model)
+        return (self.drafts.get(k) or self.items.get(k) or {}).get("text", "")
 
     def others(self, lot, model):
         """같은 번호 · 다른 모델의 메모 [(모델코드, 글)]."""
         mine = self.key(lot, model)
-        return [(v.get("model", ""), v["text"]) for k, v in self.items.items() if k != mine and k.split("|")[0] == M.key(lot)]
+        return [(v.get("model", ""), v["text"]) for k, v in {**self.items, **self.drafts}.items()
+                if k != mine and k.split("|")[0] == M.key(lot) and v["text"]]
+
+    def unsaved(self, lot, model):
+        return self.key(lot, model) in self.drafts
+
+    def keep(self, lot, model, text):
+        """쓴 글을 이 LOT의 초안으로 들고 있는다.  flush가 파일에 쓴 뒤에만 지운다."""
+        k, text = self.key(lot, model), text.rstrip()
+        base = self.drafts[k]["base"] if k in self.drafts else self.items.get(k, {}).get("text", "")      # 고치기 전에 본 글
+        if text == base:
+            self.drafts.pop(k, None)                    # 원래 글로 되돌림
+        else:
+            self.drafts[k] = {"lot": lot, "model": model, "text": text, "base": base}
+
+    def flush(self):
+        """초안을 모두 저장하고 저장한 key들을 돌려준다.  읽거나 쓸 수 없으면 OSError이고 초안은 그대로 남는다.
+        파일을 다시 읽어 초안이 있는 LOT만 바꾼다.  그 LOT도 그사이 다른 창에서 바뀌었으면 두 글을 모두 남긴다."""
+        if not self.drafts:
+            return set()
+        self._load()                                    # 읽지 못한 메모 파일을 덮어쓰지 않는다
+        items = dict(self.items)
+        for k, d in self.drafts.items():
+            now, text = items.get(k, {}).get("text", ""), d["text"]
+            if now != d["base"] and now not in text:
+                text = f"{now}\n\n{text}".rstrip()
+            if text:
+                items[k] = {"lot": d["lot"], "model": d["model"], "text": text, "at": f"{datetime.now():%Y-%m-%d %H:%M}"}
+            else:
+                items.pop(k, None)
+        write_json(self.path, {"schema": 1, "notes": items})
+        saved, self.items, self.drafts = set(self.drafts), items, {}
+        return saved
 
     def set(self, lot, model, text):
-        """저장.  다른 창에서 먼저 저장한 메모를 지우지 않도록 파일을 다시 읽고 이 LOT만 바꾼다.
-        읽거나 쓸 수 없으면 OSError (읽지 못한 메모 파일을 덮어쓰지 않는다)."""
-        self._load()
-        k = self.key(lot, model)
-        if text.strip():
-            self.items[k] = {"lot": lot, "model": model, "text": text.rstrip(), "at": f"{datetime.now():%Y-%m-%d %H:%M}"}
-        elif k not in self.items:
-            return
-        else:
-            del self.items[k]
-        write_json(self.path, {"schema": 1, "notes": self.items})
+        self.keep(lot, model, text)
+        self.flush()

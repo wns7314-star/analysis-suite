@@ -613,7 +613,7 @@ class Hub:
             if session.busy():
                 self.status.set('작업 진행 중 · 완료 후 닫거나 도구에서 취소할 수 있습니다.')
                 return
-            if messagebox.askyesno('작업 닫기','이 도구의 저장하지 않은 입력을 닫을까요?',parent=self.root):
+            if messagebox.askyesno('작업 닫기','이 도구의 저장하지 않은 입력을 닫을까요?',parent=self.root) and session.may_close():
                 self.show_overview()
                 self.sessions.pop((session.project.folder,session.tool.id))
                 session.close()
@@ -639,6 +639,8 @@ class Hub:
         if self.closing:
             return
         if self.sessions and not messagebox.askyesno('통합 프로그램 종료','열린 도구와 저장하지 않은 입력을 닫고 종료할까요?',parent=self.root):
+            return
+        if not all(session.may_close() for session in self.sessions.values()):
             return
         self.closing=True
         for session in self.sessions.values():

@@ -24,6 +24,7 @@ FILL = {"over": theme.RED_SOFT, "soon": theme.YELLOW_SOFT, "check": "#e9e2fa", "
 COLUMNS = [("#0", "순위 · LOT", 14), ("kind", "모델 · 목적", 21), ("verdict", "판정", 13), ("spent", "지금 / 목표", 12),
            ("finish", "예상 완성", 15), ("note", "이유 · 메모", 32)]
 WATCH_MS = 2000
+RETRY_MS = 5000                         # 저장하지 못한 메모를 다시 저장해 보는 간격
 
 
 def parse_ref(words):
@@ -48,6 +49,7 @@ class RunTat:
         self.worker = self.pending = None
         self.answers = queue.Queue()
         self.closed = self.gc_off = False
+        self.discard = False                # 저장 못 한 메모를 버리고 닫겠다고 답함
         self.failed = None                  # 자동으로 다시 읽다 실패한 파일의 signature
         self.settling = None                # 저장이 끝났는지 보려고 한 번 더 기다리는 signature
         self.chip = 0
@@ -73,7 +75,16 @@ class RunTat:
         self.deck.rowconfigure(0, weight=1)
         self.message = tk.StringVar(parent)
         self.message_label = tk.Label(self.page, textvariable=self.message, bg=theme.RED_SOFT, fg=theme.RED_INK, anchor="w", justify="left", padx=10, pady=5)
-        self.page.bind("<Configure>", lambda e: self.message_label.configure(wraplength=max(300, e.width - 40)))
+        self.unsaved = tk.StringVar(parent)
+        self.unsaved_bar = tk.Frame(self.page, bg=theme.RED_SOFT, padx=10, pady=3)
+        ttk.Button(self.unsaved_bar, text="지금 다시 저장", command=self.save_note).pack(side="right", padx=(8, 0))
+        unsaved_label = tk.Label(self.unsaved_bar, textvariable=self.unsaved, bg=theme.RED_SOFT, fg=theme.RED_INK, anchor="w", justify="left")
+        unsaved_label.pack(side="left", fill="x", expand=True)
+
+        def wrap(event):
+            self.message_label.configure(wraplength=max(300, event.width - 40))
+            unsaved_label.configure(wraplength=max(300, event.width - 190))
+        self.page.bind("<Configure>", wrap)
         self.mapping = self.mapping_source = None
         self._start_page(family)
         self._main_page(family)
@@ -348,7 +359,8 @@ class RunTat:
         self.notes.reload()
         if fresh:
             self.chip = 0
-            self.current = None
+            self.current = self.settling = None
+            self.shown = {}                             # 이전 파일에서 고른 줄이 새 파일로 이어지지 않게
             self.find.set("")
         self.headline.set(V.headline(self.rows))
         for i, (b, (name, groups, _)) in enumerate(zip(self.chips, V.CHIPS)):
@@ -387,7 +399,8 @@ class RunTat:
     def line(self, row):
         note = " ".join(self.note_text(row).split())
         why = V.reason(self.view.result, row)
-        return " · ".join(filter(None, (why, f"메모: {note}" if note else "")))
+        name = "메모(저장 안 됨)" if row.lot.lot and self.notes.unsaved(row.lot.lot, row.lot.model) else "메모"
+        return " · ".join(filter(None, (why, f"{name}: {note}" if note or name != "메모" else "")))
 
     def fill(self, keep=None):
         if not self.view:
@@ -449,7 +462,9 @@ class RunTat:
             self.note.edit_reset()
             self.note.edit_modified(False)
             self.note.configure(state="normal" if target else "disabled")
-            self.note_state.set("메모 (자동 저장)" if target else "LOT 번호가 없어 메모를 못 남겨요" if row else "메모")
+            self.note_state.set("메모 · 아직 저장 안 됨" if target and self.notes.unsaved(*target) else "메모 (자동 저장)" if target else "LOT 번호가 없어 메모를 못 남겨요" if row else "메모")
+        else:
+            self._refresh_note()
 
     # ── 메모 ─────────────────────────────────────────────────────────────────────────────────────
     def _note_changed(self, _):
@@ -458,22 +473,58 @@ class RunTat:
             self._later("note", 800, self.save_note)
 
     def save_note(self):
-        """쓰던 메모를 저장.  실패하면 글을 그대로 두고 알린다.  저장할 것이 없거나 저장했으면 True."""
-        if not self.current or not self.note.edit_modified():
-            return True
-        lot, model = self.current
-        try:
-            self.notes.set(lot, model, self.note.get("1.0", "end-1c"))
-        except OSError as error:
-            self.note_state.set("메모를 저장하지 못했어요")
-            self.warn(f"{lot} 메모를 저장하지 못했어요 ({error.strerror or error}). 글을 복사해 두고 다시 시도해 주세요.")
-            return False
-        self.note.edit_modified(False)
-        self.note_state.set(f"메모 · {datetime.now():%H:%M} 저장됨")
+        """쓰던 메모와 전에 저장하지 못한 메모를 모두 저장.  남은 것이 없으면 True.
+        실패한 글은 LOT별 초안으로 남으므로 다른 LOT · 파일로 옮겨도 되고, 저장될 때까지 다시 시도한다."""
+        here = self.notes
+        if self.current and self.note.edit_modified():
+            here.keep(*self.current, self.note.get("1.0", "end-1c"))
+            self.note.edit_modified(False)
+        saved, problem = set(), None
+        for notes in (self.store.notes, self.store.example_notes):
+            try:
+                done = notes.flush()
+            except OSError as error:
+                problem = error
+            else:
+                saved |= done if notes is here else set()
+        self._show_unsaved(problem)
         for item, row in self.shown.items():
-            if row.lot.lot and self.notes.key(row.lot.lot, row.lot.model) == self.notes.key(lot, model):
+            if row.lot.lot and (here.key(row.lot.lot, row.lot.model) in saved or here.unsaved(row.lot.lot, row.lot.model)):
                 self.tree.set(item, "note", self.line(row))
-        return True
+        if self.current:
+            if here.unsaved(*self.current):
+                self.note_state.set("메모 · 아직 저장 안 됨")
+            elif here.key(*self.current) in saved:
+                self._refresh_note()
+                self.note_state.set(f"메모 · {datetime.now():%H:%M} 저장됨")
+            elif self.note_state.get().endswith("쓰는 중…"):
+                self.note_state.set("메모 (자동 저장)")
+        return problem is None
+
+    def _refresh_note(self):
+        """다른 창에서 바뀐 글을 메모 칸에 반영 (쓰는 중이면 건드리지 않음)."""
+        text = self.notes.get(*self.current)
+        if not self.note.edit_modified() and self.note.get("1.0", "end-1c").rstrip() != text:
+            self.note.delete("1.0", "end")
+            self.note.insert("1.0", text)
+            self.note.edit_reset()
+            self.note.edit_modified(False)
+
+    def _drafts(self):
+        return [(("예제 " if notes is self.store.example_notes else "") + d["lot"], d["text"])
+                for notes in (self.store.notes, self.store.example_notes) for d in notes.drafts.values()]
+
+    def _show_unsaved(self, problem):
+        """저장 안 된 메모가 있는 동안 늘 보이는 줄.  다른 안내에 덮이지 않게 따로 둔다."""
+        if problem is None:
+            self.unsaved_bar.grid_remove()
+            self.unsaved.set("")
+            return
+        lots = [lot for lot, _ in self._drafts()]
+        names = ", ".join(lots[:3]) + (f" 외 {len(lots) - 3}건" if len(lots) > 3 else "")
+        self.unsaved.set(f"{names} 메모를 저장하지 못했어요 ({problem.strerror or problem}). 쓴 글은 화면에 남아 있고, 저장될 때까지 자동으로 다시 시도해요.")
+        self.unsaved_bar.grid(row=3, column=0, sticky="ew", pady=(4, 0))
+        self._later("retry", RETRY_MS, self.save_note)
 
     # ── 원본 표 · 열 맞추기 ────────────────────────────────────────────────────────────────────────
     def open_original(self):
@@ -525,9 +576,19 @@ class RunTat:
     def ready_to_reset(self):
         return not self.worker and self.save_note()
 
+    def _draft_words(self):
+        return "\n\n".join(f"[{lot}]\n{text or '(메모를 지움)'}" for lot, text in self._drafts())
+
+    def may_close(self):
+        """닫기 전에 허브가 묻는다.  저장 못 한 메모가 있으면 버리겠다고 답할 때만 닫는다."""
+        self.discard = not self.save_note() and messagebox.askyesno(
+            "저장 안 된 메모", f"아래 메모를 저장하지 못했어요. 지금 닫으면 사라져요.\n\n{self._draft_words()}\n\n메모를 버리고 닫을까요?",
+            default="no", icon="warning", parent=self.page)
+        return self.discard or not self._drafts()
+
     def close_panel(self):
-        if not self.save_note():
-            messagebox.showwarning("메모", f"{self.current[0]} 메모를 저장하지 못했어요.\n\n{self.note.get('1.0', 'end-1c')}", parent=self.page)
+        if not self.save_note() and not self.discard:
+            messagebox.showwarning("메모", f"메모를 저장하지 못했어요. 필요하면 복사해 두세요.\n\n{self._draft_words()}", parent=self.page)
         self.closed = True
         for timer in self.timers.values():
             self.page.after_cancel(timer)
@@ -546,5 +607,5 @@ if __name__ == "__main__":
     root.geometry("1080x720")
     theme.apply(root)
     app = build_panel(root, Project(load_context()["project_dir"]), None)
-    root.protocol("WM_DELETE_WINDOW", lambda: (app.close_panel(), root.destroy()))
+    root.protocol("WM_DELETE_WINDOW", lambda: app.may_close() and (app.close_panel(), root.destroy()))
     root.mainloop()
