@@ -1298,7 +1298,7 @@ class Acceptance(unittest.TestCase):
             self.assertEqual(post('history'),[])
 
 
-from test_comparison import ComparisonMath, OverlayComparison, OverlayPairRules, PairMeasurePane149, PairMeasureFits157
+from test_comparison import ComparisonMath, OverlayComparison, OverlayPairRules, MeasureOnTheLeft236, ScaleBarTyped236, ResultTableFits236
 from test_metrology import MetrologyGeometry, MetrologyWorkflow, GreenMarkerCalibration, SourceProtection
 from test_data_accuracy import (SameNameImages, EDSColumnsAndReports, SixteenBitImages,
                                 OutputsKeepEarlierFiles, StandaloneOCRExcel,

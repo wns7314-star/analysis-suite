@@ -39,6 +39,9 @@ class Picture:
     image: Image.Image
     scale: Scale | None = None
     scale_source: str = '축척 없음 · 값은 px'
+    footer: dict = field(default_factory=dict)   # what the footer reading found: hfw_nm, green_points
+    read_scale: Scale | None = None              # the scale from a record or the footer, kept to check a typed one against
+    manual: bool = False                         # the scale was typed by the user on this screen
 
     @property
     def unit(self):
@@ -52,23 +55,54 @@ def open_picture(path, records=None):
     image, digest, _ = load_raster(path, 0)
     picture = Picture(path, digest, image)
     for record in (records or {}).get((digest, 1, image.size), [])[:1]:
-        picture.scale = record.scale
-        picture.scale_source = f'직접 측정 기록의 축척 ({record.scale.x_nm:.4g} nm/px)'
+        picture.scale = picture.read_scale = record.scale
+        picture.scale_source = '직접 측정 기록의 축척'
     return picture
 
 
-def footer_scale(image):
-    """Scale from the SEM footer when exactly one scale bar is read (None otherwise)."""
+def footer_scale(image, found=None):
+    """Scale from the SEM footer when exactly one scale bar is read (None otherwise).  `found` (a dict) also gets
+    what the reading saw besides: the printed field width (hfw_nm) and the ends of a green bar (green_points)."""
     from scale_footer import analyze_footer
-    found = analyze_footer(image)
-    candidates = found.get('candidates') or []
+    seen = analyze_footer(image)
+    if found is not None:
+        found.update(hfw_nm=seen.get('hfw_nm'), green_points=seen.get('green_points'))
+    candidates = seen.get('candidates') or []
     if len(candidates) != 1:
         return None
     c = candidates[0]
     try:
-        return Scale.make('스케일바 양 끝', c['points'], c['value'], c['unit'])
+        return Scale.make(BAR, [tuple(map(float, p)) for p in c['points']], c['value'], c['unit'])
     except ValueError:
         return None
+
+
+BAR = '스케일바 양 끝'
+SCALE_APART = 0.03     # same limit as 직접 측정: a typed scale this far from the read one is asked about
+RATIO_LIMIT = 10       # two pictures of the same place are not normally taken this many times apart
+
+
+def typed_scale(picture: Picture, points, value, unit):
+    """The scale from the bar ends the user clicked and the length they typed (Scale.make checks both).  A Y/X
+    correction confirmed earlier in 직접 측정 stays."""
+    return Scale.make('수동 스케일바', [tuple(map(float, p)) for p in points], value, unit,
+                      picture.scale.ratio if picture.scale else 1)
+
+
+def scale_doubts(picture: Picture, scale, other: Picture | None = None):
+    """Reasons to ask before a typed scale is used (a wrong unit makes every value 1000 times off)."""
+    out = []
+    read, hfw = picture.read_scale, (picture.footer or {}).get('hfw_nm')
+    if read and abs(scale.x_nm / read.x_nm - 1) > SCALE_APART:
+        out.append(f'프로그램이 읽어 둔 축척은 1 px = {fmt(read.x_nm, "nm")}인데 입력한 값은 1 px = {fmt(scale.x_nm, "nm")}입니다.')
+    if hfw and abs(scale.x_nm * picture.image.width / hfw - 1) > SCALE_APART:
+        out.append(f'사진에 적힌 전체 폭(HFW)은 {fmt(hfw, "nm")}인데 입력한 값으로는 '
+                   f'{fmt(scale.x_nm * picture.image.width, "nm")}가 됩니다.')
+    if other is not None and other.scale:
+        times = max(scale.x_nm / other.scale.x_nm, other.scale.x_nm / scale.x_nm)
+        if times > RATIO_LIMIT:
+            out.append(f'두 사진의 축척이 {times:,.0f}배 다릅니다. 같은 곳을 찍은 사진이면 단위(nm·µm·mm)를 확인하세요.')
+    return out
 
 
 # --------------------------------------------------------------------------- alignment
@@ -90,7 +124,8 @@ def auto_align(a: Picture, b: Picture, ratio=None):
     """Offset (dx, dy) in A pixels so that A = ratio·B + offset, and a 0..1 match score."""
     import cv2
     ratio = ratio_of(a, b) if ratio is None else ratio
-    work = min(1.0, 1600 / max(a.image.size))     # phase correlation on at most 1600 px
+    # phase correlation on at most 1600 px of A; B, enlarged by a (possibly mistyped) scale, never over 6400 px
+    work = min(1.0, 1600 / max(a.image.size), 6400 / (max(b.image.size) * ratio))
     asize = (max(8, round(a.image.width * work)), max(8, round(a.image.height * work)))
     bsize = (max(8, round(b.image.width * ratio * work)), max(8, round(b.image.height * ratio * work)))
     ga, gb = _gray(a.image, asize), _gray(b.image, bsize)
@@ -235,6 +270,13 @@ def fmt(value, unit):
     if unit == 'nm' and abs(value) >= 1000:
         return f'{value / 1000:.4g} µm'
     return f'{value:.4g} {unit}'
+
+
+def fmt_difference(value, unit):
+    """B − A with its sign and unit: the values beside it switch to µm at 1000 nm, so a bare number would mislead."""
+    if value is None:
+        return '-'
+    return ('+' if value >= 0 else '') + fmt(value, unit)
 
 
 MATCH_LABEL = {'position': '같은 위치(자동)', 'user': '직접 지정', '': ''}
@@ -644,9 +686,11 @@ def save_pair(project, a: Picture, b: Picture, ratio, offset, rows, threshold, n
                             MATCH_LABEL.get(t['match'], ''), *images])
         record = dict(schema=1, kind='overlay', case_id=project.id, created=datetime.now().isoformat(timespec='seconds'),
                       a=dict(file=a.path.name, path=str(a.path), sha256=a.digest, size_px=list(a.image.size),
-                             scale_nm_px=a.scale.x_nm if a.scale else None, scale_source=a.scale_source),
+                             scale_nm_px=a.scale.x_nm if a.scale else None, scale_source=a.scale_source,
+                             scale=a.scale.record() if a.scale else None),
                       b=dict(file=b.path.name, path=str(b.path), sha256=b.digest, size_px=list(b.image.size),
-                             scale_nm_px=b.scale.x_nm if b.scale else None, scale_source=b.scale_source),
+                             scale_nm_px=b.scale.x_nm if b.scale else None, scale_source=b.scale_source,
+                             scale=b.scale.record() if b.scale else None),
                       alignment=dict(ratio=ratio, offset_px=list(offset), definition='A = ratio·B + offset'),
                       difference=dict(threshold=threshold, changed_percent=percent,
                                       definition='밝기 차이가 기준보다 큰 면적(하단 정보 영역 제외)'),

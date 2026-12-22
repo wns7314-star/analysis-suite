@@ -1936,7 +1936,7 @@ class RegionScreen(unittest.TestCase):
         from suite.core import Project
         self.addCleanup(gc.collect)          # Tk objects freed here, on the main thread (not in a reader thread)
         # the synthetic pictures have no scale bar: no slow OCR reader thread outliving the window
-        footer = patch.object(pair_panel.pc, "footer_scale", lambda image: None)
+        footer = patch.object(pair_panel.pc, "footer_scale", lambda image, found=None: None)
         footer.start()
         self.addCleanup(footer.stop)
         self.temp = tempfile.TemporaryDirectory()
@@ -2146,7 +2146,7 @@ class CleanupStage8(unittest.TestCase):
         import pair_panel
         from suite.core import Project
         self.addCleanup(gc.collect)
-        footer = patch.object(pair_panel.pc, "footer_scale", lambda image: None)
+        footer = patch.object(pair_panel.pc, "footer_scale", lambda image, found=None: None)
         footer.start()
         self.addCleanup(footer.stop)
         with tempfile.TemporaryDirectory() as t:

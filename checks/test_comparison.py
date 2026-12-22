@@ -212,100 +212,27 @@ class OverlayComparison(unittest.TestCase):
                 with patch('tkinter.messagebox.askyesno',return_value=True):hub.request_close()
 
 
-class PairMeasurePane149(unittest.TestCase):
-    """뮤즈 149-2 (쥬드님 실사용): 두 장 겹쳐 비교의 ‘밝기 차이가 큰 부분 %’·‘같은 위치 측정 A vs B’를 어떻게 쓰는지 모름 →
-    오른쪽에 A·B를 함께 보는 직접 측정 칸(왼쪽 보기와 상관없이), 다음에 할 일을 알려 주는 단계 안내, % 줄 삭제."""
+class PairScreen(unittest.TestCase):
+    """The two-image screen in the hub at 1320×850, footers not read (each check sets its own scales)."""
 
     def setUp(self):
+        import gc
+        import pair_panel
+        self.addCleanup(gc.collect)
+        reader=patch.object(pair_panel.pc,'footer_scale',lambda image,found=None:None)
+        reader.start();self.addCleanup(reader.stop)
         self.tmp=tempfile.TemporaryDirectory()
         t=self.tmp.name
-        self.project=Project.create(t,'오른쪽 측정')
+        self.project=Project.create(t,'왼쪽 측정')
         self.a_path,self.b_path=OverlayComparison.pictures(None,t)
         self.project.add_inputs([self.a_path,self.b_path])
-        self.root=tk.Tk();self.root.geometry('1400x900')
-        self.hub=Hub(self.root,t)
-        self.hub.tool_tree.selection_set('comparison');self.root.update()
-        app=self.hub.active.app;app.show_pair();self.root.update()
-        self.p=app.pair
-
-    def tearDown(self):
-        with patch('tkinter.messagebox.askyesno',return_value=True):self.hub.request_close()
-        self.tmp.cleanup()
-
-    def click(self,side,point):
-        p=self.p
-        q=point if side=='a' else p.b_to_a(point)
-        x,y=p.to_screen(q,'measure');p.click('m'+side,x,y);self.root.update()
-
-    def test_right_pane_shows_both_images_in_every_view(self):
-        p=self.p
-        for mode in ('겹쳐 보기','밀어 보기','차이 강조','나란히'):
-            p.mode.set(mode);p.mode_changed();self.root.update()
-            for name in ('ma','mb'):
-                self.assertIsNotNone(p.views[name].photo,(mode,name))
-                self.assertTrue(p.views[name].canvas.winfo_ismapped(),(mode,name))
-        self.assertIn('직접 측정',p.measure_box.cget('text'))
-
-    def test_measure_on_the_right_while_the_left_shows_the_overlay(self):
-        """왼쪽은 ‘겹쳐 보기’ 그대로, 오른쪽 A·B 칸에 두 점씩 → 표에 값·차이·변화율 (수정 전: ‘나란히’에서만 측정)."""
-        p=self.p
-        p.mode.set('겹쳐 보기');p.mode_changed();self.root.update()
-        self.assertTrue(p.steps.get().startswith('①'),p.steps.get())
-        p.axis.set('세로')
-        self.click('a',(180,70))
-        self.assertIn('1/2',p.steps.get())
-        self.click('a',(180,150))
-        self.assertTrue(p.steps.get().startswith('② 오른쪽'),p.steps.get())
-        self.click('b',(192,62))
-        self.assertIn('(1/2)',p.steps.get())
-        self.click('b',(192,150))
-        self.assertEqual(p.table.item('1','values')[0],'세로')       # no measurement record here: px or nm (footer)
-        self.assertEqual(p.table.item('1','values')[4],'+10.0%')
-        self.assertEqual(p.mode.get(),'겹쳐 보기')
-        self.assertIn('비교 1개 완료',p.steps.get())
-
-    def test_right_pane_zoom_is_its_own(self):
-        p=self.p
-        stage=dict(p.tf['stage'])
-        p.zoom_at(1.25,50,50,'measure')
-        self.assertEqual(p.tf['stage']['zoom'],stage['zoom'])
-        self.assertNotEqual(p.tf['measure']['zoom'],stage['zoom'])
-        p.fit('measure');self.root.update()
-        self.assertFalse(p.tf['measure']['moved'])
-
-    def test_no_brightness_percent_line_and_overlay_click_points_right(self):
-        p=self.p
-        p.mode.set('차이 강조');p.mode_changed();self.root.update()
-        self.assertNotIn('밝기 차이',p.result.get())
-        x,y=p.to_screen((100,100));p.click('o',x,y)
-        self.assertIn('오른쪽',p.status.get())
-
-    def test_guide_says_where_to_measure(self):
-        guide=json.loads((BASE/'modules/comparison/guide.json').read_text('utf-8'))
-        text=' '.join(t for _h,t in guide['steps'])
-        self.assertIn('오른쪽',text)
-        self.assertIn('직접 측정',text)
-
-
-class PairMeasureFits157(unittest.TestCase):
-    """피클 #157 (bdf87d9 차단): 허브 기본 창 1320×850에서 오른쪽 직접 측정 칸 아래 표가 0행, 아래 버튼 4개가 눌려 글자가
-    잘림 — 측정을 해도 결과를 볼 수 없음.  수정: 버튼·표(3행 이상)·줄을 먼저 자리 잡고 두 그림이 남는 높이를 씀."""
-
-    def setUp(self):
-        self.tmp=tempfile.TemporaryDirectory()
-        t=self.tmp.name
-        self.project=Project.create(t,'오른쪽 측정 크기')
-        a,b=OverlayComparison.pictures(None,t)
-        self.project.add_inputs([a,b])
         self.root=tk.Tk()
         self.hub=Hub(self.root,t)
         self.size('1320x850')
         self.hub.tool_tree.selection_set('comparison');self.root.update()
         app=self.hub.active.app;app.show_pair();self.root.update()
         self.p=app.pair
-        for i in range(5):
-            self.p.table.insert('','end',iid=f'r{i}',text=str(i+1),values=('세로','100','110','+10','+10.0%',''))
-        self.settle()
+        until(lambda:'읽는 중' not in self.p.info['a'].get()+self.p.info['b'].get(),self.root)
 
     def tearDown(self):
         with patch('tkinter.messagebox.askyesno',return_value=True):self.hub.request_close()
@@ -318,53 +245,281 @@ class PairMeasureFits157(unittest.TestCase):
         for _ in range(4):
             self.root.update_idletasks();self.root.update()
 
+    def click(self,side,point):
+        """A click on the left picture itself (its own canvas), at an image point of that side."""
+        p=self.p
+        x,y=p.to_screen(point if side=='a' else p.b_to_a(point))
+        p.click(side,x,y);self.root.update()
+
+    def bar(self,side,ends,value,unit,answer=None):
+        """[양 끝 찍기] → two clicks → length, unit → [적용]; returns the question asked (None: not asked)."""
+        p=self.p
+        p.bar_buttons[side].invoke();self.root.update()
+        for q in ends:
+            p.click(side,*p.to_screen(q));self.root.update()
+        p.bars[side].value.set(value);p.bars[side].unit.set(unit)
+        with patch('tkinter.messagebox.askyesno',return_value=bool(answer)) as asked:
+            p.apply_bar(side);self.root.update()
+        return asked.call_args.args[1] if asked.call_count else None
+
+    def measure_both(self):
+        self.p.axis.set('세로')
+        for side,q in (('a',(180,70)),('a',(180,150)),('b',(192,62)),('b',(192,150))):self.click(side,q)
+
+
+class MeasureOnTheLeft236(PairScreen):
+    """쥬드님 #236: 오른쪽 그림은 빼고 왼쪽 그림에서 재며, 오른쪽에는 결과만."""
+
+    def canvases(self,widget):
+        return [widget]*isinstance(widget,tk.Canvas)+[c for w in widget.winfo_children() for c in self.canvases(w)]
+
+    def test_no_picture_on_the_right_and_the_left_is_measured(self):
+        p=self.p
+        self.assertEqual(self.canvases(p.measure_box),[])
+        self.assertEqual(sorted(p.views),['a','b','o'])
+        self.assertTrue(p.steps.get().startswith('① 왼쪽 A'),p.steps.get())
+        p.axis.set('세로')
+        self.click('a',(180,70));self.assertIn('(1/2)',p.steps.get())
+        self.click('a',(180,150));self.assertTrue(p.steps.get().startswith('② B'),p.steps.get())
+        self.click('b',(192,62));self.assertIn('(1/2)',p.steps.get())
+        self.click('b',(192,150))
+        self.assertEqual(p.table.item('1','values')[:5],('세로','80 px','88 px','+8 px','+10.0%'))
+        self.assertIn('비교 1개 완료',p.steps.get())
+        for side,value in (('a','1  80 px'),('b','1  88 px')):       # the value stands beside its line on the picture
+            c=p.views[side].canvas
+            self.assertIn(value,[c.itemcget(i,'text') for i in c.find_all() if c.type(i)=='text'])
+
+    def test_overlaid_views_say_how_to_measure_and_one_press_goes_there(self):
+        p=self.p
+        self.assertFalse(p.side_by_side_button.winfo_ismapped())
+        for mode in ('겹쳐 보기','밀어 보기','차이 강조'):
+            p.mode.set(mode);p.mode_changed();self.settle()
+            self.assertTrue(p.side_by_side_button.winfo_ismapped(),mode)
+            self.assertNotIn('밝기 차이',p.result.get())
+            p.click('o',50,50)
+            self.assertIn('나란히',p.status.get());self.assertEqual(p.rows,[])
+            p.side_by_side_button.invoke();self.settle()
+            self.assertEqual(p.mode.get(),'나란히')
+            self.assertFalse(p.side_by_side_button.winfo_ismapped())
+
+    def test_a_line_without_length_in_its_direction_is_not_taken(self):
+        """px에서는 0으로 남았다가 축척을 넣는 순간 화면 전체가 오류로 멈추던 측정."""
+        p=self.p
+        p.axis.set('세로')
+        self.click('a',(100,100));p.click('a',*[v+d for v,d in zip(p.to_screen((100,100)),(30,0))])
+        self.assertEqual(p.rows,[]);self.assertIn('길이가 0',p.status.get())
+        self.click('a',(180,150));self.assertEqual(len(p.rows),1)
+        self.assertIsNone(self.bar('a',[(620,454),(820,454)],'200','nm'))
+        self.assertEqual(p.table.item('1','values')[1],'50 nm')
+
+    def test_picture_names_sit_on_the_pictures(self):
+        p=self.p
+        for side in ('a','b'):
+            c=p.views[side].canvas
+            self.assertIn(p.model[side+'_label'],[c.itemcget(i,'text') for i in c.find_all() if c.type(i)=='text'])
+
+    def test_guide_says_where_to_measure(self):
+        guide=json.loads((BASE/'modules/comparison/guide.json').read_text('utf-8'))
+        text=' '.join(h+t for h,t in guide['steps'])
+        for words in ('왼쪽 사진','[양 끝 찍기]','바 길이','[적용]','µm'):self.assertIn(words,text)
+        self.assertNotIn('오른쪽 직접 측정',text)
+
+
+class ScaleBarTyped236(PairScreen):
+    """쥬드님 #236: 스케일바 길이를 넣으면 px 대신 실제 단위로 — 직접 측정 도구와 같은 방법·같은 계산."""
+    ENDS=[(620,454),(820,454)]
+
+    def test_px_becomes_real_units_same_numbers_as_the_direct_tool(self):
+        p=self.p
+        self.measure_both()
+        self.assertIn('값이 px',p.info['a'].get())
+        self.assertIsNone(self.bar('a',self.ENDS,'200','µm'))
+        self.assertEqual(p.table.item('1','values')[1:5],('80 µm','88 px','-','-'))     # one side only: no difference yet
+        self.assertIn('B',p.status.get());self.assertIn('스케일바 길이를 넣어야',p.status.get())
+        self.assertIn('단위가 달라',p.reason.get())
+        self.assertIsNone(self.bar('b',self.ENDS,'200','µm'))
+        self.assertEqual(p.table.item('1','values')[1:5],('80 µm','88 µm','+8 µm','+10.0%'))
+        self.assertIn('1 px = 1 µm',p.info['b'].get())
+        direct=Scale.make('수동 스케일바',self.ENDS,'200','µm')
+        for side,axis in (('a',p.rows[0].axis_a),('b',p.rows[0].b_axis)):
+            want=measure(CD,axis,getattr(p.rows[0],side),direct)[0]
+            self.assertAlmostEqual(getattr(p,side).scale.x_nm,direct.x_nm)
+            import pair_compare as pc
+            self.assertAlmostEqual(pc.line_value(getattr(p.rows[0],side),axis,getattr(p,side).scale),want)
+        folder=p.save()
+        record=json.loads((folder/'겹쳐비교기록.json').read_text('utf-8'))
+        for side in 'ab':
+            self.assertAlmostEqual(record[side]['scale_nm_px'],1000)
+            self.assertEqual((record[side]['scale']['label_value'],record[side]['scale']['label_unit']),(200,'µm'))
+            self.assertIn('직접 입력',record[side]['scale_source'])
+        t=record['measurements'][0]
+        self.assertAlmostEqual(t['a_value'],80000);self.assertAlmostEqual(t['difference'],8000);self.assertEqual(t['unit_a'],'nm')
+
+    def test_each_unit(self):
+        for value,unit,shown in (('100','nm','40 nm'),('0.5','µm','200 nm'),('2','mm','800 µm')):
+            if not self.p.rows:self.measure_both()
+            self.bar('a',self.ENDS,value,unit,answer=True)
+            self.assertEqual(self.p.table.item('1','values')[1],shown,(value,unit))
+
+    def test_bad_input_is_said_and_changes_nothing(self):
+        p=self.p
+        p.bars['a'].value.set('200');p.bars['a'].unit.set('nm');p.apply_bar('a')
+        self.assertIn('양 끝을 클릭',p.info['a'].get());self.assertIsNone(p.a.scale)
+        for value,unit,words in (('','nm','양수'),('0','nm','양수'),('-5','nm','양수'),('이백','nm','양수'),('nan','nm','양수'),('200','','nm, µm, mm')):
+            self.bar('a',self.ENDS,value,unit)
+            self.assertIn(words,p.info['a'].get(),(value,unit));self.assertIsNone(p.a.scale)
+            self.assertEqual(p.scale_side,'a')                        # still on the bar: the user corrects it there
+            p.bar_buttons['a'].invoke()
+        p.bar_buttons['a'].invoke();p.click('a',*p.to_screen((620,454)));p.click('a',*p.to_screen((620.5,454)))
+        self.assertIn('너무 가깝',p.info['a'].get());self.assertEqual(len(p.bars['a'].points),1)
+
+    def test_typed_but_not_applied_is_shown_and_not_used(self):
+        p=self.p
+        self.measure_both();self.bar('a',self.ENDS,'200','nm');self.bar('b',self.ENDS,'200','nm')
+        p.bars['a'].value.set('400')
+        self.assertIn('아직 적용 전',p.info['a'].get())
+        self.assertEqual(p.table.item('1','values')[1],'80 nm')
+
+    def test_asks_when_it_disagrees_and_no_keeps_the_old_one(self):
+        """단위를 잘못 고르면(nm↔µm) 모든 값이 1000배 틀림: 읽어 둔 값·HFW·다른 사진과 다르면 물어봄."""
+        p=self.p
+        self.measure_both()
+        p.a.read_scale=Scale.make('bar',self.ENDS,200,'nm');p.a.footer['hfw_nm']=float(p.a.image.width)
+        text=self.bar('a',self.ENDS,'200','µm',answer=False)
+        self.assertIsNotNone(text)
+        self.assertIn('프로그램이 읽어 둔',text);self.assertIn('HFW',text)
+        self.assertIsNone(p.a.scale);self.assertEqual(p.table.item('1','values')[1],'80 px')
+        p.bar_buttons['a'].invoke()
+        self.assertIsNone(self.bar('a',self.ENDS,'201','nm'))         # within 3 %: not asked
+        text=self.bar('b',self.ENDS,'200','µm',answer=False)
+        self.assertIn('두 사진의 축척이',text);self.assertIsNone(p.b.scale)
+
+    def test_the_bar_is_clicked_on_the_picture_alone_in_its_own_pixels(self):
+        """B는 A에 맞춰 옮겨 그려지므로 하단 바가 화면 밖에 있을 수 있음 → 찍는 동안 그 사진만 원래 좌표로."""
+        p=self.p
+        p.nudge(0,400);self.root.update()                              # B's footer is far outside A's frame now
+        stage=dict(p.tf['stage'])
+        p.bar_buttons['b'].invoke();self.settle()
+        self.assertTrue(p.views['b'].canvas.winfo_ismapped());self.assertFalse(p.views['a'].canvas.winfo_ismapped())
+        x,y=p.to_screen((820,454));w,h=p.views['b'].size()
+        self.assertTrue(0<x<w and 0<y<h,(x,y,w,h))
+        for q in self.ENDS:p.click('b',*p.to_screen(q))
+        for got,want in zip(p.bars['b'].points,self.ENDS):
+            self.assertAlmostEqual(got[0],want[0]);self.assertAlmostEqual(got[1],want[1])
+        self.assertEqual(p.rows,[])                                   # bar clicks are never measurements
+        p.bars['b'].value.set('200');p.bars['b'].unit.set('nm');p.apply_bar('b');self.settle()
+        self.assertTrue(p.views['a'].canvas.winfo_ismapped() and p.views['b'].canvas.winfo_ismapped())
+        self.assertEqual(p.tf['stage']['zoom'],stage['zoom'])
+
+    def test_stopping_halfway_keeps_the_scale_in_use(self):
+        p=self.p
+        self.bar('a',self.ENDS,'200','nm')
+        p.bar_buttons['a'].invoke();p.click('a',*p.to_screen((10,10)))
+        p.mode.set('겹쳐 보기');p.mode_changed();self.settle()          # another view: the bar clicking ends too
+        self.assertIsNone(p.scale_side)
+        self.assertEqual([round(v) for q in p.bars['a'].points for v in q],[620,454,820,454])
+        self.assertTrue(p.info['a'].get().startswith('✓'),p.info['a'].get());self.assertAlmostEqual(p.a.scale.x_nm,1)
+
+    def test_the_typed_one_wins_over_a_late_reading_and_comes_back_with_its_image(self):
+        p=self.p
+        self.bar('a',self.ENDS,'200','nm')
+        p.footer_done('a',p.a,Scale.make('bar',self.ENDS,200,'µm'))
+        self.assertAlmostEqual(p.a.scale.x_nm,1);self.assertIn('3% 넘게',p.info['a'].get())
+        p.load('a',self.b_path);self.assertIsNone(p.a.scale)
+        p.load('a',self.a_path);self.assertAlmostEqual(p.a.scale.x_nm,1)
+        self.assertEqual((p.bars['a'].value.get(),p.bars['a'].unit.get()),('200','nm'))
+
+    def test_a_reading_does_not_replace_what_is_being_typed(self):
+        p=self.p
+        p.bars['a'].value.set('350')
+        p.footer_done('a',p.a,Scale.make('bar',self.ENDS,200,'nm'))
+        self.assertIsNone(p.a.scale);self.assertEqual(p.bars['a'].value.get(),'350')
+        p.b.footer['green_points']=[(620.,454.),(820.,454.)]           # only the bar was found: the length is all that is left
+        p.footer_done('b',p.b,None)
+        self.assertIn('녹색 바',p.info['b'].get())
+        p.bars['b'].value.set('200');p.bars['b'].unit.set('nm');p.apply_bar('b')
+        self.assertAlmostEqual(p.b.scale.x_nm,1)
+
+    def test_a_wild_ratio_does_not_blow_up_the_alignment(self):
+        import pair_compare as pc
+        a,b=self.p.a,self.p.b
+        sizes=[]
+        real=pc._gray
+        with patch.object(pc,'_gray',lambda image,size=None:(sizes.append(size),real(image,size))[1]):
+            pc.auto_align(a,b,1000.0)
+        self.assertLessEqual(max(max(s) for s in sizes),6400)
+
+
+class ResultTableFits236(PairScreen):
+    """#236-3 (피클 #157에 이어): 허브 기본 창 1320×850에서 결과 표가 잘리지 않음."""
+
+    def fill(self,n=6):
+        import pair_compare as pc
+        p=self.p
+        p.a.scale=p.b.scale=Scale.make('bar',[(620,454),(820,454)],200,'µm')
+        p.rows=[pc.PairRow('가로',[[10,20*k],[170.7,20*k]],[[10,20*k],[190.4,20*k]]) for k in range(1,n+1)]
+        p.refresh();self.settle()
+
     def rows_in_sight(self):
         t=self.p.table
-        return sum(1 for i in range(5) if t.bbox(f'r{i}') and sum(t.bbox(f'r{i}')[1::2])<=t.winfo_height())
+        return sum(1 for i in t.get_children() if t.bbox(i) and sum(t.bbox(i)[1::2])<=t.winfo_height())
 
     def buttons(self):
-        line=next(w for w in self.p.measure_box.pack_slaves()
-                  if w.winfo_children() and all(c.winfo_class()=='TButton' for c in w.winfo_children())
-                  and '선택 삭제' in [c.cget('text') for c in w.winfo_children()])
-        return line.winfo_children()
+        found=[]
+        def walk(w):
+            if w.winfo_class()=='TButton' and w.winfo_ismapped():found.append(w)
+            for c in w.winfo_children():walk(c)
+        walk(self.p.measure_box);walk(self.p.scale_box)
+        return found
 
-    def test_default_window_shows_three_rows_full_buttons_and_both_pictures(self):
+    def check_whole(self):
+        t=self.p.table
+        from tkinter import font as tkfont
+        from suite import theme
+        f=tkfont.Font(root=self.root,family=theme.font_family(self.root),size=10)
+        bold=tkfont.Font(root=self.root,family=theme.font_family(self.root),size=9,weight='bold')
+        right=0
+        for c in t['displaycolumns']:
+            x,_y,w,_h=t.bbox('1',c);right=max(right,x+w)
+            self.assertLessEqual(f.measure(t.set('1',c)),w,c)            # no number cut inside its column
+            self.assertLessEqual(bold.measure(t.heading(c,'text')),w,c)
+        self.assertLessEqual(right,t.winfo_width())                    # no column past the edge
+        for b in self.buttons():
+            self.assertGreaterEqual(b.winfo_width(),b.winfo_reqwidth(),b.cget('text'))
+            self.assertGreaterEqual(b.winfo_height(),b.winfo_reqheight(),b.cget('text'))
+
+    def test_default_window(self):
         if self.root.winfo_screenwidth()<1320 or self.root.winfo_screenheight()<850:
             self.skipTest('화면이 1320×850보다 작음 (CI 가상 화면) — 아래 높이별 검사가 같은 순서를 확인')
         self.assertEqual((self.root.winfo_width(),self.root.winfo_height()),(1320,850))
-        self.assertGreaterEqual(self.rows_in_sight(),3)
-        for b in self.buttons():
-            self.assertGreaterEqual(b.winfo_height(),b.winfo_reqheight(),b.cget('text'))
-        for name in ('ma','mb'):
-            self.assertTrue(self.p.views[name].canvas.winfo_ismapped(),name)
-            self.assertGreaterEqual(self.p.views[name].canvas.winfo_height(),80,name)
+        self.p.set_role('a','normal');self.p.set_role('b','defect')      # the longest headings
+        self.fill()
+        self.assertEqual(self.p.table.heading('diff','text'),'차이 불량B−정상A')
+        self.assertEqual(self.p.table.item('1','values')[1:5],('160.7 µm','180.4 µm','+19.7 µm','+12.3%'))
+        self.assertGreaterEqual(self.rows_in_sight(),4)
+        self.check_whole()
 
-    def test_picture_names_sit_on_the_pictures(self):
-        """그림 위 이름 줄을 없애고(높이 확보) 이름은 그림 왼쪽 위에 — A·B 어느 칸인지 그대로 보임."""
-        p=self.p
-        for name,side in (('ma','a'),('mb','b')):
-            texts=[p.views[name].canvas.itemcget(i,'text') for i in p.views[name].canvas.find_all()
-                   if p.views[name].canvas.type(i)=='text']
-            self.assertIn(p.model[side+'_label'],texts,name)
-
-    def test_at_any_height_buttons_and_pictures_first_the_table_gives_up_rows(self):
-        """화면 크기와 상관없이 칸 높이만 바꿔 봄: 칸이 원하는 높이면 표 3행 · 버튼 제 높이 · 그림 80 px 이상.
-        칸이 낮아지면(작은 창) 표만 행을 내주고 버튼·그림은 그대로 (수정 전: 그림이 먼저 자리 잡아 표 0행·버튼 눌림)."""
-        p=self.p
-        box=p.measure_box
-        box.pack_forget()
+    def test_lower_box_keeps_buttons_whole_and_only_the_table_gives_way(self):
+        self.fill()
+        box=self.p.measure_box
+        width=box.winfo_width();box.pack_forget()
         full=box.winfo_reqheight()
         seen=[]
-        for h in (full,full-60,full-110):
-            box.place(x=0,y=0,width=440,height=h);self.settle()
-            for b in self.buttons():
-                self.assertGreaterEqual(b.winfo_height(),b.winfo_reqheight(),(h,b.cget('text')))
-            for name in ('ma','mb'):
-                self.assertTrue(p.views[name].canvas.winfo_ismapped(),(h,name))
-                self.assertGreaterEqual(p.views[name].canvas.winfo_height(),80,(h,name))
+        for h in (full+120,full,full-50):
+            box.place(x=0,y=0,width=max(width,400),height=h);self.settle()
+            for b in self.buttons():self.assertGreaterEqual(b.winfo_height(),b.winfo_reqheight(),(h,b.cget('text')))
             seen.append(self.rows_in_sight())
-        self.assertGreaterEqual(seen[0],3,seen)
-        self.assertLess(seen[-1],seen[0],seen)
+        self.assertGreaterEqual(seen[1],3,seen);self.assertGreater(seen[0],seen[2],seen)
+
+    def test_the_reason_is_readable_in_full_when_its_column_is_not_shown(self):
+        p=self.p
+        self.fill(2)
+        p.rows[1].axis_b='세로';p.rows[1].b=[[10,20],[10,60]];p.refresh()
+        self.assertEqual(p.reason.get(),'#2 측정 방향이 달라 비교할 수 없음 (A 가로 · B 세로)')
+        p.table.selection_set('1');self.settle()
+        self.assertEqual(p.reason.get(),'#1 직접 지정')
+        p.fit_columns(10);self.assertNotIn('why',p.table['displaycolumns'])
+        p.fit_columns(2000);self.assertIn('why',p.table['displaycolumns'])
 
 
 class OverlayPairRules(unittest.TestCase):
@@ -590,10 +745,10 @@ class OverlayPairRules(unittest.TestCase):
                     return [p.table.item(k,'values') for k in p.table.get_children()]
                 move_to(0,-50)
                 p.import_records();root.update()
-                self.assertEqual([v[1:5] for v in table()],[('30 nm','51 nm','+21','+70.0%'),('50 nm','-','-','-')])
+                self.assertEqual([v[1:5] for v in table()],[('30 nm','51 nm','+21 nm','+70.0%'),('50 nm','-','-','-')])
                 move_to(0,0)                                       # B corrected — no new import
                 rows=table()
-                self.assertEqual([v[1:5] for v in rows],[('30 nm','-','-','-'),('50 nm','51 nm','+1','+2.0%')])
+                self.assertEqual([v[1:5] for v in rows],[('30 nm','-','-','-'),('50 nm','51 nm','+1 nm','+2.0%')])
                 self.assertTrue(rows[0][5].startswith('짝 없음'),rows[0][5])
                 saved=p.save()
                 record=json.loads((saved/'겹쳐비교기록.json').read_text('utf-8'))
@@ -609,15 +764,15 @@ class OverlayPairRules(unittest.TestCase):
                 self.assertTrue(all(v[5].startswith('짝 없음') for v in table()))
                 # Confirming one imported row (one row + ‘두 행 짝짓기’) makes it the user's: kept after saving and moving B.
                 move_to(0,-50)
-                self.assertEqual(table()[0][1:6],('30 nm','51 nm','+21','+70.0%','같은 위치(자동)'))
+                self.assertEqual(table()[0][1:6],('30 nm','51 nm','+21 nm','+70.0%','같은 위치(자동)'))
                 p.table.selection_set(('1',));p.pair_rows();root.update()
-                self.assertEqual(table()[0][1:6],('30 nm','51 nm','+21','+70.0%','직접 지정'))
+                self.assertEqual(table()[0][1:6],('30 nm','51 nm','+21 nm','+70.0%','직접 지정'))
                 saved=p.save();root.update()
-                self.assertEqual(table()[0][1:6],('30 nm','51 nm','+21','+70.0%','직접 지정'))   # right after saving
+                self.assertEqual(table()[0][1:6],('30 nm','51 nm','+21 nm','+70.0%','직접 지정'))   # right after saving
                 t=json.loads((saved/'겹쳐비교기록.json').read_text('utf-8'))['measurements'][0]
                 self.assertEqual((t['a_value'],t['b_value'],t['difference'],t['match']),(30,51,21,'user'))
                 move_to(0,0)
-                self.assertEqual(table()[0][1:6],('30 nm','51 nm','+21','+70.0%','직접 지정'))   # after moving B
+                self.assertEqual(table()[0][1:6],('30 nm','51 nm','+21 nm','+70.0%','직접 지정'))   # after moving B
                 saved=p.save();root.update()
                 t=json.loads((saved/'겹쳐비교기록.json').read_text('utf-8'))['measurements'][0]
                 self.assertEqual((t['a_value'],t['b_value'],t['difference'],t['match']),(30,51,21,'user'))
@@ -626,9 +781,9 @@ class OverlayPairRules(unittest.TestCase):
                 # A pair the user makes survives further moves.
                 move_to(0,0)
                 p.table.selection_set(('1','2'));p.pair_rows();root.update()   # A 30 with B 51 by hand
-                self.assertEqual(table()[0][1:6],('30 nm','51 nm','+21','+70.0%','직접 지정'))
+                self.assertEqual(table()[0][1:6],('30 nm','51 nm','+21 nm','+70.0%','직접 지정'))
                 move_to(0,-25);move_to(0,0)
-                self.assertEqual(table()[0][1:6],('30 nm','51 nm','+21','+70.0%','직접 지정'))
+                self.assertEqual(table()[0][1:6],('30 nm','51 nm','+21 nm','+70.0%','직접 지정'))
                 self.assertEqual(table()[1][1:3],('50 nm','-'))
             finally:
                 with patch('tkinter.messagebox.askyesno',return_value=True):hub.request_close()
@@ -675,7 +830,7 @@ class OverlayPairRules(unittest.TestCase):
                 p.nudge(-p.offset[0],-p.offset[1]);root.update()
                 table=lambda:[p.table.item(k,'values') for k in p.table.get_children()]
                 p.import_records();root.update()
-                self.assertEqual([v[1:4] for v in table()],[('30 nm','-','-'),('50 nm','51 nm','+1')])
+                self.assertEqual([v[1:4] for v in table()],[('30 nm','-','-'),('50 nm','51 nm','+1 nm')])
                 p.table.selection_set(('2',));p.pair_rows();root.update()          # the user confirms A50→B51
                 before=table()
                 for _ in range(3):
@@ -767,7 +922,7 @@ class OverlayPairRules(unittest.TestCase):
                 ia=next(str(i+1) for i,r in enumerate(p.rows) if r.a and r.axis_a=='가로')
                 ib=next(str(i+1) for i,r in enumerate(p.rows) if r.b and r.b_axis=='가로')
                 p.table.selection_set((ia,ib));p.pair_rows();root.update()
-                want=sorted([('가로','30 nm','30 nm','+0'),('세로','20 nm','20 nm','+0')])
+                want=sorted([('가로','30 nm','30 nm','+0 nm'),('세로','20 nm','20 nm','+0 nm')])
                 for _ in range(3):
                     p.import_records();root.update()
                     self.assertEqual(table(),want)
@@ -840,14 +995,14 @@ class OverlayPairRules(unittest.TestCase):
                 self.assertIn('비교 불가 1개',cr.case_status(project)['comparison']['summary'])
                 # Pairing from the screen: split, then pick an A row and a B row.
                 p.rows[0].axis_b='가로';p.rows[0].b=[[10,10],[40,10]];p.refresh()
-                self.assertEqual(p.table.item('1','values')[3:6],('+0','+0.0%','직접 지정'))
+                self.assertEqual(p.table.item('1','values')[3:6],('+0 px','+0.0%','직접 지정'))
                 p.table.selection_set('1');p.unpair_rows()
                 self.assertEqual(len(p.table.get_children()),2)
                 self.assertEqual(p.table.item('1','values')[3],'-')
                 self.assertIn('짝 없음 2개',p.result.get())
                 p.table.selection_set(('1','2'));p.pair_rows()
                 self.assertEqual(len(p.table.get_children()),1)
-                self.assertEqual(p.table.item('1','values')[3:6],('+0','+0.0%','직접 지정'))
+                self.assertEqual(p.table.item('1','values')[3:6],('+0 px','+0.0%','직접 지정'))
             finally:
                 with patch('tkinter.messagebox.askyesno',return_value=True):hub.request_close()
         finally:
