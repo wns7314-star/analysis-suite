@@ -528,6 +528,14 @@ class RunTatScreen(Base):
             time.sleep(.01)
         self.fail("화면이 기다린 상태가 되지 않음: " + self.app.message.get() + self.app.state.get())
 
+    def resize(self, size):
+        """창을 정확히 이 크기로.  Windows는 창을 화면보다 크게 만들지 않으므로(CI 화면 1024×768에서 너비 1060이 안 됨) 한도를 먼저 푼다."""
+        want = tuple(map(int, size.split("x")))
+        self.root.maxsize(2000, 1500)
+        self.root.geometry(size)
+        self.until(lambda: (self.root.winfo_width(), self.root.winfo_height()) == want)
+        self.root.update()
+
     def open(self, path, ref=REF):
         self.app.begin(L.Source("파일", path), ref)
         self.until(lambda: not self.app.worker)
@@ -545,9 +553,7 @@ class RunTatScreen(Base):
         self.assertEqual(self.lots(), ["GK007", "GK017", "GK006", "GK009", "GK020", "GK018", "GK022"])
         tree = self.app.tree
         for size in ("1060x710", "1060x548", "740x510"):         # 허브 1320×850 · 1366×768 노트북 · 허브 최소 창의 도구 자리
-            self.root.geometry(size)
-            self.until(lambda: self.root.winfo_width() == int(size.split("x")[0]))
-            self.root.update()
+            self.resize(size)
             with self.subTest(size):
                 columns = ["#0", *tree["columns"]]
                 self.assertEqual(len(columns), 6)
@@ -808,9 +814,7 @@ class RunTatScreen(Base):
             self.write("중요")
             self.app.save_note()
             for size in ("1060x710", "1060x548", "740x510"):
-                self.root.geometry(size)
-                self.until(lambda: self.root.winfo_width() == int(size.split("x")[0]))
-                self.root.update()
+                self.resize(size)
                 with self.subTest(size):
                     bar = self.app.unsaved_bar
                     self.assertLessEqual(bar.winfo_rooty() + bar.winfo_height(), self.root.winfo_rooty() + self.root.winfo_height())
@@ -841,9 +845,7 @@ class RunTatScreen(Base):
             self.assertFalse(self.app.save_note())
             self.assertRegex(self.app.unsaved.get(), "GK007 메모를 저장하지 못했어요[^\n]*\n파일은 열었지만")
             for size in ("1060x710", "1060x548", "740x510"):
-                self.root.geometry(size)
-                self.until(lambda: self.root.winfo_width() == int(size.split("x")[0]))
-                self.root.update()
+                self.resize(size)
                 with self.subTest(size):
                     bar = self.app.unsaved_bar
                     self.assertLessEqual(bar.winfo_rooty() + bar.winfo_height(), self.root.winfo_rooty() + self.root.winfo_height())
@@ -939,9 +941,7 @@ class RunTatScreen(Base):
         self.app.open_report()
         page = self.app.report
         for size in ("1060x710", "1060x548", "740x510"):
-            self.root.geometry(size)
-            self.until(lambda: self.root.winfo_width() == int(size.split("x")[0]))
-            self.root.update()
+            self.resize(size)
             with self.subTest(size):
                 for w in (*page.buttons.values(), *page.boxes, page.preview):
                     self.assertTrue(w.winfo_ismapped())
