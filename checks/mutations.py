@@ -771,6 +771,10 @@ MUTATIONS = [
      "            if inside_program(target) and not messagebox.askyesno(",
      "            if False and not messagebox.askyesno(",
      ["test_pc_bugfixes.WorkFolder149.test_a_folder_inside_the_program_asks_first_and_no_keeps_the_old_one"]),
+    ("보관 폴더 빨간 안내가 창 오른쪽에서 잘림 (피클 #299)", "suite/ui.py",
+     "        self.store_label.bind('<Configure>',",
+     "        self.store_label.bind('<<Never>>',",
+     ["test_pc_bugfixes.WorkFolder149.test_the_whole_warning_is_readable_at_every_window_width"]),
     # Run · TAT 현황 (작업방 #226)
     ("붙여넣은 날짜에 연도가 없어도 그냥 읽음 (런탯)", "runtat/app/runtat_load.py",
      "    if isinstance(source.data, str):\n        check_years(result)",

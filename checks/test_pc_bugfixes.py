@@ -1332,6 +1332,31 @@ class WorkFolder149(unittest.TestCase):
                 self.hub.change_store()
             self.assertEqual(Path(ask.call_args[1]["initialdir"]), Path.home() / "Documents")
 
+    def test_the_whole_warning_is_readable_at_every_window_width(self):
+        """피클 #299: what to do stands at the end of the warning and was cut off at the right edge."""
+        from unittest import mock
+        label = self.hub.store_label
+        self.root.deiconify()
+        long = self.dir / "AnalysisSuite" / "program" / "0123456789ab" / ("보관 폴더 " * 8).strip() / "work"
+        for rule in ("inside_installed", "inside_program"):
+            with mock.patch("suite.ui.inside_installed", return_value=rule == "inside_installed"), \
+                    mock.patch("suite.ui.inside_program", return_value=True):
+                self.hub.store = long
+                self.hub.show_store()
+            first, warning = self.hub.store_text.get().split("\n")
+            self.assertTrue(first.endswith(str(long)))
+            self.assertTrue(warning.startswith("⚠") and "[보관 폴더 변경]" in warning)
+            heights = []
+            for width in (1320, 1000, 1320):        # narrower, and wide again
+                self.root.geometry(f"{width}x700")
+                for _ in range(5):
+                    self.root.update()
+                with self.subTest(rule, width=width):
+                    self.assertLessEqual(label.winfo_reqwidth(), label.winfo_width())
+                    self.assertLessEqual(label.winfo_reqheight(), label.winfo_height())
+                heights.append(label.winfo_height())
+            self.assertEqual(heights[0], heights[2])
+
     def test_inside_program_rule(self):
         from suite.core import BASE, inside_program
         self.assertTrue(inside_program(BASE))

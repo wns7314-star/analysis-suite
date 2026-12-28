@@ -130,8 +130,10 @@ class Hub:
         self.reset_button.pack(side='left',padx=(6,0))
         # 149-3: where the work is kept — this PC and this Windows user, never inside the program file people pass on
         self.store_text=tk.StringVar(self.root)
-        self.store_label=ttk.Label(shell,textvariable=self.store_text,style='Page.TLabel')
+        self.store_label=ttk.Label(shell,textvariable=self.store_text,style='Page.TLabel',justify='left')
         self.store_label.pack(fill='x',pady=(0,8))
+        # 피클 #299: what to do comes last in the warning, so it wraps to the window instead of being cut off
+        self.store_label.bind('<Configure>',lambda e:self.store_label.configure(wraplength=max(1,e.width-4)))
         self.show_store()
         self.deck=ttk.Frame(shell,style='Page.TFrame')
         self.deck.pack(fill='both',expand=True)
@@ -363,11 +365,11 @@ class Hub:
 
     def show_store(self):
         if inside_installed(self.store):
-            self.store_text.set(f'작업 폴더 · {self.store} · ⚠ 프로그램 폴더 안(이전 버전 포함): 저장한 작업은 그대로 있습니다. 이 폴더의 '
+            self.store_text.set(f'작업 폴더 · {self.store}\n⚠ 프로그램 폴더 안(이전 버전 포함): 저장한 작업은 그대로 있습니다. 이 폴더의 '
                                 '분석 건 폴더들을 문서 폴더 등으로 복사한 뒤 [보관 폴더 변경]으로 그 폴더를 고르세요')
             self.store_label.configure(foreground=theme.RED)
         elif inside_program(self.store):
-            self.store_text.set(f'작업 폴더 · {self.store} · ⚠ 프로그램 폴더 안: 새 버전으로 바꾸면 사라지고, 폴더째 공유하면 '
+            self.store_text.set(f'작업 폴더 · {self.store}\n⚠ 프로그램 폴더 안: 새 버전으로 바꾸면 사라지고, 폴더째 공유하면 '
                                 '작업도 함께 넘어갑니다 — [보관 폴더 변경]으로 문서 폴더 등으로 옮기세요')
             self.store_label.configure(foreground=theme.RED)
         else:
