@@ -11,7 +11,7 @@ from .guides import GuideView
 from .panels import Session
 from . import theme
 from .preview import Preview
-from .core import IMAGE_TYPES, Project, discover, inside_program, open_local, project_list, start_tool, user_dir, workspace, write_json
+from .core import IMAGE_TYPES, Project, discover, inside_installed, inside_program, open_local, open_problem, project_list, start_tool, user_dir, workspace, write_json
 from . import panels
 from . import case_results
 
@@ -128,10 +128,12 @@ class Hub:
         self.help_button.pack(side='left',padx=(6,0))
         self.reset_button=ttk.Button(bar,text='작업 화면 초기화',command=lambda:self.guard(self.reset_tools))
         self.reset_button.pack(side='left',padx=(6,0))
-        # 149-3: where the work is kept — this PC and this Windows user, never inside the program ZIP
+        # 149-3: where the work is kept — this PC and this Windows user, never inside the program file people pass on
         self.store_text=tk.StringVar(self.root)
-        self.store_label=ttk.Label(shell,textvariable=self.store_text,style='Page.TLabel')
+        self.store_label=ttk.Label(shell,textvariable=self.store_text,style='Page.TLabel',justify='left')
         self.store_label.pack(fill='x',pady=(0,8))
+        # 피클 #299: what to do comes last in the warning, so it wraps to the window instead of being cut off
+        self.store_label.bind('<Configure>',lambda e:self.store_label.configure(wraplength=max(1,e.width-4)))
         self.show_store()
         self.deck=ttk.Frame(shell,style='Page.TFrame')
         self.deck.pack(fill='both',expand=True)
@@ -225,7 +227,7 @@ class Hub:
         try:
             return fn()
         except (ValueError,OSError,sqlite3.Error,RuntimeError) as exc:
-            self.status.set(str(exc))
+            self.status.set(str(exc).split('\n')[0])  # one line here, all of it in the message
             messagebox.showerror('분석 결과 통합 시스템',str(exc),parent=self.root)
 
     def reload_tools(self):
@@ -362,17 +364,31 @@ class Hub:
             self.reload_projects(project.id)
 
     def show_store(self):
-        if inside_program(self.store):
-            self.store_text.set(f'작업 폴더 · {self.store} · ⚠ 프로그램 폴더 안: 새 버전으로 바꾸면 사라지고, 폴더째 공유하면 '
+        if inside_installed(self.store):
+            self.store_text.set(f'작업 폴더 · {self.store}\n주의: 프로그램 폴더 안(이전 버전 포함): 저장한 작업은 그대로 있습니다. 이 폴더의 '
+                                '분석 건 폴더들을 문서 폴더 등으로 복사한 뒤 [보관 폴더 변경]으로 그 폴더를 고르세요')
+            self.store_label.configure(foreground=theme.RED)
+        elif inside_program(self.store):
+            self.store_text.set(f'작업 폴더 · {self.store}\n주의: 프로그램 폴더 안: 새 버전으로 바꾸면 사라지고, 폴더째 공유하면 '
                                 '작업도 함께 넘어갑니다 — [보관 폴더 변경]으로 문서 폴더 등으로 옮기세요')
             self.store_label.configure(foreground=theme.RED)
         else:
-            self.store_text.set(f'작업 폴더 · {self.store} (이 PC·이 Windows 사용자에게만 저장 · 프로그램 ZIP에는 들어가지 않음)')
+            self.store_text.set(f'작업 폴더 · {self.store} (이 PC·이 Windows 사용자에게만 저장 · 프로그램 파일에는 들어가지 않음)')
             self.store_label.configure(foreground=theme.MUTED)
 
     def change_store(self):
-        target=filedialog.askdirectory(title='분석 건을 보관할 상위 폴더',initialdir=str(self.store),parent=self.root)
+        target=filedialog.askdirectory(title='분석 건을 보관할 상위 폴더',parent=self.root,
+                                       initialdir=str(Path.home()/'Documents' if inside_installed(self.store) else self.store))
         if target:
+            if inside_installed(target):
+                messagebox.showwarning(
+                    '보관 폴더 확인',
+                    f'이 폴더에는 작업을 보관할 수 없습니다.\n{Path(target)}\n\n'
+                    '프로그램이 설치되는 자리(이전 버전 포함)라서 새 버전으로 바뀌면 정리되는 곳입니다.\n'
+                    '문서 폴더처럼 프로그램 밖의 폴더를 골라 주세요. 보관 폴더는 바꾸지 않았습니다.\n\n'
+                    '이 안에 이미 저장한 분석 건이 있으면, 분석 건 폴더를 문서 폴더로 복사한 뒤 그 폴더를 고르면 됩니다.',
+                    parent=self.root)
+                return
             if inside_program(target) and not messagebox.askyesno(
                     '보관 폴더 확인',
                     f'고른 폴더가 프로그램 폴더 안입니다.\n{Path(target)}\n\n'
@@ -598,7 +614,7 @@ class Hub:
                 session=Session(self.deck,self.project,tool)
             except Exception as exc:
                 self.show_overview()
-                raise RuntimeError(f'{tool.title} 작업 화면을 열 수 없습니다. {exc}') from exc
+                raise RuntimeError(f'{tool.title} 작업 화면을 열 수 없습니다. {open_problem(tool,exc)}') from exc
             self.sessions[key]=session
         if self.active and self.active is not session:
             self.active.hide()

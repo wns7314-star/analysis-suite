@@ -8,6 +8,7 @@ import os
 from pathlib import Path
 import platform
 import shutil
+import struct
 import subprocess
 import sys
 import tempfile
@@ -46,6 +47,7 @@ REQUIRED = (
 class Product:
     """One program: what it ships, how it is started and the check run in the built folder."""
     name: str
+    title: str
     launcher: str
     requirements: str
     check: str
@@ -70,10 +72,10 @@ RUNTIME_FILES = (
     "runtime/python312.zip", "runtime/python312._pth", "runtime/_tkinter.pyd", "runtime/tcl86t.dll",
     "runtime/tk86t.dll", "checks/release_files.json",
 )
-SUITE = Product("AnalysisSuite", "tools/launcher_main.py", "requirements.txt", "checks/selfcheck.py", REQUIRED,
+SUITE = Product("AnalysisSuite", "분석 워크스페이스", "tools/launcher_main.py", "requirements.txt", "checks/selfcheck.py", REQUIRED,
                 SHIP_DIRS, frozenset(SHIP_FILES), EXCLUDE, EXCLUDE_DIRS, qt=True)
 # Run · TAT 현황 (쥬드님 #277): its own folder, its own EXE; of the workspace only the theme and the file helpers
-RUNTAT = Product("RunTAT", "tools/launcher_runtat.py", "runtat/requirements.txt", "checks/test_runtat.py",
+RUNTAT = Product("RunTAT", "Run · TAT 현황", "tools/launcher_runtat.py", "runtat/requirements.txt", "checks/test_runtat.py",
                  ("run_tat.py", "RunTAT_안내.html", "runtat/app/panel.py", "runtat/app/examples/가짜_TAT_일정.xlsx",
                   "suite/core.py", "suite/theme.py"),
                  ("runtat/app/",),
@@ -196,6 +198,84 @@ def make_zip(folder, archive):
     return archive
 
 
+ONEFILE_MAGIC = b"ANALYSIS-ONEFILE"
+LONGEST_NAME = 170      # of Windows' 260: the rest is C:/Users/<name>/AppData/Local/AnalysisSuite/program/<12 digits>/
+
+
+def compile_starter(product, out, compiler=None):
+    """tools/onefile_main.cs with the C# compiler that is part of Windows (.NET Framework 4)."""
+    compiler = compiler or Path(os.environ["WINDIR"]) / "Microsoft.NET/Framework64/v4.0.30319/csc.exe"
+    with tempfile.TemporaryDirectory() as scratch:
+        names = Path(scratch) / "product.cs"
+        names.write_text(f'static class Product {{ public const string Name = "{product.name}", Title = "{product.title}"; }}\n',
+                         "utf-8-sig")
+        subprocess.run([str(compiler), "-nologo", "-target:winexe", "-platform:x64", "-optimize+", "-codepage:65001",
+                        "-reference:System.dll", "-reference:System.Core.dll", "-reference:System.Drawing.dll", "-reference:System.Windows.Forms.dll",
+                        "-reference:System.IO.Compression.dll", f"-out:{out}", str(names), str(ROOT / "tools/onefile_main.cs")],
+                       check=True)
+
+
+def file_list(archive, product):
+    """'SHA-256  path' of every file in the ZIP: the starter checks the copy on the user's PC against it at every start."""
+    with ZipFile(archive) as z:
+        return "".join(f"{hashlib.sha256(z.read(n)).hexdigest()}  {n.removeprefix(product.name + '/')}\n"
+                       for n in z.namelist()).encode("utf-8")
+
+
+def make_onefile(archive, out, product, compiler=None):
+    """The single EXE people get: the starter, the checked ZIP, the list of its files, where the ZIP is, and the SHA-256 of
+    all that."""
+    with ZipFile(archive) as z:
+        long = [n for n in z.namelist() if len(n) - len(product.name) - 1 > LONGEST_NAME]
+    if long:
+        raise PackagingError("경로가 너무 긴 배포 파일:\n  " + "\n  ".join(long))
+    with tempfile.TemporaryDirectory() as scratch:
+        starter = Path(scratch) / product.exe
+        compile_starter(product, starter, compiler)
+        with out.open("wb") as exe, archive.open("rb") as zipped:
+            exe.write(starter.read_bytes())
+            start = exe.tell()
+            shutil.copyfileobj(zipped, exe, 1 << 20)
+            length = exe.tell() - start
+            exe.write(file_list(archive, product) + struct.pack("<qq", start, length))
+        whole = digest(out)
+        with out.open("ab") as exe:
+            exe.write(bytes.fromhex(whole) + ONEFILE_MAGIC)
+    return verify_onefile(out, archive, product)
+
+
+def hash_part(stream, start, length):
+    stream.seek(start)
+    found = hashlib.sha256()
+    while length:
+        block = stream.read(min(length, 1 << 20))
+        if not block:
+            break
+        found.update(block)
+        length -= len(block)
+    return found.hexdigest()
+
+
+def verify_onefile(exe, archive, product):
+    """The EXE is whole and holds exactly the ZIP that was checked, with the list of its files."""
+    size = exe.stat().st_size
+    with exe.open("rb") as f:
+        f.seek(max(0, size - 64))
+        tail = f.read()
+        if len(tail) != 64 or tail[48:] != ONEFILE_MAGIC:
+            raise PackagingError(f"{exe.name}: 끝 표시가 없음 (잘린 파일)")
+        start, length = struct.unpack("<qq", tail[:16])
+        if hash_part(f, 0, size - 48) != tail[16:48].hex():
+            raise PackagingError(f"{exe.name}: 내용이 끝에 적힌 SHA-256과 다름")
+        inside = hash_part(f, start, length)
+        if length != archive.stat().st_size or inside != digest(archive):
+            raise PackagingError(f"{exe.name}: 들어 있는 ZIP이 검사한 ZIP과 다름")
+        f.seek(start + length)
+        if f.read(size - 64 - start - length) != file_list(archive, product):
+            raise PackagingError(f"{exe.name}: 파일 목록이 ZIP과 다름")
+    return dict(size=size, zip=inside, sha256=digest(exe))
+
+
 def pinned(name):
     return [line for line in (ROOT / name).read_text("utf-8").split() if line]
 
@@ -304,7 +384,10 @@ if __name__ == "__main__":
     parser.add_argument("--embed", type=Path, help="Use a downloaded CPython embeddable package.")
     parser.add_argument("--check-list", action="store_true", help="Only check SOURCE_FILES.txt against the rules.")
     parser.add_argument("--zip", type=Path, help="Make and verify the final ZIP of an existing --output folder.")
+    parser.add_argument("--onefile", type=Path, help="With --zip: also make the single EXE that holds that ZIP.")
     args = parser.parse_args()
+    if args.onefile and not args.zip:
+        parser.error("--onefile needs --zip")
     product = PRODUCTS[args.product]
     folder = (args.output or ROOT / "dist" / product.name).resolve()
     if args.check_list:
@@ -315,5 +398,8 @@ if __name__ == "__main__":
         summary = verify_zip(args.zip.resolve(), product=product)
         print(f"최종 ZIP 검증 통과 · 배포 목록 {summary['manifest']}개 · 선언 파일 {summary['declared']}개 · "
               f"런타임·런처 {summary['runtime']}개 · SHA-256 {summary['sha256']} · {args.zip}")
+        if args.onefile:
+            made = make_onefile(args.zip.resolve(), args.onefile.resolve(), product)
+            print(f"단일 EXE · {made['size'] / 2**20:.0f} MB · 안의 ZIP {made['zip']} · SHA-256 {made['sha256']} · {args.onefile}")
     else:
         build(folder, args.embed, product)

@@ -7,6 +7,7 @@ import re
 import sqlite3
 import subprocess
 import sys
+import tempfile
 import uuid
 from contextlib import contextmanager
 from dataclasses import dataclass
@@ -43,13 +44,76 @@ def workspace():
     return Path.home() / 'Documents' / 'AnalysisSuite'
 
 
+def inside_installed(folder):
+    """True for a folder where the single EXE keeps the program (작업방 #295): this version, an earlier or a later one, of
+    either program.  Old versions there are cleared away by themselves, so no work belongs there."""
+    try:
+        folder = Path(folder).resolve()
+        return any(folder.is_relative_to((user_dir().parent / name / 'program').resolve()) for name in ('AnalysisSuite', 'RunTAT'))
+    except (OSError, ValueError):
+        return False
+
+
 def inside_program(folder):
     """True for a folder inside the program's own folder (149-3): work kept there goes away with a new version and goes
     along when the unpacked folder is shared."""
     try:
-        return Path(folder).resolve().is_relative_to(BASE.resolve())
+        return Path(folder).resolve().is_relative_to(BASE.resolve()) or inside_installed(folder)
     except (OSError, ValueError):
         return False
+
+
+SHARED_EXE = 'AnalysisSuite_Windows_x64.exe'      # the one file people get (작업방 #292): it puts the program in the user's folder
+START_HELP = (f'{SHARED_EXE} 파일 하나를 받아 실행하세요. 어느 폴더에서 실행해도 되고, 없어진 프로그램 파일은 실행할 때 다시 채워집니다. '
+              f'다른 사람에게 줄 때도 이 파일 하나만 전달하세요.')
+
+
+def missing_program_files():
+    """The program's own code files (modules/, suite/) the package was built with and that are not there now."""
+    try:
+        listed = json.loads((BASE / 'checks/release_files.json').read_text('utf-8'))
+    except (OSError, ValueError):
+        return []       # source folder, or the whole folder is gone (open_problem looks at the tool itself)
+    return [n for n in listed if n.startswith(('modules/', 'suite/')) and not (BASE / n).is_file()]
+
+
+def view_folder(folder):
+    """True under …\\DCTM\\view: where the shared copy of #286 ran, and its panel.py was gone when the tool was opened."""
+    parts = [p.casefold() for p in Path(folder).parts]
+    return ('dctm', 'view') in zip(parts, parts[1:])
+
+
+def start_problem():
+    """What would make tools fail later, said when the program starts (#286); '' when nothing is wrong."""
+    missing = missing_program_files()
+    if missing:
+        return f'프로그램 파일 {len(missing)}개가 없습니다 (예: {missing[0]}).\n\n{START_HELP}'
+    if view_folder(BASE):
+        return ('프로그램이 문서관리 시스템의 보기용 폴더(DCTM\\view)에서 실행 중입니다. 이 폴더의 파일은 시스템이 정리할 수 있어, '
+                f'사용 중에 도구가 열리지 않을 수 있습니다.\n{BASE}\n\n{START_HELP}')
+    try:
+        temporary = BASE.is_relative_to(Path(tempfile.gettempdir()).resolve())
+    except (OSError, ValueError):
+        temporary = False
+    if temporary:
+        return ('프로그램이 임시 폴더에서 실행 중입니다. 압축 프로그램 창에서 바로 실행하면 이렇게 되며, '
+                f'임시 폴더가 지워지면 도구가 열리지 않습니다.\n{BASE}\n\n{START_HELP}')
+    return ''
+
+
+def open_problem(tool, exc):
+    """Why a tool did not open: a program file that is gone is said as that, not as a bare 'No such file' (#286)."""
+    name = getattr(exc, 'filename', None) if isinstance(exc, FileNotFoundError) else None
+    gone = [str(name)] if isinstance(name, (str, os.PathLike)) and inside_program(name) else []
+    if not gone and not tool.panel_entry.is_file():
+        gone = [str(tool.panel_entry)]
+    if not gone:
+        gone = [str(BASE / n) for n in missing_program_files()[:1]]
+    if not gone:
+        return str(exc)
+    return ('프로그램 파일이 없어졌습니다. 등록한 사진이나 분석 건 문제가 아닙니다.\n'
+            f'없는 파일: {gone[0]}\n\n프로그램 폴더의 파일이 옮겨지거나 지워지면 생깁니다.\n'
+            f'프로그램을 닫고 {START_HELP}\n\n(오류 내용: {exc})')
 
 
 @dataclass(frozen=True)

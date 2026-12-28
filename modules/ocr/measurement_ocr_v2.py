@@ -153,6 +153,7 @@ class MeasurementDetection:
     column_key: str = ""
     alternatives: list[OCRAttempt] = field(default_factory=list)
     user_column: str = ""   # the export column the user chose for this reading (review screen): kept as it is
+    before_ids: list[str] | None = None   # set to 사용 안 함 on the review screen: the values that came after it
     label: str | None = None  # the label of the reading shown (its parsed own label), None when not known
 
     @property
@@ -341,6 +342,7 @@ class ExportColumn:
     point_name: str = ""
     group_key: str = ""
     points: list[tuple[float, float]] = field(default_factory=list)
+    number: int = 0        # its number within its kind (높이 3 → 3), also when it is called by a point name
 
     @property
     def spread(self) -> float:
@@ -444,6 +446,29 @@ def order_result_by_groups(
     for index, detection in enumerate(result.detections, 1):
         detection.order = index
     return resolved
+
+
+def in_kept_places(result: ImageScanResult) -> list[MeasurementDetection]:
+    """The image's values in their order, one set to 사용 안 함 at the place it had (the list shows those last)."""
+    ordered = sorted(result.detections, key=lambda item: (item.order, item.box.y, item.box.x))
+    out = [d for d in ordered if d.included or d.before_ids is None]
+    for d in ordered:
+        if not d.included and d.before_ids is not None:
+            out.insert(next((n for n, x in enumerate(out) if x.detection_id in d.before_ids), len(out)), d)
+    return out
+
+
+def switch_use(result: ImageScanResult, detection: MeasurementDetection) -> None:
+    """[값 사용 전환]: switched on again, the value is back at its place in the order — and so in its Excel column."""
+    ordered = in_kept_places(result)
+    if detection.included:
+        k = next(n for n, d in enumerate(ordered) if d is detection)
+        detection.before_ids = [d.detection_id for d in ordered[k + 1:]]
+    elif detection.before_ids is not None:
+        for number, d in enumerate(ordered, 1):
+            d.order = number
+        detection.before_ids = None
+    detection.included = not detection.included
 
 
 def move_detection_within_group(
@@ -2338,6 +2363,8 @@ def assign_export_columns(
     #   3) a point without a column opens a new one; one column never takes two points of one image.
     extra_columns: list[ExportColumn] = []
     user_checks: list[MeasurementDetection] = []
+    kept_numbers: dict[str, int] = {}      # column key -> the number the user chose it by (높이 3 → 3)
+    new_last: set[str] = set()             # columns opened by ‘새 열로 보내기’: numbered after the others
     for result in selected:
         detections = result.included_detections
         for detection in detections:
@@ -2349,34 +2376,41 @@ def assign_export_columns(
         #    the user saw, never by the E-number, which is given out again on every save.
         locked = set()
         for detection in detections:
-            if detection.user_column and detection.user_column != NEW_COLUMN:
-                column, why = locate_user_column(detection.user_column, columns + extra_columns, used_keys,
-                                                 detection.group_key)
-                if column is None and why is None:      # no column of this kind yet: it opens at the chosen place
-                    _kind, x, y, _label = parse_user_column(detection.user_column)
-                    column = ExportColumn(key=f"E{len(extra_columns) + 1}", display_order=0, x_norm=x, y_norm=y,
-                                          label="", expected_unit=detection.unit, point_name="",
-                                          group_key=detection.group_key, points=[])
-                    extra_columns.append(column)
-                if column is None:
-                    unplace_user_choice(detection, why)
-                else:
-                    column.points.append(detection.center_normalized)
-                    detection.column_key = column.key
-                    used_keys.add(column.key)
-                    user_checks.append(detection)
-                locked.add(id(detection))
+            if not detection.user_column:
                 continue
+            locked.add(id(detection))
+            here = detection.center_normalized
             if detection.user_column == NEW_COLUMN:
-                point = detection.center_normalized
-                column = ExportColumn(key=f"E{len(extra_columns) + 1}", display_order=0, x_norm=point[0], y_norm=point[1],
-                                      label="", expected_unit=detection.unit, point_name="",
-                                      group_key=detection.group_key, points=[point])
+                column, why, number = None, None, 0
+                x, y, chosen = *here, ""
+            else:
+                others = [d.center_normalized for d in detections
+                          if d is not detection and d.group_key == detection.group_key]
+                column, why = locate_user_column(detection.user_column, columns + extra_columns, used_keys, others,
+                                                 kept_numbers)
+                _kind, x, y, chosen = parse_user_column(detection.user_column)
+                number = column_number(chosen, detection.group_key)
+                if x is None or any(math.dist((c.x_norm, c.y_norm), (x, y)) <= SAME_COLUMN and same_group(c, detection)
+                                    for c in columns + extra_columns):
+                    x, y = here          # no place kept, or another column is there: its own place
+            if column is None and why is None:      # not opened yet (this or a later image opens it): it opens here
+                column = ExportColumn(key=f"E{len(extra_columns) + 1}", display_order=0, x_norm=x, y_norm=y,
+                                      label="", expected_unit=detection.unit, point_name="" if number else chosen,
+                                      group_key=detection.group_key, points=[])
                 extra_columns.append(column)
-                detection.column_key = column.key
-                used_keys.add(column.key)
-                locked.add(id(detection))
+                if detection.user_column == NEW_COLUMN:
+                    new_last.add(column.key)
+            if column is None:
+                unplace_user_choice(detection, why)
                 continue
+            if number and not column.point_name:
+                kept_numbers.setdefault(column.key, number)
+            column.points.append(here)
+            detection.column_key = column.key
+            used_keys.add(column.key)
+            if chosen:
+                user_checks.append(detection)
+        chosen_here = [d for d in detections if id(d) in locked and d.column_key and not point_name_key(d.point_name)]
         detections = [d for d in detections if id(d) not in locked]
         named, clashing = unique_names(detections)
         unnamed = [d for d in detections if not point_name_key(d.point_name)]
@@ -2398,6 +2432,19 @@ def assign_export_columns(
             used_keys.add(column.key)
         pool = [c for c in columns + extra_columns if not c.point_name and c.key not in used_keys]
         plans, weak = place_by_group(unnamed, pool)
+        # The values the user placed are evidence too: when they and the rest fit the columns by one shift, the rest
+        # is placed by it (confirming one value of a moved image does not leave the others without a column).
+        for group in {d.group_key for d in chosen_here} & set(plans):
+            pinned = [d for d in chosen_here if d.group_key == group]
+            rest = [d for d in unnamed if d.group_key == group]
+            keys = {d.column_key for d in pinned}
+            both, doubt = place_by_group(pinned + rest, pool + [c for c in columns + extra_columns if c.key in keys])
+            mapping = both[group].mapping if group in both else {}
+            if not doubt and all(d.detection_id in mapping and mapping[d.detection_id].key == d.column_key
+                                 for d in pinned):
+                plans[group] = both[group]
+                for d in rest:
+                    weak.pop(d.detection_id, None)
         for detection in unnamed:
             plan = plans[detection.group_key]
             if detection.detection_id in weak:
@@ -2445,14 +2492,34 @@ def assign_export_columns(
             point_name_key(column.point_name),
         )
     )
-    counters: dict[str, int] = {}
+    # Numbers within a kind: the template's columns first, then the numbers the user chose (kept even when a lower
+    # one is not used), then the other columns in their order in the numbers left; ‘새 열로 보내기’ comes last.
+    numbers: dict[str, int] = {}
+    taken: set[tuple[str, int]] = set()
+
+    def give(column, number):
+        numbers[column.key] = number
+        taken.add((column.group_key, number))
+
+    def lowest_free(column):
+        return next(n for n in range(1, len(columns) + len(taken) + 2) if (column.group_key, n) not in taken)
+
+    for column in columns:
+        if column.key in template_rank:
+            give(column, lowest_free(column))
+    for column in columns:
+        wanted = kept_numbers.get(column.key)
+        if wanted and column.key not in numbers and (column.group_key, wanted) not in taken:
+            give(column, wanted)
+    for last in (False, True):
+        for column in columns:
+            if column.key not in numbers and (column.key in new_last) == last:
+                give(column, lowest_free(column))
+    columns.sort(key=lambda column: (rank.get(column.group_key, len(rank)), numbers[column.key]))
     for index, column in enumerate(columns, 1):
         column.display_order = index
-        counters[column.group_key] = counters.get(column.group_key, 0) + 1
-        column.label = column.point_name or (
-            f"{measurement_group_label(column.group_key)} "
-            f"{counters[column.group_key]}"
-        )
+        column.number = numbers[column.key]
+        column.label = column.point_name or f"{measurement_group_label(column.group_key)} {numbers[column.key]}"
     # a choice whose column is now called by another name (images left out, order changed): asked again, not moved
     labels = {column.key: column.label for column in columns}
     for detection in user_checks:
@@ -2474,6 +2541,8 @@ def parse_user_column(token: str):
     if token.startswith("#"):
         key, _, label = token[1:].partition("|")
         return "#" + key, None, None, label
+    if token.startswith(NEW_COLUMN + "|"):      # a new column, kept by the number it was given
+        return NEW_COLUMN, None, None, token.partition("|")[2]
     if token.startswith("@"):
         parts = token[1:].split("|", 3)
         if len(parts) == 4:
@@ -2484,9 +2553,24 @@ def parse_user_column(token: str):
     return None, None, None, ""
 
 
-def locate_user_column(token, columns, used_keys, group_key):
-    """(column, None) found · (None, None) no column of that kind yet · (None, reason) not found as chosen."""
-    kind, x, y, _label = parse_user_column(token)
+def column_number(label: str, group_key: str) -> int:
+    """3 for ‘높이 3’ of the heights; 0 for a point name or no label."""
+    match = re.fullmatch(re.escape(measurement_group_label(group_key)) + r" ([1-9]\d{0,3})", label or "")
+    return int(match.group(1)) if match else 0
+
+
+SAME_COLUMN = 1e-4         # a choice keeps its column's place to 5 decimals: closer than this is that very column
+
+
+def locate_user_column(token, columns, used_keys, others=(), kept_numbers=None):
+    """(column, None) found · (None, None) not opened yet — it opens at the chosen place · (None, reason) not found
+    as chosen.  others: the places of the image's other values of that kind; kept_numbers: the columns other choices
+    already hold by a number — the same number is the same column, another number is another one.
+
+    The column of an earlier image is found at exactly the chosen place.  One merely near it (its image was left out,
+    another image opened it) is taken only when it is free and no other value of this image sits closer to it — else it
+    is the neighbour's column (‘높이 2’ next to ‘높이 3’)."""
+    kind, x, y, label = parse_user_column(token)
     if kind is None:
         return None, "예전 방식으로 정한 열"
     if kind.startswith("#"):
@@ -2494,13 +2578,30 @@ def locate_user_column(token, columns, used_keys, group_key):
         if column is None:
             return None, "정한 템플릿 열이 없음"
     else:
-        group = kind[1:]
-        same = [c for c in columns if not c.point_name and (c.group_key or measurement_group(c.expected_unit)) == group]
-        if not same:
+        kept = kept_numbers or {}
+        prefix = label.rpartition(" ")[0]
+        group = kind[1:] if kind != NEW_COLUMN else next(
+            (g for g in ("length", "angle", "unknown") if measurement_group_label(g) == prefix), "unknown")
+
+        def away(c, place=(x, y)):
+            return math.dist((c.x_norm, c.y_norm), place)
+
+        same = [c for c in columns if (c.group_key or measurement_group(c.expected_unit)) == group]
+        if label and not column_number(label, group):         # a column called by its point name
+            named = [c for c in same if point_name_key(c.point_name) == point_name_key(label)]
+            column = min(named, key=away, default=None)
+        else:
+            number = column_number(label, group)
+            same = [c for c in same if not c.point_name and kept.get(c.key, number) == number]
+            column = next((c for c in same if c.key in kept), None)
+            if column is None and kind != NEW_COLUMN:
+                column = min(same, key=away, default=None)
+            if column is not None and column.key not in kept and away(column) > SAME_COLUMN:
+                near = [c for c in same if away(c) <= PLACE_TOLERANCE and c.key not in used_keys
+                        and not any(away(c, place) < away(c) for place in others)]
+                column = min(near, key=away, default=None)
+        if column is None:
             return None, None
-        column = min(same, key=lambda c: math.dist((c.x_norm, c.y_norm), (x, y)))
-        if math.dist((column.x_norm, column.y_norm), (x, y)) > PLACE_TOLERANCE:
-            return None, "정한 열 자리에 이번 저장의 열이 없음"
     if column.key in used_keys:
         return None, "같은 이미지의 다른 값이 그 열을 차지함"
     return column, None
@@ -2540,6 +2641,13 @@ def column_choices(results: Sequence[ImageScanResult], template: MeasurementTemp
     detection = copies[i].detections[j]
     same = [(user_column_token(c), c.label) for c in columns
             if (c.group_key or measurement_group(c.expected_unit)) in (detection.group_key, "unknown")]
+    # an image with three heights can always send one to 높이 3, also while no image has opened that column yet
+    count = sum(d.included and d.group_key == detection.group_key for d in copies[i].detections)
+    used = {c.number for c in columns if (c.group_key or measurement_group(c.expected_unit)) == detection.group_key}
+    for number in range(1, count + 1):
+        label = f"{measurement_group_label(detection.group_key)} {number}"
+        if number not in used:
+            same.append((f"{NEW_COLUMN}|{label}", label))
     same.append((NEW_COLUMN, NEW_COLUMN))
     labels = {c.key: c.label for c in columns}
     if not copies[i].selected or copies[i].error or not detection.included:
@@ -2551,8 +2659,7 @@ def column_choices(results: Sequence[ImageScanResult], template: MeasurementTemp
 
 def _kind_in_order(result: ImageScanResult, group: str) -> list:
     """Every value of that kind in the image — used or not (사용 안 함 too) — in the order the review screen shows."""
-    return sorted((d for d in result.detections if d.group_key == group),
-                  key=lambda item: (item.order, item.box.y, item.box.x))
+    return [d for d in in_kept_places(result) if d.group_key == group]
 
 
 def _same_place(result: ImageScanResult, detection: MeasurementDetection):
