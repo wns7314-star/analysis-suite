@@ -12,7 +12,7 @@ permissions:
 jobs:
   build:
     runs-on: windows-2022
-    timeout-minutes: 80
+    timeout-minutes: 95
     env:
       PYTHONUTF8: "1"
       PYTHONIOENCODING: utf-8
@@ -60,10 +60,10 @@ jobs:
         shell: pwsh
         run: |
           $zip = Join-Path $env:RUNNER_TEMP "AnalysisSuite_Windows_x64.zip"
-          python tools/build_windows.py --output dist/AnalysisSuite --zip $zip
+          $one = Join-Path $env:RUNNER_TEMP "AnalysisSuite_Windows_x64.exe"
+          python tools/build_windows.py --output dist/AnalysisSuite --zip $zip --onefile $one
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           $sha = (Get-FileHash -Algorithm SHA256 $zip).Hash.ToLower()
-          "$sha  AnalysisSuite_Windows_x64.zip" | Set-Content -Encoding ascii (Join-Path $env:RUNNER_TEMP "AnalysisSuite_Windows_x64.zip.sha256")
           Write-Output "ZIP_SHA256 $sha"
           # another user's PC: a folder with Korean letters, not where it was built
           $unpacked = Join-Path $env:RUNNER_TEMP ("받은사람PC_" + [guid]::NewGuid().ToString("N"))
@@ -89,13 +89,26 @@ jobs:
           Write-Output "LAUNCHER_FROM_ZIP ok"
           if ((Get-FileHash -Algorithm SHA256 $zip).Hash.ToLower() -ne $sha) { throw "the ZIP changed after it was checked" }
 
-      - name: Upload the very ZIP that was checked (with its SHA-256)
+      # the EXE holds the ZIP checked above; it is what people get (작업방 #292: shared through U-dock only)
+      - name: Single EXE (started in a DCTM\view folder that is then cleared away)
+        timeout-minutes: 15
+        shell: pwsh
+        run: |
+          $one = Join-Path $env:RUNNER_TEMP "AnalysisSuite_Windows_x64.exe"
+          python tools/check_onefile.py --product AnalysisSuite --exe $one --work (Join-Path $env:RUNNER_TEMP "onefile")
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $sha = (Get-FileHash -Algorithm SHA256 $one).Hash.ToLower()
+          "$sha  AnalysisSuite_Windows_x64.exe" | Set-Content -Encoding ascii "$one.sha256"
+          Write-Output "EXE_SHA256 $sha"
+
+      - name: Upload the very EXE that was checked (with its SHA-256)
         uses: actions/upload-artifact@v4
         with:
           name: AnalysisSuite_Windows_x64
+          compression-level: 0
           path: |
-            ${{ runner.temp }}/AnalysisSuite_Windows_x64.zip
-            ${{ runner.temp }}/AnalysisSuite_Windows_x64.zip.sha256
+            ${{ runner.temp }}/AnalysisSuite_Windows_x64.exe
+            ${{ runner.temp }}/AnalysisSuite_Windows_x64.exe.sha256
           if-no-files-found: error
           retention-days: 30
 
@@ -133,10 +146,10 @@ jobs:
         shell: pwsh
         run: |
           $zip = Join-Path $env:RUNNER_TEMP "RunTAT_Windows_x64.zip"
-          python tools/build_windows.py --product RunTAT --zip $zip
+          $one = Join-Path $env:RUNNER_TEMP "RunTAT_Windows_x64.exe"
+          python tools/build_windows.py --product RunTAT --zip $zip --onefile $one
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           $sha = (Get-FileHash -Algorithm SHA256 $zip).Hash.ToLower()
-          "$sha  RunTAT_Windows_x64.zip" | Set-Content -Encoding ascii "$zip.sha256"
           Write-Output "ZIP_SHA256 $sha"
           $unpacked = Join-Path $env:RUNNER_TEMP ("unzipped_" + [guid]::NewGuid().ToString("N"))
           Expand-Archive -Path $zip -DestinationPath $unpacked
@@ -147,11 +160,22 @@ jobs:
           if ((Get-Content $out -Encoding utf8 | ConvertFrom-Json).lots -ne 22) { throw "the example did not open" }
           Write-Output "RUNTAT_FROM_ZIP ok"
 
+      - name: Single EXE (started in a DCTM\view folder that is then cleared away)
+        shell: pwsh
+        run: |
+          $one = Join-Path $env:RUNNER_TEMP "RunTAT_Windows_x64.exe"
+          python tools/check_onefile.py --product RunTAT --exe $one --work (Join-Path $env:RUNNER_TEMP "onefile")
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $sha = (Get-FileHash -Algorithm SHA256 $one).Hash.ToLower()
+          "$sha  RunTAT_Windows_x64.exe" | Set-Content -Encoding ascii "$one.sha256"
+          Write-Output "EXE_SHA256 $sha"
+
       - uses: actions/upload-artifact@v4
         with:
           name: RunTAT_Windows_x64
+          compression-level: 0
           path: |
-            ${{ runner.temp }}/RunTAT_Windows_x64.zip
-            ${{ runner.temp }}/RunTAT_Windows_x64.zip.sha256
+            ${{ runner.temp }}/RunTAT_Windows_x64.exe
+            ${{ runner.temp }}/RunTAT_Windows_x64.exe.sha256
           if-no-files-found: error
           retention-days: 30

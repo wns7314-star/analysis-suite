@@ -996,6 +996,131 @@ class ColumnKept284(unittest.TestCase):
             self.assertTrue(next(x for x in done[1].detections if x.value_text == "201").review_required)
             self.assertIn("201", hint)
 
+    def real_window(self, results, steps):
+        """steps: (image, value text, column | None = as shown, all images?) through the real [값 수정] window: its
+        Excel 열 list and its [적용] button.  Returns what the list shows at the end — per image
+        {value: (Excel 열, 상태)} — and the hint after each step."""
+        import tkinter as tk
+        from tkinter import ttk
+        import display_measurement_automator_v2 as ui
+        root = tk.Tk()
+        root.geometry("1320x850")
+        try:
+            page = tk.Frame(root)
+            page.grid(sticky="nsew")
+            app = ui.ReviewDialog(page, results, None, on_accept=lambda _r: None)
+            root.update()
+
+            def inside(widget):
+                return [widget, *(x for child in widget.winfo_children() for x in inside(child))]
+
+            def show(i, value):
+                app.image_tree.selection_set(str(i))
+                root.update()
+                app.detection_tree.selection_set(
+                    str(next(n for n, x in enumerate(app.results[i].detections) if x.value_text == value)))
+                root.update()
+
+            hints, failed = [], []
+            for i, value, column, everywhere in steps:
+                show(i, value)
+
+                def answer():
+                    window = next(w for w in inside(root) if isinstance(w, tk.Toplevel) and w.title() == "측정값 수정")
+                    try:
+                        parts = inside(window)
+                        if column:
+                            box = next(w for w in parts if isinstance(w, ttk.Combobox) and "높이 1" in w["values"])
+                            box.current(box["values"].index(column))
+                        for tick in (w for w in parts if isinstance(w, ttk.Checkbutton)):
+                            if tick.instate(["selected"]) != everywhere:
+                                tick.invoke()
+                        next(w for w in parts if isinstance(w, ttk.Button) and w["text"] == "적용").invoke()
+                    except Exception as exc:
+                        failed.append(exc)
+                        window.destroy()
+
+                root.after(300, answer)
+                app.hint_var.set("")
+                app._edit_detection()
+                root.update()
+                self.assertEqual(failed, [])
+                hints.append(app.hint_var.get())
+            seen = []
+            for i, r in enumerate(app.results):
+                show(i, r.detections[0].value_text)
+                seen.append({x.value_text: (app.detection_tree.set(str(n), "excel"), app.detection_tree.set(str(n), "status"))
+                             for n, x in enumerate(r.detections)})
+            return app.results, seen, hints
+        finally:
+            root.destroy()
+
+    def heights(self, d):
+        """A 101·202·303, B 111·212·313: the same three places."""
+        return [result(picture(d / f"{n}.png", 40 + 20 * k), [(v + 10 * k, "nm", 500, y)
+                                                              for v, y in ((101, 200), (202, 400), (303, 600))])
+                for k, n in enumerate("AB")]
+
+    def approved(self, done, out):
+        """The values the saved and reopened Excel calls 승인."""
+        from measurement_ocr_v2 import export_excel
+        export_excel(done, out)
+        _, _, states = sheet_rows(out)
+        return {str(s["수치"]) for s in states if s["상태"] == "승인"}
+
+    def test_dot291_the_programs_own_value_gives_up_the_column_too(self):
+        """Dot #291: 아무것도 확인하지 않은 A의 303을 높이 2로 → 높이 2에 있던 202는 높이 3으로 조용히 승인되지 않고 확인 필요.
+        먼저 202를 확인해 둔 경우도 같음.  B의 값도 다른 열에 승인으로 들어가지 않음."""
+        with tempfile.TemporaryDirectory() as d:
+            for k, first in enumerate(([], [(0, "202", None, False)])):
+                folder = Path(d) / str(k)
+                folder.mkdir()
+                done, seen, hints = self.real_window(self.heights(folder), [*first, (0, "303", "높이 2", False)])
+                self.assertEqual(seen[0]["303"], ("높이 2", "정상"))
+                self.assertEqual(seen[0]["101"], ("높이 1", "정상"))
+                self.assertEqual(seen[0]["202"][1], "확인 필요")
+                self.assertNotEqual(seen[0]["202"][0], "높이 2")
+                self.assertIn("202", hints[-1])
+                where = dict(zip(("111", "212", "313"), self.H123))
+                approved = self.approved(done, folder / "측정.xlsx")
+                self.assertIn("303", approved)
+                self.assertNotIn("202", approved)
+                for value, column in where.items():
+                    if seen[1][value][0] != column:
+                        self.assertNotEqual(seen[1][value][1], "정상", value)
+                        self.assertNotIn(value, approved)
+
+    def test_dot291_left_out_of_the_comparison_average(self):
+        """넘겨준 값(202)은 정상·불량 비교의 평균에도 들어가지 않음."""
+        import tag_compare
+        with tempfile.TemporaryDirectory() as d:
+            results = self.heights(Path(d))
+            results[0].tag, results[1].tag = "정상", "불량"
+            done, _, _ = self.real_window(results, [(0, "303", "높이 2", False)])
+            compared = tag_compare.compare(done, None)
+            self.assertNotIn(202, [item.normal_mean for item in compared.items])
+            before = tag_compare.compare(results, None)
+            self.assertEqual(len(before.items), 3)
+
+    def test_dot291_undone_or_given_to_all_images_is_approved_again(self):
+        """잘못 고른 열을 되돌리면 그 이미지의 확인 필요가 풀리고, 같은 순서 값에 함께 적용한 이미지의 값도 정상."""
+        with tempfile.TemporaryDirectory() as d:
+            _, seen, _ = self.real_window(self.heights(Path(d)), [(0, "303", "높이 2", False), (0, "303", "높이 3", False)])
+            self.assertEqual(seen[0], dict(zip(("101", "202", "303"), ((h, "정상") for h in self.H123))))
+        with tempfile.TemporaryDirectory() as d:
+            _, seen, _ = self.real_window(self.heights(Path(d)), [(0, "303", "높이 2", False), (0, "303", None, True)])
+            self.assertEqual((seen[0]["303"], seen[1]["313"]), (("높이 2", "정상"), ("높이 2", "정상")))
+            self.assertEqual((seen[0]["202"][1], seen[1]["212"][1]), ("확인 필요", "확인 필요"))
+
+    def test_dot291_a_free_height_3_moves_nothing_else(self):
+        """대조: 비어 있는 높이 3을 고르면 다른 값의 열·상태는 그대로."""
+        with tempfile.TemporaryDirectory() as d:
+            d = Path(d)
+            results = [self.shot(d, "A", (200, 400)), self.shot(d, "B", (200, 400, 700))]
+            _, seen, _ = self.real_window(results, [(1, "301", "높이 3", False)])
+            self.assertEqual(seen, [{"101": ("높이 1", "정상"), "201": ("높이 2", "정상")},
+                                    {"101": ("높이 1", "정상"), "201": ("높이 2", "정상"), "301": ("높이 3", "정상")}])
+
     def test_a_named_value_confirmed_stays_in_its_named_column(self):
         with tempfile.TemporaryDirectory() as d:
             results = [self.shot(Path(d), "A", (200, 400, 600))]
@@ -1073,7 +1198,7 @@ os._exit(0)
         self.assertEqual((r["said"], r["before"], r["after"]), ([], "", ""))
         self.assertEqual(sorted(r["pair"]), ["A_Normal.png", "B_Defect.png"])
         self.assertIn("임시 폴더에서 실행 중", r["in_temp"])
-        self.assertIn("모두 압축 풀기", r["in_temp"])
+        self.assertIn("AnalysisSuite_Windows_x64.exe", r["in_temp"])
 
     def test_a_program_file_gone_after_the_start_says_what_to_do(self):
         for scenario, gone in (("folder", "panel.py"), ("helper", "pair_compare.py")):
@@ -1081,7 +1206,7 @@ os._exit(0)
                 r = self.shared(scenario)
                 self.assertIsNone(r["pair"])
                 self.assertEqual(len(r["said"]), 1)
-                for words in ("프로그램 파일이 없어졌습니다", gone, "모두 압축 풀기", "ZIP 파일을 그대로", "오류 내용"):
+                for words in ("프로그램 파일이 없어졌습니다", gone, "AnalysisSuite_Windows_x64.exe", "다시 채워집니다", "오류 내용"):
                     self.assertIn(words, r["said"][0])
                 self.assertNotIn("\n", r["status"])
                 self.assertEqual(r["before"], "")
@@ -1134,7 +1259,7 @@ class WorkFolder149(unittest.TestCase):
         text = self.hub.store_text.get()
         self.assertIn("작업 폴더", text)
         self.assertIn(str(self.dir / "store"), text)
-        self.assertIn("프로그램 ZIP에는 들어가지 않", text)
+        self.assertIn("프로그램 파일에는 들어가지 않", text)
 
     def test_a_folder_inside_the_program_asks_first_and_no_keeps_the_old_one(self):
         from unittest import mock

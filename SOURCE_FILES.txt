@@ -133,8 +133,10 @@ suite/theme.py
 suite/ui.py
 suite/warmup.py
 tools/build_windows.py
+tools/check_onefile.py
 tools/launcher_main.py
 tools/launcher_runtat.py
+tools/onefile_main.cs
 tools/notices/DISTLIB_LICENSE.txt
 tools/notices/Qt-notices/Components.txt
 tools/notices/Qt-notices/GPL-3.txt

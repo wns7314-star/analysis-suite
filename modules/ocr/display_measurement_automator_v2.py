@@ -24,6 +24,7 @@ from measurement_ocr_v2 import (
     create_template_from_result,
     derive_group_order,
     excel_columns,
+    undo_export_marks,
     column_choices,
     apply_column_like,
     matching_unassigned,
@@ -874,10 +875,13 @@ class ReviewDialog:
         # confirming keeps the value in the column the user saw or chose — later saves do not place it again
         chosen = getattr(dialog, "column", current)
         kind, before = detection.group_key, detection.user_column
+        columns_before = self._columns_now()
         renamed = point_name != detection.point_name and current == detection.point_name
         if chosen != current or not before:        # confirmed as it is: the choice made before stays
             detection.user_column = next((key for key, label in choices if label == chosen), "")
-        freed = self._free_column(detection, chosen) if chosen not in (current, NEW_COLUMN, UNASSIGNED) else []
+        freed = (self._free_column(detection, chosen, columns_before)
+                 if chosen not in (current, NEW_COLUMN, UNASSIGNED) else [])
+        detection._column_was = None               # the user has looked at this value now
         detection.point_name = point_name
         detection.value_text = value
         detection.unit = unit if value else ""
@@ -892,7 +896,8 @@ class ReviewDialog:
             detection.user_column = ""             # its column went by the old name or the old kind of unit
         mark_duplicate_point_names(self._current_result())
         self._apply_group_order(detection)
-        self._tell_column(detection, chosen, freed)
+        moved = self._check_moved(detection, columns_before) if chosen != current else []
+        told = self._tell_column(detection, chosen, [d for d in freed if getattr(d, "_column_was", None)])
         if getattr(dialog, "apply_all", False) and chosen != UNASSIGNED:
             index = self.current_result_index
             j = next((n for n, d in enumerate(self.results[index].detections) if d is detection), None)
@@ -901,28 +906,72 @@ class ReviewDialog:
             self.hint_var.set(f"나머지 이미지의 같은 순서 값 {len(applied)}개에도 ‘{chosen}’ 열을 적용했습니다."
                               + (f" 그 열에 들어가지 못한 {skipped}개는 그대로 두었습니다." if skipped else "")
                               + (f" {UNSURE_PLACE.format(n=unsure)}" if unsure else ""))
+            told = True
+            moved += self._check_moved(detection, columns_before)
+        moved = [d for d in moved if getattr(d, "_column_was", None) and all(d is not f for f in freed)]
+        if moved:
+            said = self.hint_var.get() + " " if told else ""
+            self.hint_var.set(f"{said}다른 값 {len(moved)}개도 Excel 열이 바뀌어 ‘확인 필요’로 두었습니다.")
         self._refresh_detection_tree()
         self._refresh_image_tree()
         self._draw_preview()
         self._update_summary()
 
-    def _free_column(self, detection: MeasurementDetection, chosen: str) -> list[MeasurementDetection]:
-        """The newest choice wins: another value of this image that the user had put in that column gives it up and
-        asks for a check."""
+    def _columns_now(self) -> dict[int, str]:
+        """{id(value): the Excel column it is in now} for every image."""
+        where = excel_columns(self.results, self.template)
+        return {id(self.results[i].detections[j]): label for (i, j), label in where.items()}
+
+    def _free_column(self, detection: MeasurementDetection, chosen: str, before: dict) -> list[MeasurementDetection]:
+        """The newest choice wins: another value of this image that is in that column — put there by the user or by
+        the program — gives it up and asks for a check."""
         freed = []
         for other in self._current_result().detections:
-            if other is not detection and other.included and other.user_column \
-                    and other.user_column.rpartition("|")[2] == chosen:
+            if other is not detection and other.included and (
+                    before.get(id(other)) == chosen or other.user_column.rpartition("|")[2] == chosen):
                 other.user_column = ""
-                other.review_required = True
-                other.note = (other.note + "; " if other.note else "") + f"‘{chosen}’ 열을 다른 값에 넘김 · 열 확인 필요"
+                self._ask_column(other, chosen, f"‘{chosen}’ 열을 다른 값에 넘김 · 열 확인 필요")
                 freed.append(other)
         return freed
 
-    def _tell_column(self, detection: MeasurementDetection, chosen: str, freed) -> None:
-        """After [값 수정]: a new column keeps the number it got; a choice that did not work out is said."""
+    @staticmethod
+    def _unask_column(detection: MeasurementDetection) -> None:
+        undo_export_marks(detection)               # what the last save added is decided afresh, not kept under this
+        if getattr(detection, "_column_was", None):
+            _was, added, raised = detection._column_was
+            detection.note = detection.note.replace(added, "", 1)
+            if raised:
+                detection.review_required = False
+        detection._column_was = None
+
+    def _ask_column(self, detection: MeasurementDetection, was: str, text: str) -> None:
+        was = (getattr(detection, "_column_was", None) or (was,))[0]     # where it was before the first change
+        self._unask_column(detection)
+        added = ("; " if detection.note else "") + text
+        detection._column_was = was, added, not detection.review_required
+        detection.note += added
+        detection.review_required = True
+
+    def _check_moved(self, detection: MeasurementDetection, before: dict) -> list[MeasurementDetection]:
+        """After a column change: no other value, in any image, sits approved in a column other than the one it was
+        in (Dot #291).  It asks for a check until the user looks at it, gives it a column, or it is back."""
+        now, moved = self._columns_now(), []
+        for other in (d for r in self.results for d in r.detections if d is not detection):
+            column = now.get(id(other), "")
+            marked = getattr(other, "_column_was", None)
+            if marked:
+                if other.user_column or column == marked[0]:
+                    self._unask_column(other)
+            elif before.get(id(other), "") not in ("", UNASSIGNED, column) and column and not other.user_column:
+                was = before[id(other)]
+                self._ask_column(other, was, f"Excel 열이 ‘{was}’에서 바뀜 · 열 확인 필요")
+                moved.append(other)
+        return moved
+
+    def _tell_column(self, detection: MeasurementDetection, chosen: str, freed) -> bool:
+        """After [값 수정]: a new column keeps the number it got; a choice that did not work out is said (True)."""
         if not detection.user_column:
-            return
+            return False
         index = self.current_result_index
         j = next(n for n, d in enumerate(self.results[index].detections) if d is detection)
         now = excel_columns(self.results, self.template).get((index, j), "")
@@ -930,10 +979,11 @@ class ReviewDialog:
             detection.user_column = f"{NEW_COLUMN}|{now}"
         elif now and chosen not in (now, NEW_COLUMN):
             self.hint_var.set(f"‘{chosen}’ 열에 넣지 못했습니다 (지금: {now}). [값 수정]에서 다른 열을 골라 주세요.")
-            return
+            return True
         if freed:
             values = ", ".join(f"{d.value_text} {d.unit}".strip() for d in freed)
             self.hint_var.set(f"‘{chosen}’ 열을 이 값으로 바꿨습니다. 그 열에 있던 {values}은(는) 열을 다시 확인해 주세요.")
+        return bool(freed)
 
     def _move_detection(self, direction: int) -> None:
         result = self._current_result()

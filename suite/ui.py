@@ -128,7 +128,7 @@ class Hub:
         self.help_button.pack(side='left',padx=(6,0))
         self.reset_button=ttk.Button(bar,text='작업 화면 초기화',command=lambda:self.guard(self.reset_tools))
         self.reset_button.pack(side='left',padx=(6,0))
-        # 149-3: where the work is kept — this PC and this Windows user, never inside the program ZIP
+        # 149-3: where the work is kept — this PC and this Windows user, never inside the program file people pass on
         self.store_text=tk.StringVar(self.root)
         self.store_label=ttk.Label(shell,textvariable=self.store_text,style='Page.TLabel')
         self.store_label.pack(fill='x',pady=(0,8))
@@ -367,7 +367,7 @@ class Hub:
                                 '작업도 함께 넘어갑니다 — [보관 폴더 변경]으로 문서 폴더 등으로 옮기세요')
             self.store_label.configure(foreground=theme.RED)
         else:
-            self.store_text.set(f'작업 폴더 · {self.store} (이 PC·이 Windows 사용자에게만 저장 · 프로그램 ZIP에는 들어가지 않음)')
+            self.store_text.set(f'작업 폴더 · {self.store} (이 PC·이 Windows 사용자에게만 저장 · 프로그램 파일에는 들어가지 않음)')
             self.store_label.configure(foreground=theme.MUTED)
 
     def change_store(self):

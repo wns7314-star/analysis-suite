@@ -22,7 +22,7 @@ Windows x64용 분석 결과 통합 프로그램입니다. 분석 건에 사진�
 1. Windows x64에 CPython 3.12.10 64비트를 설치합니다. 설치 옵션에 Tcl/Tk, pip, Python Launcher를 포함합니다.
 2. 소스 폴더에서 `BUILD_WINDOWS.cmd`를 실행합니다. 인터넷 연결과 GUI 데스크톱 세션이 필요합니다.
 3. 통합 검사를 통과하면 `dist/AnalysisSuite`가 생성됩니다. 이 폴더에서 `AnalysisSuite.exe`를 실행합니다. 다시 빌드할 때는 `BUILD_WINDOWS.cmd --output dist/AnalysisSuite-next`처럼 새 경로를 지정합니다.
-4. 배포할 때는 빌드 폴더 전체를 복사합니다. 사용 안내는 [시작하기](시작하기.html)에 있습니다.
+4. 배포할 때는 단일 EXE를 만듭니다: `py -3.12 tools\build_windows.py --zip dist\AnalysisSuite.zip --onefile dist\AnalysisSuite_Windows_x64.exe` (RunTAT는 `--product RunTAT` 추가). 받은 사람은 이 파일 하나만 실행합니다. EXE는 검사한 ZIP을 담고 있다가 처음 실행할 때 `%LOCALAPPDATA%\<프로그램>\program`에 풀고 그곳에서 시작하므로, 문서관리 시스템(U-dock)의 보기용 폴더에서 실행하거나 실행 뒤 파일이 지워져도 됩니다. 실행기는 `tools/onefile_main.cs`(Windows에 들어 있는 C# 컴파일러로 빌드), 확인은 `tools/check_onefile.py`입니다. 사용 안내는 [시작하기](시작하기.html)에 있습니다.
 
 `tools/build_windows.py`는 배포본 런처와 `requirements.txt`의 패키지 버전을 기반으로 Windows 패키지를 다시 만듭니다. 공식 Qt 휠을 설치하므로 배포본 크기는 기존 배포본과 다를 수 있습니다. OCR 도구 단독 PyInstaller 사양은 `modules/ocr/DisplayMeasurementAutomator.spec`입니다.
 

@@ -7,7 +7,7 @@ import unittest
 from pathlib import Path
 
 BASE = Path(__file__).resolve().parents[1]
-sys.path.insert(0, str(BASE / "tools"))
+sys.path[:0] = [str(BASE / "tools"), str(BASE)]
 
 
 class PackageList(unittest.TestCase):
@@ -101,6 +101,38 @@ class FinalZip(unittest.TestCase):
             with self.assertRaises(b.PackagingError) as caught:
                 b.verify_zip(self.package(Path(d), pth="python312.zip\n.\n"))
             self.assertIn("_pth", str(caught.exception))
+
+
+class OneFile(unittest.TestCase):
+    """작업방 #292: the single EXE holds exactly the ZIP that was checked.  (The EXE itself is run by tools/check_onefile.py.)"""
+
+    def made(self, folder):
+        from unittest import mock
+        from zipfile import ZipFile
+        import build_windows as b
+        archive = folder / "p.zip"
+        with ZipFile(archive, "w") as z:
+            z.writestr("RunTAT/RunTAT.exe", bytes(range(256)) * 40)
+        with mock.patch.object(b, "compile_starter", lambda product, out, compiler=None: out.write_bytes(b"MZ starter")):
+            b.make_onefile(archive, folder / "one.exe", b.RUNTAT)
+        return b, folder / "one.exe", archive
+
+    def test_the_checked_zip_is_inside_and_any_change_fails(self):
+        import tempfile
+        with tempfile.TemporaryDirectory() as d:
+            b, exe, archive = self.made(Path(d))
+            whole = exe.read_bytes()
+            self.assertEqual(whole[:10] + archive.read_bytes(), whole[:-64])
+            for name, data in (("cut", whole[:-1]), ("changed", whole[:500] + bytes([whole[500] ^ 1]) + whole[501:]),
+                               ("short", whole[:20])):
+                with self.subTest(name):
+                    exe.write_bytes(data)
+                    with self.assertRaises(b.PackagingError):
+                        b.verify_onefile(exe, archive)
+
+    def test_the_people_get_the_name_the_program_tells_them(self):
+        from suite.core import SHARED_EXE
+        self.assertIn(SHARED_EXE, (BASE / "시작하기.html").read_text("utf-8"))
 
 
 if __name__ == "__main__":
