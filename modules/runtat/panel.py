@@ -605,7 +605,7 @@ class RunTat:
         self.warn()
         self.show_page()
 
-    # ── 허브 연결 ──────────────────────────────────────────────────────────────────────────────────
+    # ── 프로그램(app.py) 연결 ──────────────────────────────────────────────────────────────────────────────────
     def _later(self, name, ms, call):
         if name in self.timers:
             self.page.after_cancel(self.timers[name])
@@ -619,7 +619,7 @@ class RunTat:
         return "\n\n".join(f"[{lot}]\n{text or '(메모를 지움)'}" for lot, text in self._drafts())
 
     def may_close(self):
-        """닫기 전에 허브가 묻는다.  저장 못 한 메모가 있으면 버리겠다고 답할 때만 닫는다."""
+        """닫기 전에 프로그램이 묻는다.  저장 못 한 메모가 있으면 버리겠다고 답할 때만 닫는다."""
         self.discard = not self.save_note() and messagebox.askyesno(
             "저장 안 된 메모", f"아래 메모를 저장하지 못했어요. 지금 닫으면 사라져요.\n\n{self._draft_words()}\n\n메모를 버리고 닫을까요?",
             default="no", icon="warning", parent=self.page)
@@ -640,13 +640,3 @@ class RunTat:
 def build_panel(parent, project, tool):
     return RunTat(parent, project)
 
-
-if __name__ == "__main__":
-    from suite.core import Project, load_context
-    root = tk.Tk()
-    root.title("Run · TAT 현황")
-    root.geometry("1080x720")
-    theme.apply(root)
-    app = build_panel(root, Project(load_context()["project_dir"]), None)
-    root.protocol("WM_DELETE_WINDOW", lambda: app.may_close() and (app.close_panel(), root.destroy()))
-    root.mainloop()

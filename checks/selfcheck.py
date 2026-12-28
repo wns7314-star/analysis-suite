@@ -1298,7 +1298,7 @@ class Acceptance(unittest.TestCase):
             self.assertEqual(post('history'),[])
 
 
-from test_comparison import ComparisonMath, OverlayComparison, OverlayPairRules, MeasureOnTheLeft236, ScaleBarTyped236, ResultTableFits236
+from test_comparison import ComparisonMath, OverlayComparison, OverlayPairRules, MeasureOnTheLeft236, ScaleBarTyped236, ResultTableFits236, PairView277
 from test_metrology import MetrologyGeometry, MetrologyWorkflow, GreenMarkerCalibration, SourceProtection
 from test_data_accuracy import (SameNameImages, EDSColumnsAndReports, SixteenBitImages,
                                 OutputsKeepEarlierFiles, StandaloneOCRExcel,
@@ -1310,7 +1310,8 @@ from test_pc_bugfixes import ExcelColumns, DecimalPoint, SaveWhere, HistoryOpens
 from test_tool_restructure import MenuRestructure, TagRules, ReviewScreenTags, TagsSavedAndRestored, PairScreenTidy, \
     ComparisonTable, ComparisonScreen, ReviewListFits, \
     CriteriaJudgement, CriteriaMemory, CriteriaScreen, ComparisonExcel, ComparisonRecord, RecordFollowsTheExcel, HubComparisonTable, OnePageSummary, OnePageMemos, OnePageButton, ReportTableSection, RegionRules, RegionEdge, RegionScreen, RegionGuide, SideBySideFont, CleanupStage8
-from test_runtat import RunTatWords, RunTatStorage, RunTatPaste, RunTatReport, RunTatScreen, RunTatInTheHub  # noqa: E402
+from test_runtat import RunTatWords, RunTatStorage, RunTatPaste, RunTatReport, RunTatScreen, RunTatProgram  # noqa: E402
+from test_preview_zoom import PreviewZoom277  # noqa: E402
 from test_user_flow import CaseResults, HubFlow, NoReferenceCycles, Warmup
 
 if __name__=='__main__':

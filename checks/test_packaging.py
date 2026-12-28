@@ -71,7 +71,7 @@ class FinalZip(unittest.TestCase):
             summary = b.verify_zip(self.package(Path(d)))
             self.assertEqual(summary["declared"], len(ship))
             self.assertEqual(len(summary["sha256"]), 64)
-        for missing in (web, "runtime/python312.dll", "AnalysisSuite.exe", "runtime/pythonw.exe"):
+        for missing in (web, "runtime/python312.dll", "AnalysisSuite.exe", "RunTAT.exe", "runtime/pythonw.exe"):
             with self.subTest(missing), tempfile.TemporaryDirectory() as d:
                 with self.assertRaises(b.PackagingError) as caught:
                     b.verify_zip(self.package(Path(d), drop=[missing]))

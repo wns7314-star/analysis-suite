@@ -25,7 +25,7 @@ LAUNCHER_HASH = "7a319ffaba23a017d7b1e18ba726ba6c54c53d6446db55f92af53c279894f8a
 # the way 'git ls-files' quotes non-ASCII names ("\354\230..."), a file the rules do not place, a shipped-folder
 # file missing from the list, or a REQUIRED file missing anywhere stops the build with the file and the reason.
 SHIP_DIRS = ("modules/", "checks/", "suite/")
-SHIP_FILES = {"start.py", "run_module.py", "CHECK_WINDOWS.cmd", "시작하기.html", "모듈_추가.md"}
+SHIP_FILES = {"start.py", "start_runtat.py", "run_module.py", "CHECK_WINDOWS.cmd", "시작하기.html", "모듈_추가.md"}
 EXCLUDE = {
     ".gitattributes": "저장소 설정", ".gitignore": "저장소 설정", "README.md": "저장소 안내 (배포본은 시작하기.html)",
     "BUILD_WINDOWS.cmd": "빌드용", "SOURCE_FILES.txt": "빌드 입력 목록", "requirements.txt": "빌드용 (패키지는 runtime에 설치)",
@@ -35,7 +35,7 @@ EXCLUDE_DIRS = {"tools/": "빌드 도구 (고지문은 runtime에 따로 복사)
 REQUIRED = (
     "시작하기.html", "모듈_추가.md", "modules/ocr/README_사용방법.md",
     "modules/ocr/examples/정상불량_비교표_예제.json",
-    "start.py", "run_module.py", "suite/ui.py", "suite/safe_output.py", "checks/selfcheck.py",
+    "start.py", "start_runtat.py", "run_module.py", "modules/runtat/app.py", "suite/ui.py", "suite/safe_output.py", "checks/selfcheck.py",
 )
 
 
@@ -93,7 +93,7 @@ def verify_package(output, root=ROOT, ship=None):
 
 
 RUNTIME_REQUIRED = (
-    "AnalysisSuite.exe", "runtime/python.exe", "runtime/pythonw.exe", "runtime/python312.dll",
+    "AnalysisSuite.exe", "RunTAT.exe", "runtime/python.exe", "runtime/pythonw.exe", "runtime/python312.dll",
     "runtime/python312.zip", "runtime/python312._pth", "runtime/_tkinter.pyd", "runtime/tcl86t.dll",
     "runtime/tk86t.dll", "checks/release_files.json",
 )
@@ -185,13 +185,11 @@ def write_launcher(output, cache):
         stub = wheel.read("pip/_vendor/distlib/w64.exe")
     if hashlib.sha256(stub).hexdigest() != LAUNCHER_HASH:
         raise ValueError("Invalid launcher stub SHA-256")
-    payload = io.BytesIO()
-    with ZipFile(payload, "w") as archive:
-        archive.writestr(ZipInfo("__main__.py"), (ROOT / "tools/launcher_main.py").read_bytes(),
-                         compress_type=ZIP_DEFLATED)
-    (output / "AnalysisSuite.exe").write_bytes(
-        stub + b"#!<launcher_dir>\\runtime\\pythonw.exe\n" + payload.getvalue()
-    )
+    for name, main in (("AnalysisSuite.exe", "launcher_main.py"), ("RunTAT.exe", "launcher_runtat.py")):
+        payload = io.BytesIO()
+        with ZipFile(payload, "w") as archive:
+            archive.writestr(ZipInfo("__main__.py"), (ROOT / "tools" / main).read_bytes(), compress_type=ZIP_DEFLATED)
+        (output / name).write_bytes(stub + b"#!<launcher_dir>\\runtime\\pythonw.exe\n" + payload.getvalue())
 
 
 def build(destination, embed):
@@ -236,7 +234,8 @@ def build(destination, embed):
         compiled = subprocess.run(
             [str(runtime / "python.exe"), "-m", "compileall", "-q", "-j", "0",
              "--invalidation-mode", "unchecked-hash", str(packages), str(output / "suite"),
-             str(output / "modules"), str(output / "checks"), str(output / "start.py"), str(output / "run_module.py")],
+             str(output / "modules"), str(output / "checks"), str(output / "start.py"),
+             str(output / "start_runtat.py"), str(output / "run_module.py")],
             cwd=output)
         if compiled.returncode:
             print("compileall: some files could not be compiled (they are compiled on first use instead)")

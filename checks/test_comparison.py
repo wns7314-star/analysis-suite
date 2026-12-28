@@ -8,6 +8,7 @@ import tkinter as tk
 import unittest
 from pathlib import Path
 from unittest.mock import patch
+import numpy as np
 from PIL import Image
 import os
 os.environ.setdefault('ANALYSIS_PRELAUNCH','0')  # hubs in checks start EDS only when a check asks for it
@@ -184,8 +185,7 @@ class OverlayComparison(unittest.TestCase):
                 self.assertAlmostEqual(p.offset[0],-12,delta=1.5)
                 self.assertIn('직접 측정 기록의 축척',p.info['a'].get())
                 def click(side,point):
-                    q=point if side=='a' else p.b_to_a(point)
-                    x,y=p.to_screen(q);p.click(side,x,y);root.update()
+                    x,y=p.to_screen(point,side);p.click(side,x,y);root.update()
                 p.axis.set('세로')
                 click('a',(180,70));click('a',(180,150))
                 self.assertIn('이제 B에서',p.status.get())
@@ -248,7 +248,7 @@ class PairScreen(unittest.TestCase):
     def click(self,side,point):
         """A click on the left picture itself (its own canvas), at an image point of that side."""
         p=self.p
-        x,y=p.to_screen(point if side=='a' else p.b_to_a(point))
+        x,y=p.to_screen(point,side)
         p.click(side,x,y);self.root.update()
 
     def bar(self,side,ends,value,unit,answer=None):
@@ -979,8 +979,7 @@ class OverlayPairRules(unittest.TestCase):
                 p=app.pair
                 p.a.scale=p.b.scale=None
                 def click(side,point):
-                    q=point if side=='a' else p.b_to_a(point)
-                    x,y=p.to_screen(q);p.click(side,x,y);root.update()
+                    x,y=p.to_screen(point,side);p.click(side,x,y);root.update()
                 p.axis.set('가로');click('a',(10,10));click('a',(40,10))
                 p.axis.set('세로');click('b',(10,10));click('b',(10,30))
                 values=p.table.item('1','values')
@@ -1010,3 +1009,98 @@ class OverlayPairRules(unittest.TestCase):
             except tk.TclError:pass
 
 
+class PairView277(PairScreen):
+    """#277-1 실사용: B가 가운데·전체로 보임, 휠 한 칸은 조금씩, 겹친 보기는 가운데에 여백 없이."""
+
+    def corners(self,side,view=None):
+        """The picture's (left, top, right, bottom) on its canvas, and the canvas size."""
+        p=self.p;image=(p.b if side=='b' else p.a).image
+        return (*p.to_screen((0,0),view or side),*p.to_screen(image.size,view or side)),p.views[view or side].size()
+
+    def check_whole_and_centred(self,side,view=None):
+        (l,t,r,b),(w,h)=self.corners(side,view)
+        self.assertGreaterEqual(min(l,t),-1);self.assertLessEqual(r,w+1);self.assertLessEqual(b,h+1)
+        self.assertAlmostEqual(l,w-r,delta=1);self.assertAlmostEqual(t,h-b,delta=1)
+        self.assertTrue(abs(r-l-w)<=1 or abs(b-t-h)<=1)                  # as large as fits
+
+    def test_b_is_whole_and_centred_however_far_it_is_moved(self):
+        p=self.p
+        self.check_whole_and_centred('a');self.check_whole_and_centred('b')
+        p.nudge(300,260);self.settle()
+        self.check_whole_and_centred('b')
+        shown=np.asarray(p.views['b'].last_image).astype(int)            # really drawn: the footer at the bottom of B
+        (l,t,r,b),_=self.corners('b')
+        want=np.asarray(p.b.image.resize((round(r-l),round(b-t)))).astype(int)
+        got=shown[round(t):round(t)+want.shape[0],round(l):round(l)+want.shape[1]]
+        self.assertLess(np.abs(got-want[:got.shape[0],:got.shape[1]]).mean(),8)
+
+    def test_a_click_on_b_is_still_that_place_of_b(self):
+        p=self.p
+        p.nudge(300,260)
+        p.zoom_at(1.7,40,60,'b')
+        for q in ((112,105),(272,105)):self.click('b',q)
+        for got,want in zip(p.rows[0].b,((112,105),(272,105))):
+            self.assertAlmostEqual(got[0],want[0]);self.assertAlmostEqual(got[1],want[1])
+
+    def test_one_notch_is_small_and_the_first_size_comes_back(self):
+        from types import SimpleNamespace
+        import pair_panel
+        p=self.p;first=p.tf['stage']['zoom'];first_b=p.tf['b']['zoom']
+        self.assertLessEqual(pair_panel.WHEEL_STEP,1.12)
+        c=p.views['b'].canvas
+        c.event_generate('<Button-4>',x=50,y=60) if c.tk.call('tk','windowingsystem')=='x11' else c.event_generate('<MouseWheel>',delta=120,x=50,y=60)
+        self.settle()
+        self.assertAlmostEqual(p.tf['b']['zoom']/first_b,pair_panel.WHEEL_STEP,places=6)
+        self.assertAlmostEqual(p.tf['stage']['zoom']/first,pair_panel.WHEEL_STEP,places=6)   # A follows
+        for _ in range(4):p.zoom_at(1.1,200,30,'a')
+        for _ in range(5):p.zoom_at(1/1.1,20,80,'a')                    # back by the wheel, pointer elsewhere
+        self.check_whole_and_centred('a');self.check_whole_and_centred('b')
+        p.zoom_at(1/1.1,20,80,'a');p.zoom_at(1.13,20,80,'a')             # from the smaller side it stops there too
+        self.assertAlmostEqual(p.tf['stage']['zoom'],first)
+        p.zoom_at(3,20,80,'a');p.fit();self.check_whole_and_centred('b')
+
+    def test_both_zoom_around_the_same_place_of_the_sample(self):
+        p=self.p
+        place=(180,120);at=p.to_screen(place,'a');mate=p.to_screen(p.a_to_b(place),'b')
+        for _ in range(12):p.zoom_at(1.1,*at,'a')
+        for got,want in ((p.to_screen(place,'a'),at),(p.to_screen(p.a_to_b(place),'b'),mate)):
+            self.assertAlmostEqual(got[0],want[0],places=3);self.assertAlmostEqual(got[1],want[1],places=3)
+
+    def test_overlaid_views_start_centred_and_fill_the_canvas(self):
+        p=self.p
+        for size in ('1320x850','1000x650'):
+            self.size(size)
+            p.mode.set('나란히');p.mode_changed();self.settle()
+            share=p.body.sashpos(0)/p.body.winfo_width()
+            for mode in ('겹쳐 보기','밀어 보기','차이 강조'):
+                with self.subTest(size=size,mode=mode):
+                    p.zoom_at(1.9,10,10,p.active_views()[0]);p.pan_start(0,0);p.pan_move(-70,-40)   # left where the user had it
+                    p.mode.set(mode);p.mode_changed();self.settle()
+                    self.check_whole_and_centred('a','o')
+                    (l,_t,r,_b),(w,_h)=self.corners('a','o')
+                    self.assertLessEqual(w-(r-l),4)                      # no empty band beside the picture
+            p.mode.set('나란히');p.mode_changed();self.settle()
+            self.assertAlmostEqual(p.body.sashpos(0)/p.body.winfo_width(),share,delta=.01)
+            self.check_whole_and_centred('b')
+
+    def test_a_narrow_picture_leaves_no_band_beside_it_either(self):
+        p=self.p
+        narrow=Path(self.tmp.name)/'narrow.png'
+        with Image.open(self.a_path) as im:im.crop((0,0,round(im.height*.8),im.height)).save(narrow)
+        p.load('a',narrow);p.mode.set('겹쳐 보기');p.mode_changed();self.settle()
+        self.check_whole_and_centred('a','o')
+        (l,_t,r,_b),(w,_h)=self.corners('a','o')
+        self.assertLessEqual(w-(r-l),4)
+
+    def test_the_outline_on_b_sits_on_b(self):
+        """The region outline is worked out on A's grid; on B it is drawn where B shows that place."""
+        p=self.p
+        p.nudge(60,40);p.region_on.set(True);p.region_changed();self.settle()
+        outline=p.region().outline;box=outline.convert('L').point(lambda v:255 if v>40 else 0).getbbox()
+        self.assertIsNotNone(box)
+        pic=np.asarray(p.views['b'].last_image).astype(int)
+        ys,xs=np.nonzero((pic[...,0]>200)&(pic[...,1]<80)&(pic[...,2]<80))
+        l,t=p.to_screen(p.a_to_b(box[:2]),'b');r,b=p.to_screen(p.a_to_b(box[2:]),'b')
+        w,h=p.views['b'].size()
+        for got,want in ((xs.min(),max(l,0)),(ys.min(),max(t,0)),(xs.max(),min(r,w)),(ys.max(),min(b,h))):
+            self.assertAlmostEqual(got,want,delta=4)

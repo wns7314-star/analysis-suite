@@ -53,8 +53,8 @@ class MenuRestructure(unittest.TestCase):
         tools, errors = discover()
         self.assertEqual(errors, [])
         shown = [t.id for t in tools if not t.hidden]
-        # Run · TAT 현황(작업방 #226)은 분석 단계가 아닌 독립 도구: 메뉴 맨 끝에만 있고 단계 카드 · 결론 순서에는 없음
-        self.assertEqual(shown, ["comparison", "ocr", "eds", "metrology", "image", "runtat"])
+        # Run · TAT 현황은 별도 프로그램(RunTAT.exe, 작업방 #277): 메뉴에 없고, 전에 저장한 결과의 이름만 읽힘
+        self.assertEqual(shown, ["comparison", "ocr", "eds", "metrology", "image"])
         titles = {t.id: t.title for t in tools}
         self.assertEqual(titles["comparison"], "두 장 겹쳐 비교")
         comparison = next(t for t in tools if t.id == "comparison")

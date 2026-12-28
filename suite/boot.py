@@ -75,16 +75,20 @@ def launch():
             Hub(root)
             root.mainloop()
     except Exception:
-        message=traceback.format_exc()
-        folder=user_dir()
-        folder.mkdir(parents=True,exist_ok=True)
-        log=folder/'startup_error.txt'
-        log.write_text(message,encoding='utf-8')
-        if '--check-launcher' in sys.argv or '--check-examples' in sys.argv:
-            raise
-        if os.name=='nt':
-            import ctypes
-            ctypes.windll.user32.MessageBoxW(None,'통합 프로그램 시작 오류\n'+str(log),'분석 결과 통합 시스템',16)
-        else:
-            raise
+        startup_failed('통합 프로그램 시작 오류','분석 결과 통합 시스템')
+
+
+def startup_failed(what,title):
+    message=traceback.format_exc()
+    folder=user_dir()
+    folder.mkdir(parents=True,exist_ok=True)
+    log=folder/'startup_error.txt'
+    log.write_text(message,encoding='utf-8')
+    if any(a.startswith('--check') for a in sys.argv):
+        raise
+    if os.name=='nt':
+        import ctypes
+        ctypes.windll.user32.MessageBoxW(None,what+'\n'+str(log),title,16)
+    else:
+        raise
 

@@ -86,6 +86,12 @@ jobs:
           if ($q.ExitCode -ne 0) { exit $q.ExitCode }
           Get-Content $lo -Encoding utf8
           Write-Output "LAUNCHER_FROM_ZIP ok"
+          $ro = Join-Path $env:RUNNER_TEMP "runtat.json"
+          $w = Start-Process -FilePath (Join-Path $app "RunTAT.exe") -ArgumentList @("--check", $ro) -Wait -PassThru
+          if ($w.ExitCode -ne 0) { exit $w.ExitCode }
+          $rt = Get-Content $ro -Encoding utf8 | ConvertFrom-Json
+          if ($rt.lots -ne 22 -or $rt.first -ne "GK007") { throw "RunTAT.exe: example shows $($rt.lots) LOTs, first $($rt.first)" }
+          Write-Output "RUNTAT_FROM_ZIP ok · $($rt.lots) LOTs · first $($rt.first)"
           if ((Get-FileHash -Algorithm SHA256 $zip).Hash.ToLower() -ne $sha) { throw "the ZIP changed after it was checked" }
 
       - name: Upload the very ZIP that was checked (with its SHA-256)

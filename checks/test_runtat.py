@@ -985,39 +985,79 @@ class RunTatScreen(Base):
             self.panel.parse_ref("12/18")
 
 
-class RunTatInTheHub(Base):
-    def test_menu_opens_it_and_reset_keeps_the_notes(self):
+class RunTatProgram(Base):
+    """분석 워크스페이스와 별개 프로그램 (작업방 #277)."""
+
+    def user(self):
+        return patch.dict(os.environ, {"LOCALAPPDATA": str(self.dir / "사용자"), "ANALYSIS_PRELAUNCH": "0"})
+
+    def test_the_workspace_no_longer_offers_it_but_names_its_old_results(self):
         import tkinter as tk
         from suite.core import Project
         from suite.ui import Hub
-        with patch.dict(os.environ, {"LOCALAPPDATA": str(self.dir / "사용자"), "ANALYSIS_PRELAUNCH": "0"}):
+        with self.user():
+            case = Project.create(self.dir / "작업", "가짜 건")
+            (case.output_dir("runtat") / "보고.png").write_bytes(b"x")
             root = tk.Tk()
             try:
                 hub = Hub(root, self.dir / "작업")
-                case = Project.create(self.dir / "작업", "가짜 건")
-                hub.reload_projects(case.id)
                 root.update()
+                self.assertFalse(hub.tool_tree.exists("runtat"))
                 hub.open_in_tool("runtat")
-                app = hub.active.app
-                self.assertEqual(app.store.root, self.dir / "사용자" / "AnalysisSuite" / "runtat")
-                app.store.notes.set("GK007", "FM-D1", "남는 메모")
-                app.store.notes.keep("GK006", "FM-D1", "막힌 메모")
-                with blocked(), patch("suite.ui.messagebox.askyesno", return_value=True), patch.object(type(app), "may_close", return_value=False) as asked:
-                    hub.reset_tools()
-                    self.assertIn("초기화 대기", hub.status.get())
-                    hub.tool_action()
-                    hub.request_close()                           # 버리겠다고 답하지 않으면 도구도 허브도 닫지 않음
-                    self.assertEqual(asked.call_count, 2)
-                    self.assertFalse(app.closed or hub.closing)
-                with patch("suite.ui.messagebox.askyesno", return_value=True):
-                    hub.reset_tools()
-                root.update()
-                self.assertTrue(app.closed)
-                self.assertEqual(S.Store(app.store.root).notes.get("GK007", "FM-D1"), "남는 메모")
+                self.assertIsNone(hub.active)
+                rows = [hub.result_tree.item(i, "values") for i in hub.result_tree.get_children()]
+                self.assertEqual([r[1] for r in rows], ["Run · TAT 현황"])
             finally:
                 root.destroy()
-                hub = app = None
+                hub = None
                 gc.collect()
+
+    def test_it_runs_alone_with_the_notes_kept_from_the_workspace(self):
+        import tkinter as tk
+        import app as program
+        with self.user():
+            S.Store(self.dir / "사용자" / "AnalysisSuite" / "runtat").notes.set("GK007", "FM-D1", "남는 메모")
+            root = tk.Tk()
+            try:
+                p = program.Program(root, program.Folder(self.dir / "문서"))
+                p.app.begin(L.Source("파일", self.book()), REF)
+                end = time.monotonic() + 20
+                while not p.app.view and time.monotonic() < end:
+                    root.update()
+                    time.sleep(.01)
+                self.assertEqual(p.app.selected().lot.lot, "GK007")
+                self.assertEqual(p.app.note.get("1.0", "end-1c"), "남는 메모")
+                with patch("webbrowser.open"):
+                    self.assertEqual(p.app.open_original().parent, self.dir / "문서")
+                p.show_guide()
+                root.update()
+                self.assertIn("표 가져오기", p.guide.winfo_children()[0].body.get("1.0", "end"))
+                p.app.store.notes.keep("GK006", "FM-D1", "막힌 메모")
+                with blocked(), patch("tkinter.messagebox.askyesno", return_value=False) as asked:
+                    self.assertFalse(p.close())                   # 버리겠다고 답하지 않으면 닫지 않음
+                    self.assertEqual(asked.call_count, 1)
+                self.assertFalse(p.app.closed)
+                self.assertTrue(p.close())                        # 저장되면 묻지 않고 닫음
+            finally:
+                try:
+                    root.destroy()
+                except tk.TclError:
+                    pass
+                p = None
+                gc.collect()
+            self.assertEqual(S.Store(self.dir / "사용자" / "AnalysisSuite" / "runtat").notes.get("GK006", "FM-D1"), "막힌 메모")
+
+    def test_the_start_file_opens_the_example_by_itself(self):
+        import json
+        import subprocess
+        out = self.dir / "확인.json"
+        with self.user():
+            done = subprocess.run([sys.executable, "-X", "utf8", str(ROOT / "start_runtat.py"), "--check", str(out)],
+                                  cwd=self.dir, capture_output=True, text=True, encoding="utf-8", timeout=90)
+        self.assertEqual(done.returncode, 0, done.stderr)
+        found = json.loads(out.read_text("utf-8"))
+        self.assertEqual((found["lots"], found["first"]), (22, "GK007"))
+        self.assertFalse((self.dir / "사용자").exists())          # 확인은 이 PC의 메모 자리를 건드리지 않음
 
 
 if __name__ == "__main__":

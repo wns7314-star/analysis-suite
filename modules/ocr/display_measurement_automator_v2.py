@@ -213,6 +213,10 @@ class ReviewDialog:
         self.current_detection_index: int | None = None
         self._photo: ImageTk.PhotoImage | None = None
         self._preview_map = (1.0, 0.0, 0.0)
+        self._preview_zoom = 1.0            # 1 = the whole picture; the wheel changes it
+        self._preview_center = None         # image point in the middle of the preview (None: the picture's middle)
+        self._preview_image = None          # (path, picture): read once, not at every wheel notch
+        self._drag = None
         self._add_mode = False
         self.group_order = list(template.group_order) if template else []
         for result in self.results:
@@ -308,9 +312,20 @@ class ReviewDialog:
         right.rowconfigure(0, weight=1)
         preview_frame.grid(row=0, column=0, sticky="nsew")
         self.canvas = tk.Canvas(preview_frame, width=150, height=120, bg="#242424", highlightthickness=0)
+        zoom_line = ttk.Frame(preview_frame)
+        zoom_line.pack(side="bottom", fill="x", padx=6, pady=(3, 3))
+        self.zoom_var = tk.StringVar()
+        ttk.Button(zoom_line, text="전체 보기", command=self._preview_whole).pack(side="right")
+        ttk.Label(zoom_line, textvariable=self.zoom_var, foreground="#555555").pack(side="left")
         self.canvas.pack(fill="both", expand=True)
         self.canvas.bind("<Configure>", lambda _event: self._draw_preview())
-        self.canvas.bind("<Button-1>", self._canvas_click)
+        self.canvas.bind("<Button-1>", self._preview_press)
+        self.canvas.bind("<B1-Motion>", self._preview_drag)
+        self.canvas.bind("<ButtonPress-3>", self._preview_drag_start)
+        self.canvas.bind("<B3-Motion>", self._preview_drag)
+        self.canvas.bind("<MouseWheel>", lambda e: self._preview_wheel(e.delta / 120, e.x, e.y))
+        self.canvas.bind("<Button-4>", lambda e: self._preview_wheel(1, e.x, e.y))
+        self.canvas.bind("<Button-5>", lambda e: self._preview_wheel(-1, e.x, e.y))
 
         detail_frame = ttk.LabelFrame(right, text="현재 이미지 측정값")
         detail_frame.grid(row=1, column=0, sticky="ew", pady=(7, 0))
@@ -678,6 +693,8 @@ class ReviewDialog:
         return None
 
     def _show_result(self, index: int) -> None:
+        if index != self.current_result_index:
+            self._preview_zoom, self._preview_center = 1.0, None      # another picture starts whole
         self.current_result_index = index
         self.current_detection_index = None
         self._refresh_detection_tree()
@@ -686,7 +703,62 @@ class ReviewDialog:
     def _on_detection_select(self, _event: object = None) -> None:
         selection = self.detection_tree.selection()
         self.current_detection_index = int(selection[0]) if selection else None
+        self._keep_selected_in_view()
         self._draw_preview()
+
+    # ------------------------------------------------------------ preview zoom (쥬드님 #277)
+    ZOOM_STEP, ZOOM_MAX = 1.2, 20.0
+
+    def _preview_wheel(self, notches: float, x: float, y: float) -> None:
+        """Zoom around the pointer; never smaller than the whole picture."""
+        if self._preview_image is None:
+            return
+        scale, offset_x, offset_y = self._preview_map
+        zoom = min(self.ZOOM_MAX, max(1.0, self._preview_zoom * self.ZOOM_STEP ** notches))
+        after = scale * zoom / self._preview_zoom
+        width, height = self._preview_size()
+        self._preview_center = ((x - offset_x) / scale + (width / 2 - x) / after,
+                                (y - offset_y) / scale + (height / 2 - y) / after)
+        self._preview_zoom = zoom
+        self._draw_preview()
+
+    def _preview_whole(self) -> None:
+        self._preview_zoom, self._preview_center = 1.0, None
+        self._draw_preview()
+
+    def _preview_size(self) -> tuple[int, int]:
+        return max(100, self.canvas.winfo_width()), max(100, self.canvas.winfo_height())
+
+    def _preview_press(self, event: tk.Event) -> None:
+        self._drag = None
+        self._canvas_click(event)
+        self._preview_drag_start(event)
+
+    def _preview_drag_start(self, event: tk.Event) -> None:
+        self._drag = (event.x, event.y, self._preview_map, False)
+
+    def _preview_drag(self, event: tk.Event) -> None:
+        """Moves the zoomed picture; a hand that trembles while clicking (under 4 px) moves nothing."""
+        if self._drag is None or self._preview_zoom <= 1.0:
+            return
+        x, y, (scale, offset_x, offset_y), moving = self._drag
+        if not moving and max(abs(event.x - x), abs(event.y - y)) < 4:
+            return
+        self._drag = (x, y, (scale, offset_x, offset_y), True)
+        width, height = self._preview_size()
+        self._preview_center = ((width / 2 - offset_x - event.x + x) / scale, (height / 2 - offset_y - event.y + y) / scale)
+        self._draw_preview()
+
+    def _keep_selected_in_view(self) -> None:
+        """While zoomed, a value picked in the list comes to the middle when it is outside the preview."""
+        detection = self._current_detection()
+        if detection is None or self._preview_zoom <= 1.0:
+            return
+        scale, offset_x, offset_y = self._preview_map
+        width, height = self._preview_size()
+        box = detection.box
+        if not (0 <= offset_x + box.cx * scale <= width and 0 <= offset_y + box.cy * scale <= height):
+            self._preview_center = (box.cx, box.cy)
 
     def _draw_preview(self) -> None:
         self.canvas.delete("all")
@@ -700,23 +772,34 @@ class ReviewDialog:
                 text=result.error if result else "이미지 없음",
             )
             return
-        try:
-            with Image.open(result.path) as source:
-                image = ImageOps.exif_transpose(source).convert("RGB")
-        except Exception as exc:
-            self.canvas.create_text(20, 20, anchor="nw", fill="white", text=str(exc))
-            return
-        canvas_w = max(100, self.canvas.winfo_width())
-        canvas_h = max(100, self.canvas.winfo_height())
-        scale = min(canvas_w / image.width, canvas_h / image.height)
-        draw_w = max(1, round(image.width * scale))
-        draw_h = max(1, round(image.height * scale))
-        preview = image.resize((draw_w, draw_h), Image.Resampling.LANCZOS)
-        self._photo = ImageTk.PhotoImage(preview)
-        offset_x = (canvas_w - draw_w) / 2
-        offset_y = (canvas_h - draw_h) / 2
+        if self._preview_image is None or self._preview_image[0] != result.path:
+            self._preview_image = None
+            try:
+                with Image.open(result.path) as source:
+                    self._preview_image = (result.path, ImageOps.exif_transpose(source).convert("RGB"))
+            except Exception as exc:
+                self.canvas.create_text(20, 20, anchor="nw", fill="white", text=str(exc))
+                return
+        image = self._preview_image[1]
+        canvas_w, canvas_h = self._preview_size()
+        scale = min(canvas_w / image.width, canvas_h / image.height) * self._preview_zoom
+        # the middle of the preview is always a place on the picture: it cannot be moved out of sight
+        center = self._preview_center or (image.width / 2, image.height / 2)
+        center = min(max(center[0], 0), image.width), min(max(center[1], 0), image.height)
+        if self._preview_zoom <= 1.0:
+            center = image.width / 2, image.height / 2
+        offset_x, offset_y = canvas_w / 2 - center[0] * scale, canvas_h / 2 - center[1] * scale
         self._preview_map = (scale, offset_x, offset_y)
-        self.canvas.create_image(offset_x, offset_y, image=self._photo, anchor="nw")
+        self._preview_center = center
+        # only the part in view is enlarged, so a large picture stays quick at any zoom
+        left, top = max(0.0, -offset_x / scale), max(0.0, -offset_y / scale)
+        right = min(float(image.width), (canvas_w - offset_x) / scale)
+        bottom = min(float(image.height), (canvas_h - offset_y) / scale)
+        preview = image.resize((max(1, round((right - left) * scale)), max(1, round((bottom - top) * scale))),
+                               Image.Resampling.LANCZOS, box=(left, top, right, bottom))
+        self._photo = ImageTk.PhotoImage(preview)
+        self.zoom_var.set(f"휠: 확대·축소 · 끌기: 이동 · {self._preview_zoom * 100:.0f}%")
+        self.canvas.create_image(max(0.0, offset_x), max(0.0, offset_y), image=self._photo, anchor="nw")
         for index, detection in enumerate(result.detections):
             x1 = offset_x + detection.box.x * scale
             y1 = offset_y + detection.box.y * scale
