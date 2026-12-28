@@ -37,6 +37,7 @@ from measurement_ocr_v2 import (
     mark_duplicate_point_names,
     measurement_group_label,
     move_detection_within_group,
+    switch_use,
     order_result_by_groups,
     order_result_by_template,
     save_template,
@@ -837,7 +838,7 @@ class ReviewDialog:
         if detection is None:
             messagebox.showinfo("선택 필요", "측정값 한 행을 선택하세요.", parent=self.window)
             return
-        detection.included = not detection.included
+        switch_use(self._current_result(), detection)
         self._apply_group_order(detection)
         self._refresh_detection_tree()
         self._refresh_image_tree()
@@ -872,7 +873,11 @@ class ReviewDialog:
         point_name, value, unit = dialog.result
         # confirming keeps the value in the column the user saw or chose — later saves do not place it again
         chosen = getattr(dialog, "column", current)
-        detection.user_column = next((key for key, label in choices if label == chosen), "")
+        kind, before = detection.group_key, detection.user_column
+        renamed = point_name != detection.point_name and current == detection.point_name
+        if chosen != current or not before:        # confirmed as it is: the choice made before stays
+            detection.user_column = next((key for key, label in choices if label == chosen), "")
+        freed = self._free_column(detection, chosen) if chosen not in (current, NEW_COLUMN, UNASSIGNED) else []
         detection.point_name = point_name
         detection.value_text = value
         detection.unit = unit if value else ""
@@ -881,9 +886,13 @@ class ReviewDialog:
         detection.source_mode = "manual_review"
         detection.review_required = not bool(value)
         detection.note = "사용자 확인/수정" if value else "사용자가 빈 값으로 유지"
-        detection.included = True
+        if not detection.included:
+            switch_use(self._current_result(), detection)
+        if chosen == current and (renamed or detection.group_key != kind):
+            detection.user_column = ""             # its column went by the old name or the old kind of unit
         mark_duplicate_point_names(self._current_result())
         self._apply_group_order(detection)
+        self._tell_column(detection, chosen, freed)
         if getattr(dialog, "apply_all", False) and chosen != UNASSIGNED:
             index = self.current_result_index
             j = next((n for n, d in enumerate(self.results[index].detections) if d is detection), None)
@@ -896,6 +905,35 @@ class ReviewDialog:
         self._refresh_image_tree()
         self._draw_preview()
         self._update_summary()
+
+    def _free_column(self, detection: MeasurementDetection, chosen: str) -> list[MeasurementDetection]:
+        """The newest choice wins: another value of this image that the user had put in that column gives it up and
+        asks for a check."""
+        freed = []
+        for other in self._current_result().detections:
+            if other is not detection and other.included and other.user_column \
+                    and other.user_column.rpartition("|")[2] == chosen:
+                other.user_column = ""
+                other.review_required = True
+                other.note = (other.note + "; " if other.note else "") + f"‘{chosen}’ 열을 다른 값에 넘김 · 열 확인 필요"
+                freed.append(other)
+        return freed
+
+    def _tell_column(self, detection: MeasurementDetection, chosen: str, freed) -> None:
+        """After [값 수정]: a new column keeps the number it got; a choice that did not work out is said."""
+        if not detection.user_column:
+            return
+        index = self.current_result_index
+        j = next(n for n, d in enumerate(self.results[index].detections) if d is detection)
+        now = excel_columns(self.results, self.template).get((index, j), "")
+        if detection.user_column == NEW_COLUMN and now not in ("", UNASSIGNED):
+            detection.user_column = f"{NEW_COLUMN}|{now}"
+        elif now and chosen not in (now, NEW_COLUMN):
+            self.hint_var.set(f"‘{chosen}’ 열에 넣지 못했습니다 (지금: {now}). [값 수정]에서 다른 열을 골라 주세요.")
+            return
+        if freed:
+            values = ", ".join(f"{d.value_text} {d.unit}".strip() for d in freed)
+            self.hint_var.set(f"‘{chosen}’ 열을 이 값으로 바꿨습니다. 그 열에 있던 {values}은(는) 열을 다시 확인해 주세요.")
 
     def _move_detection(self, direction: int) -> None:
         result = self._current_result()

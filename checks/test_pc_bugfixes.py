@@ -330,7 +330,9 @@ class ExcelColumns(unittest.TestCase):
             average = next(r for r in table if r and r[1] == "평균")
             averages = sorted(v for v in average[2:] if isinstance(v, (int, float)))
             self.assertNotIn(172.5, averages)
-            self.assertEqual(averages, [111, 222], (head, average))
+            # #284 (2026-12-28): B keeps 높이 1 while A is left out, together with C's 111 at the same place → (111+123)/2
+            # (before: B fell back to 열 미배정 and 111 stood alone)
+            self.assertEqual(averages, [117, 222], (head, average))
 
 
 class ReviewUX(unittest.TestCase):
@@ -822,6 +824,184 @@ class ColumnBatch149(unittest.TestCase):
     def test_review_screen_has_the_button(self):
         source = (Path(__file__).resolve().parent.parent / "modules/ocr/display_measurement_automator_v2.py").read_text("utf-8")
         self.assertTrue("현재 이미지 열 배정을 기준으로 설정" in source)
+
+
+class ColumnKept284(unittest.TestCase):
+    """작업방 #284 (쥬드님 실사용): 높이 3개 중 ‘높이 3’이 열 미배정이면 높이 3으로 바꿀 수 없고, 높이 3인 값도 확인만 하면
+    다시 열 미배정이 됨.  원인: 그 열을 처음 여는 이미지에서 확정하면 아직 없는 열이라며 미배정으로 돌리거나 번호가 바뀜."""
+
+    def shot(self, d, name, ys, x=500):
+        return result(picture(d / f"{name}.png", 40), [(100 * (n + 1) + 1, "nm", x, y) for n, y in enumerate(ys)])
+
+    def screen(self, results, steps, template=None):
+        """The real review screen.  steps: (image, value, column | None = as shown) for [값 수정] → 적용, or
+        (image, value, 'toggle') for [값 사용 전환].  Returns (the reviewed results, what the list showed after each
+        step for that value: (Excel 열, 상태), the hint)."""
+        import tkinter as tk
+        import display_measurement_automator_v2 as ui
+        from unittest import mock
+        root = tk.Tk()
+        root.geometry("1320x850")
+        shown = []
+        try:
+            page = tk.Frame(root)
+            page.grid(sticky="nsew")
+            app = ui.ReviewDialog(page, results, template, on_accept=lambda _r: None)
+            root.update()
+            for i, j, column in steps:
+                app.image_tree.selection_set(str(i))
+                root.update()
+                value = str(100 * (j + 1) + 1)       # the list puts values set to 사용 안 함 last: found by value
+                row = next(n for n, x in enumerate(app.results[i].detections) if x.value_text == value)
+                app.detection_tree.selection_set(str(row))
+                root.update()
+
+                class Dialog:
+                    def __init__(self, parent, **kw):
+                        self.result = (kw["point_name"], kw["value"], kw["unit"])
+                        self.column = column or kw["column"]
+                        assert self.column in (*kw["columns"], ui.UNASSIGNED), (self.column, kw["columns"])
+
+                if column == "toggle":
+                    app._toggle_detection()
+                else:
+                    with mock.patch.object(ui, "MeasurementEditDialog", Dialog):
+                        app._edit_detection()
+                root.update()
+                row = next(n for n, x in enumerate(app.results[i].detections) if x.value_text == value)
+                shown.append((app.detection_tree.set(str(row), "excel"), app.detection_tree.set(str(row), "status")))
+            return app.results, shown, app.hint_var.get()
+        finally:
+            root.destroy()
+
+    def columns(self, results, i, template=None):
+        from measurement_ocr_v2 import excel_columns
+        where = excel_columns(results, template)
+        return [where[(i, j)] for j, _d in sorted(enumerate(results[i].detections), key=lambda p: p[1].numeric_value)]
+
+    H123 = ["높이 1", "높이 2", "높이 3"]
+
+    def test_confirming_as_shown_keeps_the_column(self):
+        """확인만 눌러도(열은 그대로) 상태는 정상, Excel 열은 그대로 — 한 장뿐일 때와, 기준 이미지에 높이가 2개뿐일 때."""
+        with tempfile.TemporaryDirectory() as d:
+            d = Path(d)
+            for others in ([], [self.shot(d, "A", (200, 400))]):
+                for order in ((2,), (1,), (0,), (2, 1, 0)):
+                    results = [*others, self.shot(d, "B", (200, 400, 600))]
+                    i = len(others)
+                    results[i].detections[2].review_required = True
+                    done, shown, _ = self.screen(results, [(i, j, None) for j in order])
+                    self.assertEqual(shown, [(self.H123[j], "정상") for j in order], (i, order))
+                    self.assertEqual(self.columns(done, i), self.H123, (i, order))
+
+    def test_an_unassigned_height_can_be_sent_to_height_3_and_stays(self):
+        """열 미배정 → ‘높이 3’ 선택 → 다시 확인 → 사용 전환 두 번 → 저장·재개봉: 모두 높이 3."""
+        from measurement_ocr_v2 import export_excel, UNASSIGNED
+        with tempfile.TemporaryDirectory() as d:
+            d = Path(d)
+            for name, ys in (("기준에 높이 2개", (200, 400)), ("기준에 높이 3개", (200, 400, 600))):
+                out = d / f"{name}.xlsx"
+                results = [self.shot(d, "A", ys), self.shot(d, "B", (200, 400, 600) if len(ys) == 2 else (200, 400, 800))]
+                if len(ys) == 2:                         # B's values sit elsewhere: none has a column
+                    results[1] = self.shot(d, "B", (600, 750, 900))
+                self.assertEqual(self.columns(results, 1)[2], UNASSIGNED, name)
+                done, shown, _ = self.screen(results, [(1, 2, "높이 3"), (1, 2, None), (1, 2, "toggle"), (1, 2, "toggle"),
+                                                       (1, 0, "높이 1"), (1, 1, "높이 2"), (1, 2, None)])
+                self.assertEqual([s for s, _ in shown], ["높이 3", "높이 3", shown[2][0], "높이 3", "높이 1", "높이 2",
+                                                         "높이 3"], name)
+                self.assertEqual(shown[-1][1], "정상")
+                export_excel(done, out)
+                heads, rows, _states = sheet_rows(out)
+                self.assertEqual([rows["B.png"][f"높이 {n} (nm)"] for n in (1, 2, 3)], [101, 201, 301], name)
+                self.assertNotIn(UNASSIGNED, heads, name)
+
+    def test_use_switched_off_and_on_puts_the_value_back(self):
+        """[값 사용 전환] 두 번: 확인하지 않은 값도 제 순서·제 열로 돌아옴 (수정 전: 맨 뒤로 가 높이 2와 3이 서로 바뀜)."""
+        with tempfile.TemporaryDirectory() as d:
+            for j in range(3):
+                done, shown, _ = self.screen([self.shot(Path(d), "A", (200, 400, 600))], [(0, j, "toggle")] * 2)
+                self.assertEqual((shown[1][0], self.columns(done, 0)), (self.H123[j], self.H123))
+
+    def test_a_value_switched_off_on_the_screen_keeps_its_place_for_the_batch(self):
+        """Dot #155를 실제 [값 사용 전환] 단추로: B의 212를 끄고 A 기준 일괄 적용 → 313은 높이 3 (수정 전: 화면이 끈 값을 맨
+        뒤로 보내 313이 높이 2로 저장)."""
+        from measurement_ocr_v2 import apply_column_like
+        with tempfile.TemporaryDirectory() as d:
+            d = Path(d)
+            results = [self.shot(d, "A", (200, 400, 600)), self.shot(d, "B", (600, 750, 900))]
+            done, _, _ = self.screen(results, [(1, 1, "toggle")])
+            apply_column_like(done, None, 0, range(3))
+            self.assertEqual(self.columns(done, 1), ["높이 1", "", "높이 3"])
+
+    def test_a_kept_number_does_not_follow_the_other_values(self):
+        """높이 3으로 확인한 값은 같은 이미지의 다른 값을 사용 안 함으로 바꿔도 높이 3."""
+        with tempfile.TemporaryDirectory() as d:
+            done, shown, _ = self.screen([self.shot(Path(d), "A", (200, 400, 600))], [(0, 2, None), (0, 0, "toggle")])
+            self.assertEqual(self.columns(done, 0)[2], "높이 3")
+
+    def test_close_heights_are_not_mixed_up(self):
+        """3 % 떨어진 두 높이: 높이 3을 확인해도 옆의 높이 2 열로 들어가지 않음."""
+        with tempfile.TemporaryDirectory() as d:
+            d = Path(d)
+            for order in ((2, 1, 0), (1, 2, 0), (2, 0, 1)):
+                results = [self.shot(d, "A", (200, 400, 430))]
+                self.assertEqual(self.columns(results, 0), self.H123)
+                done, shown, _ = self.screen(results, [(0, j, None) for j in order])
+                self.assertEqual([s for s, _ in shown], [self.H123[j] for j in order])
+                self.assertEqual(self.columns(done, 0), self.H123, order)
+
+    def test_a_close_neighbour_does_not_take_over_when_the_column_is_gone(self):
+        """B의 높이 3(430)을 정한 뒤 A의 430을 사용 안 함: B의 값은 높이 3 그대로 — 30 px 옆 A의 400(높이 2) 열로 가지 않음."""
+        with tempfile.TemporaryDirectory() as d:
+            d = Path(d)
+            results = [self.shot(d, "A", (200, 400, 430)), self.shot(d, "B", (200, 400, 430))]
+            done, _, _ = self.screen(results, [(1, 2, "높이 3"), (0, 2, "toggle")])
+            self.assertEqual(self.columns(done, 0)[:2], self.H123[:2])
+            self.assertEqual(self.columns(done, 1)[2], "높이 3")
+
+    def test_every_save_decides_afresh(self):
+        """미배정으로 저장된 뒤 기준 이미지를 빼면 다시 정해짐 — 이전 저장의 ‘열 미배정’ 사유·확인 필요가 남지 않음."""
+        from measurement_ocr_v2 import assign_export_columns
+        with tempfile.TemporaryDirectory() as d:
+            d = Path(d)
+            a, b = self.shot(d, "A", (200, 400, 600)), self.shot(d, "B", (600, 750, 900))
+            assign_export_columns([a, b], None)
+            self.assertTrue(all("열 미배정" in x.note and x.review_required for x in b.detections))
+            a.selected = False
+            assign_export_columns([a, b], None)
+            self.assertEqual([(x.note, x.review_required) for x in b.detections], [("", False)] * 3)
+
+    def test_confirming_one_value_of_a_moved_image_keeps_the_others(self):
+        """치수가 함께 이동한 이미지: 하나를 확인해도 나머지 값의 열이 풀리지 않고, 나머지는 여전히 확인 필요."""
+        from measurement_ocr_v2 import export_excel
+        with tempfile.TemporaryDirectory() as d:
+            d = Path(d)
+            results = [self.shot(d, "A", (200, 480)), self.shot(d, "B", (300, 580))]
+            self.assertEqual(self.columns(results, 1), self.H123[:2])
+            done, _, _ = self.screen(results, [(1, 0, None)])
+            self.assertEqual(self.columns(done, 1), self.H123[:2])
+            export_excel(done, d / "측정.xlsx")
+            _, _, states = sheet_rows(d / "측정.xlsx")
+            self.assertNotEqual(next(s for s in states if s["수치"] == 201 and s["행 ID"] == states[-1]["행 ID"])["상태"],
+                                "승인")
+
+    def test_the_newest_choice_takes_the_column_and_says_so(self):
+        """이미 다른 값에 정해 둔 열을 고르면 새로 고른 값이 갖고, 넘겨준 값은 확인 필요 + 안내."""
+        with tempfile.TemporaryDirectory() as d:
+            d = Path(d)
+            results = [self.shot(d, "A", (200, 400, 600)), self.shot(d, "B", (600, 750, 900))]
+            done, shown, hint = self.screen(results, [(1, 1, "높이 3"), (1, 2, "높이 3")])
+            self.assertEqual([s for s, _ in shown], ["높이 3", "높이 3"])
+            self.assertNotEqual(self.columns(done, 1)[1], "높이 3")
+            self.assertTrue(next(x for x in done[1].detections if x.value_text == "201").review_required)
+            self.assertIn("201", hint)
+
+    def test_a_named_value_confirmed_stays_in_its_named_column(self):
+        with tempfile.TemporaryDirectory() as d:
+            results = [self.shot(Path(d), "A", (200, 400, 600))]
+            results[0].detections[2].point_name = "CD1"
+            done, shown, _ = self.screen(results, [(0, 2, None)])
+            self.assertEqual(shown, [("CD1", "정상")])
 
 
 class WorkFolder149(unittest.TestCase):
