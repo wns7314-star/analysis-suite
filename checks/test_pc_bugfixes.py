@@ -1087,6 +1087,16 @@ os._exit(0)
                 self.assertEqual(r["before"], "")
                 self.assertIn("없습니다", r["after"])      # the next start says it at once
 
+    def test_a_document_system_view_folder_is_said_at_the_start(self):
+        """공유받은 PC의 실제 위치: …\\Documents\\DCTM\\view\\…\\AnalysisSuite."""
+        from unittest import mock
+        from suite import core
+        with tempfile.TemporaryDirectory() as t, mock.patch("tempfile.gettempdir", return_value=str(Path(t) / "temp")):
+            for place, said in (("DCTM/view/AnalysisSuite_v0.1/AnalysisSuite", True), ("dctm/View/AnalysisSuite", True),
+                                ("DCTM/보관/AnalysisSuite", False), ("view/AnalysisSuite", False)):
+                with self.subTest(place), mock.patch.object(core, "BASE", Path(t) / "Documents" / place):
+                    self.assertEqual("보기용 폴더" in core.start_problem(), said)
+
     def test_other_errors_keep_their_own_words(self):
         r = self.shared("case")
         self.assertEqual((r["said"], r["status"]), (["첫 줄\n둘째 줄"], "첫 줄"))

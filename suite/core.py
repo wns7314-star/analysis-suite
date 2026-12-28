@@ -66,11 +66,20 @@ def missing_program_files():
     return [n for n in listed if n.startswith(('modules/', 'suite/')) and not (BASE / n).is_file()]
 
 
+def view_folder(folder):
+    """True under …\\DCTM\\view: where the shared copy of #286 ran, and its panel.py was gone when the tool was opened."""
+    parts = [p.casefold() for p in Path(folder).parts]
+    return ('dctm', 'view') in zip(parts, parts[1:])
+
+
 def start_problem():
     """What would make tools fail later, said when the program starts (#286); '' when nothing is wrong."""
     missing = missing_program_files()
     if missing:
         return f'프로그램 파일 {len(missing)}개가 없습니다 (예: {missing[0]}).\n\n{UNPACK_HELP}'
+    if view_folder(BASE):
+        return ('프로그램이 문서관리 시스템의 보기용 폴더(DCTM\\view)에서 실행 중입니다. 이 폴더의 파일은 시스템이 정리할 수 있어, '
+                f'사용 중에 도구가 열리지 않을 수 있습니다.\n{BASE}\n\nZIP 파일을 문서 폴더 같은 다른 곳에 먼저 저장하세요. {UNPACK_HELP}')
     try:
         temporary = BASE.is_relative_to(Path(tempfile.gettempdir()).resolve())
     except (OSError, ValueError):
@@ -92,7 +101,7 @@ def open_problem(tool, exc):
     if not gone:
         return str(exc)
     return ('프로그램 파일이 없어졌습니다. 등록한 사진이나 분석 건 문제가 아닙니다.\n'
-            f'없는 파일: {gone[0]}\n\n압축을 풀지 않고 실행했거나, 프로그램 폴더가 옮겨짐·지워짐·연결 끊김(공유 폴더, USB) 상태일 때 생깁니다.\n'
+            f'없는 파일: {gone[0]}\n\n압축을 풀지 않았거나 문서관리 시스템의 보기용 폴더에서 실행했거나, 프로그램 폴더가 옮겨짐·지워짐·연결 끊김(공유 폴더, USB) 상태일 때 생깁니다.\n'
             f'프로그램을 닫고 {UNPACK_HELP}\n\n(오류 내용: {exc})')
 
 
