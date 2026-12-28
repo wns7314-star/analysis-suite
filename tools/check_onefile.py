@@ -96,9 +96,22 @@ def main(exe, product, work, runner=()):
         other.mkdir()
         (other / ".ready").write_text(other.name, "utf-8")
         os.utime(other / ".ready", (1_700_000_000 + n, 1_700_000_000 + n))
+    code, seconds = run(place(), "--prepare-only")
+    need(code == 0, f"다시 실행할 때 EXE와 프로그램 파일 전체 확인 ({seconds:.1f}초)")
+    # two whole versions as left by the EXE before #295 (no list of its own): one only used, one with work saved in it
+    used_only, with_work = programs / f"{10:012x}", programs / f"{11:012x}"
+    for other in (used_only, with_work):
+        shutil.copytree(folder, other)
+        (other / ".files").unlink()
+        os.utime(other / ".ready", (1_600_000_000, 1_600_000_000))
+    saved = with_work / "work" / "시료 1" / "측정.xlsx"
+    saved.parent.mkdir(parents=True)
+    saved.write_bytes(b"measured")
     code, seconds = run(place())
     need(code == 0, f"다시 실행 ({seconds:.1f}초 뒤 EXE는 끝나고 프로그램만 남음)")
     need([o.exists() for o in old] == [False, False, True], "이전 버전은 바로 앞 하나만 남김")
+    need(not used_only.exists(), "실제로 쓴 이전 버전도 작업이 없으면 정리함")
+    need(saved.read_bytes() == b"measured" and all((with_work / n).is_file() for n in listed), "작업이 저장된 이전 버전은 그대로 둠")
     shutil.rmtree(view)
     need(not view.exists(), "프로그램이 켜진 채 view 폴더의 EXE를 지울 수 있음")
     if os.name == "nt":
@@ -127,7 +140,14 @@ def main(exe, product, work, runner=()):
     code, seconds = run(place(), "--prepare-only")
     need(code == 0 and lost.read_bytes() == before, f"없어진 {lost.name}을 다시 채움 ({seconds:.1f}초)")
 
-    # 4. a download that was cut or changed never starts
+    lost.write_bytes(bytes([before[0] ^ 1]) + before[1:])          # damaged, the same length (Dot #295)
+    code, seconds = run(place(), "--prepare-only")
+    need(code == 0 and lost.read_bytes() == before, f"길이가 같은 채 손상된 {lost.name}을 다시 채움 ({seconds:.1f}초)")
+    out = work / "복구 뒤.json"
+    code, _ = run(folder / product.exe, check, out)
+    need(code == 0 and json.loads(out.read_text("utf-8"))["ok"], "복구한 뒤 도구 열기·예제 확인 통과")
+
+    # 4. a download that was cut or changed never starts — also where the program is ready
     whole = exe.stat().st_size
     for name, change in (("잘림", lambda f: f.truncate(whole - 1000)),
                          ("바뀜", lambda f: (f.seek(whole // 2), f.write(bytes(255 - b for b in f.read(1)) * 64)))):
@@ -138,6 +158,9 @@ def main(exe, product, work, runner=()):
         code, _ = run(file, check, work / "없어야 함.json", env=dict(env, LOCALAPPDATA=str(other)))
         said = (other / product.name / "실행_오류.txt").read_text("utf-8-sig")
         need(code == 1 and "다시 내려받아" in said and not (work / "없어야 함.json").exists(), f"{name} 파일은 실행하지 않고 알림")
+        code, _ = run(file, "--prepare-only")
+        need(code == 1 and "다시 내려받아" in (local / product.name / "실행_오류.txt").read_text("utf-8-sig"),
+             f"{name} 파일은 이미 준비된 PC에서도 실행하지 않음")
     shutil.rmtree(view)
     print("ONEFILE 통과 · " + product.name)
 

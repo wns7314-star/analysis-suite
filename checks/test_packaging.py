@@ -122,17 +122,184 @@ class OneFile(unittest.TestCase):
         with tempfile.TemporaryDirectory() as d:
             b, exe, archive = self.made(Path(d))
             whole = exe.read_bytes()
-            self.assertEqual(whole[:10] + archive.read_bytes(), whole[:-64])
+            self.assertEqual(whole[:10] + archive.read_bytes() + b.file_list(archive, b.RUNTAT), whole[:-64])
+            self.assertTrue(b.file_list(archive, b.RUNTAT).endswith(b"  RunTAT.exe\n"))
             for name, data in (("cut", whole[:-1]), ("changed", whole[:500] + bytes([whole[500] ^ 1]) + whole[501:]),
-                               ("short", whole[:20])):
+                               ("starter", b"X" + whole[1:]), ("short", whole[:20])):
                 with self.subTest(name):
                     exe.write_bytes(data)
                     with self.assertRaises(b.PackagingError):
-                        b.verify_onefile(exe, archive)
+                        b.verify_onefile(exe, archive, b.RUNTAT)
 
     def test_the_people_get_the_name_the_program_tells_them(self):
         from suite.core import SHARED_EXE
         self.assertIn(SHARED_EXE, (BASE / "시작하기.html").read_text("utf-8"))
+
+
+def compiler():
+    """The C# compiler of Windows itself; mono's elsewhere, when it is there."""
+    import os
+    import shutil
+    if os.name == "nt":
+        return Path(os.environ["WINDIR"]) / "Microsoft.NET/Framework64/v4.0.30319/csc.exe"
+    return shutil.which("mcs") if shutil.which("mono") else None
+
+
+@unittest.skipUnless(compiler(), "C# 컴파일러 없음")
+class Starter295(unittest.TestCase):
+    """Dot #295: the real starter (tools/onefile_main.cs) with a small program inside.  A copy that is damaged without a
+    change of length is put back, a changed EXE is refused also when the copy is ready, and updating never removes work."""
+
+    @classmethod
+    def setUpClass(cls):
+        import subprocess
+        import tempfile
+        import build_windows as b
+        cls.b, cls.tmp = b, tempfile.TemporaryDirectory()
+        cls.dir = Path(cls.tmp.name).resolve()
+        cls.starter, program = cls.dir / "starter.exe", cls.dir / "program.exe"
+        b.compile_starter(b.RUNTAT, cls.starter, compiler())
+        source = cls.dir / "p.cs"
+        source.write_text("class P { static int Main() { return 0; } }", "ascii")
+        subprocess.run([str(compiler()), "-nologo", f"-out:{program}", str(source)], check=True)
+        cls.program = program.read_bytes()
+
+    @classmethod
+    def tearDownClass(cls):
+        cls.tmp.cleanup()
+
+    def setUp(self):
+        import tempfile
+        self.work = Path(tempfile.mkdtemp(dir=self.dir))
+        self.home = self.work / "local"
+        self.programs = self.home / "RunTAT" / "program"
+
+    def version(self, n):
+        """(EXE, the folder it uses) of version n."""
+        import hashlib
+        import json
+        import shutil
+        from unittest import mock
+        from zipfile import ZipFile
+        files = {"RunTAT.exe": self.program, "run_tat.py": b"VERSION = %d\n" % n, "runtat/app/panel.py": b"import tkinter\n" * 50,
+                 "runtat/app/가짜.xlsx": bytes(range(256)) * 300, "__pycache__/run_tat.cpython-312.pyc": b"pyc"}
+        listed = {k: hashlib.sha256(v).hexdigest() for k, v in files.items() if "__pycache__" not in k}
+        files["checks/release_files.json"] = json.dumps(listed, ensure_ascii=False, indent=2).encode()
+        archive, exe = self.work / f"{n}.zip", self.work / f"받음 {n}.exe"
+        with ZipFile(archive, "w") as z:
+            for name, data in files.items():
+                z.writestr("RunTAT/" + name, data)
+        with mock.patch.object(self.b, "compile_starter", lambda product, out, compiler=None: shutil.copy2(self.starter, out)):
+            self.b.make_onefile(archive, exe, self.b.RUNTAT)
+        return exe, self.programs / exe.read_bytes()[-48:-16].hex()[:12]
+
+    def start(self, exe, *args):
+        import os
+        import subprocess
+        return subprocess.run([*([] if os.name == "nt" else ["mono"]), str(exe), *args], timeout=60,
+                              env=dict(os.environ, LOCALAPPDATA=str(self.home))).returncode
+
+    def said(self):
+        return (self.home / "RunTAT" / "실행_오류.txt").read_text("utf-8-sig")
+
+    def used(self, folder, when):
+        import os
+        os.utime(folder / ".ready", (when, when))
+
+    def test_a_copy_damaged_at_the_same_length_is_put_back(self):
+        exe, folder = self.version(1)
+        self.assertEqual(self.start(exe, "--prepare-only"), 0)
+        for name in ("runtat/app/panel.py", "runtat/app/가짜.xlsx", "__pycache__/run_tat.cpython-312.pyc", "checks/release_files.json"):
+            with self.subTest(name):
+                good = (folder / name).read_bytes()
+                (folder / name).write_bytes(bytes([good[0] ^ 1]) + good[1:])
+                self.assertEqual(self.start(exe, "--prepare-only"), 0)
+                self.assertEqual((folder / name).read_bytes(), good)
+        self.assertEqual(sorted(folder.rglob("*.new")), [])
+
+    def test_a_file_that_cannot_be_put_back_stops_the_start(self):
+        exe, folder = self.version(1)
+        self.assertEqual(self.start(exe, "--prepare-only"), 0)
+        panel = folder / "runtat/app/panel.py"
+        panel.unlink()
+        panel.mkdir()                   # stands for a file that is held by another program
+        self.assertEqual(self.start(exe, "--prepare-only"), 1)
+        self.assertIn("모두 닫고 다시 실행", self.said())
+        self.assertFalse((folder / ".ready").exists())
+        panel.rmdir()
+        self.assertEqual(self.start(exe, "--prepare-only"), 0)
+        self.assertTrue(panel.is_file() and (folder / ".ready").is_file())
+
+    def test_a_changed_exe_is_refused_although_the_copy_is_ready(self):
+        exe, folder = self.version(1)
+        self.assertEqual(self.start(exe, "--prepare-only"), 0)
+        whole = exe.read_bytes()
+        at = whole.index(bytes(range(256)))         # inside the ZIP's data
+        before = {p: p.read_bytes() for p in folder.rglob("*") if p.is_file()}
+        for name, data in (("ZIP", whole[:at] + b"\xff" + whole[at + 1:]), ("list", whole[:-70] + b"#" + whole[-69:]),
+                           ("cut", whole[:-100])):
+            with self.subTest(name):
+                exe.write_bytes(data)
+                self.assertEqual(self.start(exe, "--prepare-only"), 1)
+                self.assertIn("다시 내려받아", self.said())
+        self.assertEqual({p: p.read_bytes() for p in folder.rglob("*") if p.is_file()}, before)
+        exe.write_bytes(whole)
+        self.assertEqual(self.start(exe, "--prepare-only"), 0)
+
+    def update(self, spoil):
+        """Versions 1, 2 and 3 one after the other; spoil(folder of version 1) after its start.  → folders"""
+        folders = []
+        for n in (1, 2, 3):
+            exe, folder = self.version(n)
+            self.assertEqual(self.start(exe), 0)
+            if n == 1:
+                spoil(folder)
+            self.used(folder, 1_700_000_000 + n)
+            folders.append(folder)
+        return folders
+
+    def test_an_old_version_without_work_is_cleared_away(self):
+        def python_ran(folder):
+            (folder / "runtat/app/__pycache__").mkdir()
+            (folder / "runtat/app/__pycache__/panel.cpython-312.pyc").write_bytes(b"made by Python")
+        folders = self.update(python_ran)
+        self.assertEqual([f.exists() for f in folders], [False, True, True])
+        self.assertEqual(sorted(p.name for p in self.programs.iterdir()), sorted(f.name for f in folders[1:]))
+
+    def test_a_version_from_before_the_list_is_cleared_away_too(self):
+        folders = self.update(lambda folder: (folder / ".files").unlink())
+        self.assertEqual([f.exists() for f in folders], [False, True, True])
+
+    def test_work_saved_in_an_old_version_stays_and_opens_again(self):
+        from suite.core import Project
+        seen = {}
+
+        def save(folder):
+            case = Project.create(folder / "work", "시료 1")
+            report = case.output_dir("ocr") / "측정.xlsx"
+            report.write_bytes(b"measured")
+            case.record_output("ocr", report)
+            seen.update(case=case.folder, files={p: p.read_bytes() for p in folder.rglob("*") if p.is_file() and p.name != ".ready"})
+        folders = self.update(save)
+        self.assertEqual([f.exists() for f in folders], [True, True, True])
+        self.assertEqual({p: p.read_bytes() for p in folders[0].rglob("*") if p.is_file() and p.name != ".ready"}, seen["files"])
+        self.assertEqual(Project(seen["case"]).name, "시료 1")
+
+    def test_anything_that_is_not_the_programs_own_keeps_the_folder(self):
+        def file(folder):
+            (folder / "runtat/app/보고.png").write_bytes(b"x")
+
+        def edited(folder):
+            data = (folder / "runtat/app/가짜.xlsx").read_bytes()
+            (folder / "runtat/app/가짜.xlsx").write_bytes(b"Z" + data[1:])
+
+        def empty(folder):
+            (folder / "새 폴더").mkdir()
+        for spoil in (file, edited, empty):
+            with self.subTest(spoil.__name__):
+                self.setUp()
+                folder = self.update(spoil)[0]
+                self.assertTrue((folder / "run_tat.py").is_file())
 
 
 if __name__ == "__main__":

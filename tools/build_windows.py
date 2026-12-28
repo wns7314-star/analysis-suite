@@ -210,13 +210,21 @@ def compile_starter(product, out, compiler=None):
         names.write_text(f'static class Product {{ public const string Name = "{product.name}", Title = "{product.title}"; }}\n',
                          "utf-8-sig")
         subprocess.run([str(compiler), "-nologo", "-target:winexe", "-platform:x64", "-optimize+", "-codepage:65001",
-                        "-reference:System.dll", "-reference:System.Drawing.dll", "-reference:System.Windows.Forms.dll",
+                        "-reference:System.dll", "-reference:System.Core.dll", "-reference:System.Drawing.dll", "-reference:System.Windows.Forms.dll",
                         "-reference:System.IO.Compression.dll", f"-out:{out}", str(names), str(ROOT / "tools/onefile_main.cs")],
                        check=True)
 
 
+def file_list(archive, product):
+    """'SHA-256  path' of every file in the ZIP: the starter checks the copy on the user's PC against it at every start."""
+    with ZipFile(archive) as z:
+        return "".join(f"{hashlib.sha256(z.read(n)).hexdigest()}  {n.removeprefix(product.name + '/')}\n"
+                       for n in z.namelist()).encode("utf-8")
+
+
 def make_onefile(archive, out, product, compiler=None):
-    """The single EXE people get: the starter, then the checked ZIP, then where it is and its SHA-256."""
+    """The single EXE people get: the starter, the checked ZIP, the list of its files, where the ZIP is, and the SHA-256 of
+    all that."""
     with ZipFile(archive) as z:
         long = [n for n in z.namelist() if len(n) - len(product.name) - 1 > LONGEST_NAME]
     if long:
@@ -228,12 +236,28 @@ def make_onefile(archive, out, product, compiler=None):
             exe.write(starter.read_bytes())
             start = exe.tell()
             shutil.copyfileobj(zipped, exe, 1 << 20)
-            exe.write(struct.pack("<qq", start, exe.tell() - start) + bytes.fromhex(digest(archive)) + ONEFILE_MAGIC)
-    return verify_onefile(out, archive)
+            length = exe.tell() - start
+            exe.write(file_list(archive, product) + struct.pack("<qq", start, length))
+        whole = digest(out)
+        with out.open("ab") as exe:
+            exe.write(bytes.fromhex(whole) + ONEFILE_MAGIC)
+    return verify_onefile(out, archive, product)
 
 
-def verify_onefile(exe, archive):
-    """The EXE holds exactly the ZIP that was checked."""
+def hash_part(stream, start, length):
+    stream.seek(start)
+    found = hashlib.sha256()
+    while length:
+        block = stream.read(min(length, 1 << 20))
+        if not block:
+            break
+        found.update(block)
+        length -= len(block)
+    return found.hexdigest()
+
+
+def verify_onefile(exe, archive, product):
+    """The EXE is whole and holds exactly the ZIP that was checked, with the list of its files."""
     size = exe.stat().st_size
     with exe.open("rb") as f:
         f.seek(max(0, size - 64))
@@ -241,17 +265,15 @@ def verify_onefile(exe, archive):
         if len(tail) != 64 or tail[48:] != ONEFILE_MAGIC:
             raise PackagingError(f"{exe.name}: 끝 표시가 없음 (잘린 파일)")
         start, length = struct.unpack("<qq", tail[:16])
-        if start + length + 64 != size or length != archive.stat().st_size:
-            raise PackagingError(f"{exe.name}: 들어 있는 ZIP의 길이가 다름")
-        f.seek(start)
-        inside, left = hashlib.sha256(), length
-        while left:
-            block = f.read(min(left, 1 << 20))
-            inside.update(block)
-            left -= len(block)
-    if inside.digest() != tail[16:48] or inside.hexdigest() != digest(archive):
-        raise PackagingError(f"{exe.name}: 들어 있는 ZIP이 검사한 ZIP과 다름")
-    return dict(size=size, zip=inside.hexdigest(), sha256=digest(exe))
+        if hash_part(f, 0, size - 48) != tail[16:48].hex():
+            raise PackagingError(f"{exe.name}: 내용이 끝에 적힌 SHA-256과 다름")
+        inside = hash_part(f, start, length)
+        if length != archive.stat().st_size or inside != digest(archive):
+            raise PackagingError(f"{exe.name}: 들어 있는 ZIP이 검사한 ZIP과 다름")
+        f.seek(start + length)
+        if f.read(size - 64 - start - length) != file_list(archive, product):
+            raise PackagingError(f"{exe.name}: 파일 목록이 ZIP과 다름")
+    return dict(size=size, zip=inside, sha256=digest(exe))
 
 
 def pinned(name):

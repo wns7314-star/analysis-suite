@@ -1300,6 +1300,38 @@ class WorkFolder149(unittest.TestCase):
         self.assertIn(str(other.resolve()), self.hub.store_text.get())
         self.assertNotIn("프로그램 폴더 안", self.hub.store_text.get())
 
+    def test_no_version_of_the_installed_program_can_hold_the_work(self):
+        """Dot #295: the single EXE's program folder, earlier versions included, is refused — for both programs."""
+        from unittest import mock
+        before = self.hub.store
+        with mock.patch("suite.core.user_dir", return_value=self.dir / "AnalysisSuite"):
+            for product in ("AnalysisSuite", "RunTAT"):
+                inside = self.dir / product / "program" / "0123456789ab" / "work"
+                inside.mkdir(parents=True)
+                with self.subTest(product), mock.patch("tkinter.filedialog.askdirectory", return_value=str(inside)), \
+                        mock.patch("tkinter.messagebox.askyesno", return_value=True) as ask, \
+                        mock.patch("tkinter.messagebox.showwarning") as said:
+                    self.hub.change_store()
+                    ask.assert_not_called()
+                    self.assertIn("보관할 수 없습니다", said.call_args[0][1])
+                    self.assertEqual(self.hub.store, before)
+                    self.assertFalse((self.prefs / "settings.json").exists())
+
+    def test_work_already_in_an_old_version_opens_and_is_told_to_move(self):
+        from unittest import mock
+        from suite.core import Project
+        old = self.dir / "AnalysisSuite" / "program" / "0123456789ab" / "work"
+        case = Project.create(old, "시료 1")
+        with mock.patch("suite.core.user_dir", return_value=self.dir / "AnalysisSuite"):
+            self.hub.store = old
+            self.hub.show_store()
+            self.hub.reload_projects()
+            self.assertEqual([p.id for p in self.hub.projects], [case.id])
+            self.assertIn("복사한 뒤 [보관 폴더 변경]", self.hub.store_text.get())
+            with mock.patch("tkinter.filedialog.askdirectory", return_value="") as ask:
+                self.hub.change_store()
+            self.assertEqual(Path(ask.call_args[1]["initialdir"]), Path.home() / "Documents")
+
     def test_inside_program_rule(self):
         from suite.core import BASE, inside_program
         self.assertTrue(inside_program(BASE))

@@ -44,11 +44,21 @@ def workspace():
     return Path.home() / 'Documents' / 'AnalysisSuite'
 
 
+def inside_installed(folder):
+    """True for a folder where the single EXE keeps the program (작업방 #295): this version, an earlier or a later one, of
+    either program.  Old versions there are cleared away by themselves, so no work belongs there."""
+    try:
+        folder = Path(folder).resolve()
+        return any(folder.is_relative_to((user_dir().parent / name / 'program').resolve()) for name in ('AnalysisSuite', 'RunTAT'))
+    except (OSError, ValueError):
+        return False
+
+
 def inside_program(folder):
     """True for a folder inside the program's own folder (149-3): work kept there goes away with a new version and goes
     along when the unpacked folder is shared."""
     try:
-        return Path(folder).resolve().is_relative_to(BASE.resolve())
+        return Path(folder).resolve().is_relative_to(BASE.resolve()) or inside_installed(folder)
     except (OSError, ValueError):
         return False
 
