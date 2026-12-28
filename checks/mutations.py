@@ -886,6 +886,10 @@ MUTATIONS = [
     ("RunTAT가 다른 폴더의 메모를 봄 (#277)", "runtat/app/runtat_store.py",
      'user_dir() / "runtat"', 'user_dir() / "runtat2"',
      ["test_runtat.RunTatProgram.test_opens_by_itself_with_the_notes_written_inside_the_workspace"]),
+    ("보관 폴더 안내 줄이 다시 아이콘으로 시작 (Dot #301)", "suite/ui.py",
+     "\\n주의: 프로그램 폴더 안(이전 버전 포함)",
+     "\\n⚠ 프로그램 폴더 안(이전 버전 포함)",
+     ["test_pc_bugfixes.WorkFolder149.test_the_whole_warning_is_readable_at_every_window_width"]),
 ]
 
 

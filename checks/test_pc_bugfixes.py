@@ -1345,7 +1345,9 @@ class WorkFolder149(unittest.TestCase):
                 self.hub.show_store()
             first, warning = self.hub.store_text.get().split("\n")
             self.assertTrue(first.endswith(str(long)))
-            self.assertTrue(warning.startswith("⚠") and "[보관 폴더 변경]" in warning)
+            # Dot #301: ⚠ 아이콘이 들어가면 글꼴에 따라 그 줄 전체가 그려지지 않고 줄바꿈 폭도 깨짐 → 일반 글자 '주의:'
+            self.assertTrue(warning.startswith("주의:") and "[보관 폴더 변경]" in warning, warning)
+            self.assertFalse(any(ord(ch) > 0xFFFF or 0x2600 <= ord(ch) <= 0x27BF for ch in warning), warning)
             heights = []
             for width in (1320, 1000, 1320):        # narrower, and wide again
                 self.root.geometry(f"{width}x700")
