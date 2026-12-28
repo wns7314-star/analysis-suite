@@ -184,8 +184,7 @@ class OverlayComparison(unittest.TestCase):
                 self.assertAlmostEqual(p.offset[0],-12,delta=1.5)
                 self.assertIn('직접 측정 기록의 축척',p.info['a'].get())
                 def click(side,point):
-                    q=point if side=='a' else p.b_to_a(point)
-                    x,y=p.to_screen(q);p.click(side,x,y);root.update()
+                    x,y=p.to_screen(point,side);p.click(side,x,y);root.update()
                 p.axis.set('세로')
                 click('a',(180,70));click('a',(180,150))
                 self.assertIn('이제 B에서',p.status.get())
@@ -248,7 +247,7 @@ class PairScreen(unittest.TestCase):
     def click(self,side,point):
         """A click on the left picture itself (its own canvas), at an image point of that side."""
         p=self.p
-        x,y=p.to_screen(point if side=='a' else p.b_to_a(point))
+        x,y=p.to_screen(point,side)
         p.click(side,x,y);self.root.update()
 
     def bar(self,side,ends,value,unit,answer=None):
@@ -323,6 +322,81 @@ class MeasureOnTheLeft236(PairScreen):
         text=' '.join(h+t for h,t in guide['steps'])
         for words in ('왼쪽 사진','[양 끝 찍기]','바 길이','[적용]','µm'):self.assertIn(words,text)
         self.assertNotIn('오른쪽 직접 측정',text)
+
+
+class PicturesFillTheScreen277(PairScreen):
+    """쥬드님 #277: B도 가운데·전체, 휠은 조금씩·끝까지 줄이면 처음 크기, 겹친 보기는 가운데·빈 자리 없이."""
+
+    def shown(self,name):
+        """(left, top, right, bottom) of the whole picture on its canvas, and the canvas size."""
+        p=self.p;w,h=p.shown_picture(name).image.size
+        return *p.to_screen((0,0),name),*p.to_screen((w,h),name),*p.views[name].size()
+
+    def assert_whole_and_centred(self,name):
+        l,t,r,b,w,h=self.shown(name)
+        self.assertGreaterEqual(min(l,t,w-r,h-b),-.01,name)
+        self.assertAlmostEqual(l,w-r,places=3);self.assertAlmostEqual(t,h-b,places=3)
+        self.assertLess(min(l,t),.01)                                 # as large as the canvas allows
+
+    def wheel(self,name,notches,at=(60,60)):
+        c=self.p.views[name].canvas
+        for _ in range(abs(notches)):
+            if self.root.tk.call('tk','windowingsystem')=='x11':
+                c.event_generate('<Button-4>' if notches>0 else '<Button-5>',x=at[0],y=at[1])
+            else:c.event_generate('<MouseWheel>',delta=120 if notches>0 else -120,x=at[0],y=at[1])
+        self.settle()
+
+    def test_b_is_whole_and_centred_however_far_the_alignment_moved_it(self):
+        p=self.p
+        self.assert_whole_and_centred('a');self.assert_whole_and_centred('b')
+        p.offset=(-170.,130.);p.update_alignment();self.settle()
+        self.assert_whole_and_centred('b')
+        import numpy as np                                            # what is drawn is B itself, uncut (its data line at the bottom too)
+        l,t,r,b,_,_=map(round,self.shown('b'))
+        drawn=np.asarray(p.views['b'].last_image.convert('L').crop((l+2,t+2,r-2,b-2)),dtype=float)
+        whole=np.asarray(p.b.image.convert('L').resize((r-l,b-t)),dtype=float)[2:-2,2:-2]
+        self.assertLess(np.abs(drawn-whole).mean(),6)
+        self.wheel('a',3);p.load('b',self.b_path);self.settle()       # another picture starts at the start view too
+        self.assert_whole_and_centred('a');self.assert_whole_and_centred('b')
+
+    def test_wheel_is_fine_and_all_the_way_out_is_the_start_view(self):
+        p=self.p
+        start={n:dict(p.view_of(n)) for n in 'ab'}
+        self.wheel('b',1)
+        for n in 'ab':self.assertAlmostEqual(p.view_of(n)['zoom']/start[n]['zoom'],1.1)
+        for there in ('a','b'):
+            self.wheel(there,5,(200,300));self.wheel(there,-3,(20,30));self.wheel(there,-12,(100,10))
+            for n in 'ab':
+                self.assertEqual(p.view_of(n)['zoom'],start[n]['zoom']);self.assertEqual(p.view_of(n)['origin'],start[n]['origin'])
+
+    def test_zooming_keeps_the_same_place_in_both(self):
+        p=self.p
+        x,y=p.to_screen((180,150),'a')
+        self.wheel('a',12,(round(x),round(y)))
+        here=p.to_image(round(x),round(y),'a')
+        self.assertAlmostEqual(here[0],180,delta=2);self.assertAlmostEqual(here[1],150,delta=2)
+        bx,by=p.to_screen(p.a_to_b(here),'b');w,h=p.views['b'].size()
+        self.assertTrue(0<=bx<=w and 0<=by<=h,(bx,by))
+        p.pan_start(0,0);before=[p.to_screen((180,150),n) for n in 'ab'];p.pan_move(15,-9)
+        for n,(u,v) in zip('ab',before):
+            q=p.to_screen((180,150),n);self.assertAlmostEqual(q[0]-u,15);self.assertAlmostEqual(q[1]-v,-9)
+
+    def test_overlaid_views_open_centred_and_leave_nothing_empty_beside(self):
+        p=self.p
+        for size in ('1320x850','1900x1000'):
+            self.size(size)
+            for mode in ('겹쳐 보기','밀어 보기','차이 강조'):
+                with self.subTest(size=size,mode=mode):
+                    self.wheel(p.active_views()[0],6)                 # zoomed before: the next view still opens whole
+                    p.mode.set(mode);p.mode_changed();self.settle()
+                    self.assert_whole_and_centred('o')
+                    l,_,r,_,w,_=self.shown('o')
+                    self.assertLess(l+w-r,4)
+                    need=sum(p.column_width[c] for c in p.table['displaycolumns'])+p.column_width['#0']
+                    self.assertGreaterEqual(p.table.winfo_width(),need)     # the results still show every number
+            p.mode.set('나란히');p.mode_changed();self.settle()
+            self.assertTrue(p.scale_box.winfo_ismapped())
+            self.assert_whole_and_centred('a');self.assert_whole_and_centred('b')
 
 
 class ScaleBarTyped236(PairScreen):
@@ -979,8 +1053,7 @@ class OverlayPairRules(unittest.TestCase):
                 p=app.pair
                 p.a.scale=p.b.scale=None
                 def click(side,point):
-                    q=point if side=='a' else p.b_to_a(point)
-                    x,y=p.to_screen(q);p.click(side,x,y);root.update()
+                    x,y=p.to_screen(point,side);p.click(side,x,y);root.update()
                 p.axis.set('가로');click('a',(10,10));click('a',(40,10))
                 p.axis.set('세로');click('b',(10,10));click('b',(10,30))
                 values=p.table.item('1','values')

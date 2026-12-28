@@ -198,6 +198,10 @@ class MeasurementEditDialog:
         self.window.destroy()
 
 
+WHEEL = 1.1                 # one notch of the wheel in the review preview, as in 두 장 겹쳐 비교
+MAX_PREVIEW_SCALE = 12.0    # screen pixels per image pixel
+
+
 class ReviewDialog:
     def __init__(
         self,
@@ -213,6 +217,9 @@ class ReviewDialog:
         self.current_detection_index: int | None = None
         self._photo: ImageTk.PhotoImage | None = None
         self._preview_map = (1.0, 0.0, 0.0)
+        self._times = 1.0                # how much larger than the whole picture (the wheel); 1 = whole, in the middle
+        self._centre = None              # the image point in the middle of the preview while enlarged
+        self._source = None              # (path, its picture): the wheel does not read the file again
         self._add_mode = False
         self.group_order = list(template.group_order) if template else []
         for result in self.results:
@@ -303,14 +310,21 @@ class ReviewDialog:
         self.image_tree.bind("<Button-1>", self._image_click)
         self.image_tree.bind("<Double-1>", self._image_double_click)
 
-        preview_frame = ttk.LabelFrame(right, text="원본 미리보기 · 검출 위치")
+        preview_frame = ttk.LabelFrame(right, text="원본 미리보기 · 검출 위치 (휠로 확대/축소 · 오른쪽 단추로 끌어 이동)")
         right.columnconfigure(0, weight=1)
         right.rowconfigure(0, weight=1)
         preview_frame.grid(row=0, column=0, sticky="nsew")
         self.canvas = tk.Canvas(preview_frame, width=150, height=120, bg="#242424", highlightthickness=0)
+        # on the picture's corner and only while enlarged: the picture keeps the whole height
+        self.fit_button = ttk.Button(self.canvas, command=self._fit_preview, padding=(8, 3))
         self.canvas.pack(fill="both", expand=True)
         self.canvas.bind("<Configure>", lambda _event: self._draw_preview())
         self.canvas.bind("<Button-1>", self._canvas_click)
+        self.canvas.bind("<MouseWheel>", lambda e: self._zoom_preview(WHEEL ** (e.delta / 120), e.x, e.y))
+        self.canvas.bind("<Button-4>", lambda e: self._zoom_preview(WHEEL, e.x, e.y))
+        self.canvas.bind("<Button-5>", lambda e: self._zoom_preview(1 / WHEEL, e.x, e.y))
+        self.canvas.bind("<ButtonPress-3>", self._pan_start)
+        self.canvas.bind("<B3-Motion>", self._pan_move)
 
         detail_frame = ttk.LabelFrame(right, text="현재 이미지 측정값")
         detail_frame.grid(row=1, column=0, sticky="ew", pady=(7, 0))
@@ -330,7 +344,7 @@ class ReviewDialog:
             detail_frame,
             columns=detection_columns,
             show="headings",
-            height=6,
+            height=4,           # the rest scrolls: the height goes to the picture the values are checked against
             selectmode="browse",
         )
         detection_headings = {
@@ -369,34 +383,32 @@ class ReviewDialog:
         self.detection_tree.bind("<<TreeviewSelect>>", self._on_detection_select)
         self.detection_tree.bind("<Double-1>", lambda _event: self._edit_detection())
 
-        controls = ttk.Frame(right, padding=(0, 8, 0, 0))
+        controls = ttk.Frame(right, padding=(0, 6, 0, 0))
         controls.grid(row=2, column=0, sticky="ew")
-        ttk.Button(controls, text="이미지 사용 전환", command=self._toggle_image).pack(side="left")
+        ttk.Button(controls, text="이미지 사용 전환", command=self._toggle_image, padding=(8, 3)).pack(side="left")
         ttk.Separator(controls, orient="vertical").pack(side="left", fill="y", padx=7)
-        ttk.Button(controls, text="값 수정", command=self._edit_detection).pack(side="left")
-        ttk.Button(controls, text="값 사용 전환", command=self._toggle_detection).pack(side="left", padx=(5, 0))
-        ttk.Button(controls, text="누락 위치 추가", command=self._start_add).pack(side="left", padx=(5, 0))
+        ttk.Button(controls, text="값 수정", command=self._edit_detection, padding=(8, 3)).pack(side="left")
+        ttk.Button(controls, text="값 사용 전환", command=self._toggle_detection, padding=(8, 3)).pack(side="left", padx=(5, 0))
+        ttk.Button(controls, text="누락 위치 추가", command=self._start_add, padding=(8, 3)).pack(side="left", padx=(5, 0))
 
-        value_controls = ttk.Frame(right, padding=(0, 5, 0, 0))
+        value_controls = ttk.Frame(right, padding=(0, 4, 0, 0))     # moving a value, moving its group: one line
         value_controls.grid(row=3, column=0, sticky="ew")
-        ttk.Label(value_controls, text="같은 그룹 안:", width=14).pack(side="left")
+        ttk.Label(value_controls, text="같은 그룹 안").pack(side="left", padx=(0, 5))
         self.move_value_up_button = ttk.Button(
-            value_controls, text="값 위로", command=lambda: self._move_detection(-1)
+            value_controls, text="값 위로", command=lambda: self._move_detection(-1), padding=(8, 3)
         )
         self.move_value_up_button.pack(side="left")
         self.move_value_down_button = ttk.Button(
-            value_controls, text="값 아래로", command=lambda: self._move_detection(1)
+            value_controls, text="값 아래로", command=lambda: self._move_detection(1), padding=(8, 3)
         )
         self.move_value_down_button.pack(side="left", padx=(5, 0))
 
-        group_controls = ttk.Frame(right, padding=(0, 5, 0, 0))
-        group_controls.grid(row=4, column=0, sticky="ew")
-        ttk.Label(group_controls, text="그룹 전체:", width=14).pack(side="left")
+        ttk.Label(value_controls, text="그룹 전체").pack(side="left", padx=(14, 5))
         ttk.Button(
-            group_controls, text="그룹 위로", command=lambda: self._move_group(-1)
+            value_controls, text="그룹 위로", command=lambda: self._move_group(-1), padding=(8, 3)
         ).pack(side="left")
         ttk.Button(
-            group_controls, text="그룹 아래로", command=lambda: self._move_group(1)
+            value_controls, text="그룹 아래로", command=lambda: self._move_group(1), padding=(8, 3)
         ).pack(side="left", padx=(5, 0))
 
         template_row = ttk.Frame(right)
@@ -405,6 +417,7 @@ class ReviewDialog:
             template_row,
             text="현재 순서를 기준으로 설정",
             command=self._set_template,
+            padding=(8, 3),
         )
         self.set_template_button.pack(side="left")
         # 149-1: like the order, this image's Excel columns for the other images' unassigned readings (at once)
@@ -412,6 +425,7 @@ class ReviewDialog:
             template_row,
             text="현재 이미지 열 배정을 기준으로 설정",
             command=self._set_column_template,
+            padding=(8, 3),
         )
         self.set_columns_button.pack(side="left", padx=(6, 0))
 
@@ -678,6 +692,8 @@ class ReviewDialog:
         return None
 
     def _show_result(self, index: int) -> None:
+        if index != self.current_result_index:
+            self._times, self._centre = 1.0, None
         self.current_result_index = index
         self.current_detection_index = None
         self._refresh_detection_tree()
@@ -686,6 +702,7 @@ class ReviewDialog:
     def _on_detection_select(self, _event: object = None) -> None:
         selection = self.detection_tree.selection()
         self.current_detection_index = int(selection[0]) if selection else None
+        self._look_at_detection()
         self._draw_preview()
 
     def _draw_preview(self) -> None:
@@ -701,22 +718,34 @@ class ReviewDialog:
             )
             return
         try:
-            with Image.open(result.path) as source:
-                image = ImageOps.exif_transpose(source).convert("RGB")
+            image = self._preview_source(result.path)
         except Exception as exc:
             self.canvas.create_text(20, 20, anchor="nw", fill="white", text=str(exc))
             return
-        canvas_w = max(100, self.canvas.winfo_width())
-        canvas_h = max(100, self.canvas.winfo_height())
-        scale = min(canvas_w / image.width, canvas_h / image.height)
-        draw_w = max(1, round(image.width * scale))
-        draw_h = max(1, round(image.height * scale))
-        preview = image.resize((draw_w, draw_h), Image.Resampling.LANCZOS)
-        self._photo = ImageTk.PhotoImage(preview)
-        offset_x = (canvas_w - draw_w) / 2
-        offset_y = (canvas_h - draw_h) / 2
+        canvas_w, canvas_h = self._preview_size()
+        scale = min(canvas_w / image.width, canvas_h / image.height) * self._times
+        # the part in view: its middle never lets the picture's edge come further in than it has to
+        offsets = []
+        for k, (seen, length) in enumerate(((canvas_w, image.width), (canvas_h, image.height))):
+            space = seen - length * scale
+            offsets.append(space / 2 if space >= 0 or self._centre is None
+                           else min(0.0, max(space, seen / 2 - self._centre[k] * scale)))
+        offset_x, offset_y = offsets
+        if self._times > 1:
+            self._centre = ((canvas_w / 2 - offset_x) / scale, (canvas_h / 2 - offset_y) / scale)
+        left, top = max(0, int(-offset_x / scale)), max(0, int(-offset_y / scale))
+        right = min(image.width, math.ceil((canvas_w - offset_x) / scale))
+        bottom = min(image.height, math.ceil((canvas_h - offset_y) / scale))
+        size = max(1, round((right - left) * scale)), max(1, round((bottom - top) * scale))
+        preview = image.resize(size, Image.Resampling.LANCZOS, box=(left, top, right, bottom))
+        self._photo = ImageTk.PhotoImage(preview, master=self.canvas)
         self._preview_map = (scale, offset_x, offset_y)
-        self.canvas.create_image(offset_x, offset_y, image=self._photo, anchor="nw")
+        self.canvas.create_image(offset_x + left * scale, offset_y + top * scale, image=self._photo, anchor="nw")
+        self.fit_button.configure(text=f"{self._times:.1f}배 · 전체 보기")
+        if self._times == 1:
+            self.fit_button.place_forget()
+        else:
+            self.fit_button.place(relx=1, x=-4, y=4, anchor="ne")
         for index, detection in enumerate(result.detections):
             x1 = offset_x + detection.box.x * scale
             y1 = offset_y + detection.box.y * scale
@@ -738,6 +767,61 @@ class ReviewDialog:
                 fill=color,
                 font=("Arial", 10, "bold"),
             )
+
+    def _preview_size(self) -> tuple[int, int]:
+        return max(100, self.canvas.winfo_width()), max(100, self.canvas.winfo_height())
+
+    def _preview_source(self, path) -> Image.Image:
+        stamp = (str(path), Path(path).stat().st_mtime_ns)
+        if self._source is None or self._source[0] != stamp:
+            with Image.open(path) as source:
+                self._source = stamp, ImageOps.exif_transpose(source).convert("RGB")
+        return self._source[1]
+
+    def _fit_preview(self) -> None:
+        self._times, self._centre = 1.0, None
+        self._draw_preview()
+
+    def _zoom_preview(self, factor: float, x: float, y: float) -> str:
+        """The wheel: larger around the pointer, never smaller than the whole picture."""
+        result = self._current_result()
+        if result is None or result.error or self._photo is None:
+            return "break"
+        scale, offset_x, offset_y = self._preview_map
+        whole = scale / self._times
+        times = max(1.0, min(self._times * factor, max(1.0, MAX_PREVIEW_SCALE / whole)))
+        if times < 1 + 1e-6:
+            self._fit_preview()
+            return "break"
+        point = (x - offset_x) / scale, (y - offset_y) / scale
+        canvas_w, canvas_h = self._preview_size()
+        self._times = times
+        self._centre = (point[0] + (canvas_w / 2 - x) / (whole * times),
+                        point[1] + (canvas_h / 2 - y) / (whole * times))
+        self._draw_preview()
+        return "break"
+
+    def _pan_start(self, event) -> None:
+        self._drag = event.x, event.y, self._centre
+
+    def _pan_move(self, event) -> None:
+        x, y, centre = self._drag
+        if centre is None or self._times == 1:
+            return
+        scale = self._preview_map[0]
+        self._centre = centre[0] - (event.x - x) / scale, centre[1] - (event.y - y) / scale
+        self._draw_preview()
+
+    def _look_at_detection(self) -> None:
+        """While enlarged, a value picked in the table is brought into view when it is not there."""
+        detection = self._current_detection()
+        if self._times == 1 or detection is None:
+            return
+        scale, offset_x, offset_y = self._preview_map
+        x, y = offset_x + detection.box.cx * scale, offset_y + detection.box.cy * scale
+        canvas_w, canvas_h = self._preview_size()
+        if not (0 <= x <= canvas_w and 0 <= y <= canvas_h):
+            self._centre = detection.box.cx, detection.box.cy
 
     def _toggle_image(self) -> None:
         result = self._current_result()

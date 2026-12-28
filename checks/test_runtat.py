@@ -14,7 +14,7 @@ from unittest.mock import patch
 from xml.sax.saxutils import escape
 
 ROOT = Path(__file__).resolve().parents[1]
-sys.path[:0] = [str(ROOT), str(ROOT / "modules" / "runtat")]
+sys.path[:0] = [str(ROOT), str(ROOT / "runtat" / "app")]
 from openpyxl import load_workbook  # noqa: E402
 
 import mes_reader as M  # noqa: E402
@@ -497,18 +497,16 @@ class RunTatScreen(Base):
         super().setUp()
         import tkinter as tk
         from suite import theme
-        from suite.core import Project, discover
         self.root = tk.Tk()
         theme.apply(self.root)
-        self.project = Project.create(self.dir / "작업", "가짜 건")
-        self.assertIn("runtat", [t.id for t in discover()[0]])
+        self.out = self.dir / "문서" / "RunTAT"
         import importlib.util
-        spec = importlib.util.spec_from_file_location("runtat_panel_checked", ROOT / "modules" / "runtat" / "panel.py")
+        spec = importlib.util.spec_from_file_location("runtat_panel_checked", ROOT / "runtat" / "app" / "panel.py")
         self.panel = importlib.util.module_from_spec(spec)
         spec.loader.exec_module(self.panel)
         self.panel.WATCH_MS = 60
         self.root.geometry("1060x560")
-        self.app = self.panel.RunTat(self.root, self.project, self.store)
+        self.app = self.panel.RunTat(self.root, self.out, self.store)
         self.addCleanup(self.finish)
         self.root.update()
 
@@ -637,7 +635,7 @@ class RunTatScreen(Base):
             self.assertIn("GK007 메모를 저장하지 못했어요 (막힘)", self.app.unsaved.get())
             self.assertTrue(self.app.unsaved_bar.winfo_ismapped())
             self.assertIn("저장 안 됨", self.app.note_state.get())
-            self.assertFalse(self.app.ready_to_reset())
+            self.assertFalse(self.app.save_note())
         self.assertTrue(self.app.save_note())
         self.root.update()
         self.assertFalse(self.app.unsaved_bar.winfo_ismapped())
@@ -762,7 +760,7 @@ class RunTatScreen(Base):
         # A를 거쳐 온 B 화면은 B만 처음 연 화면과 같음 (목표 · 중앙값 · 예상 · 문구 잔존 0건).  다른 모델 메모 안내 줄만 다름
         self.app.close_panel()
         self.app.page.destroy()
-        self.app = self.panel.RunTat(self.root, self.project, S.Store(self.dir / "처음"))
+        self.app = self.panel.RunTat(self.root, self.out, S.Store(self.dir / "처음"))
         self.open(b)
         clean = self.screen(self.app)
         plain = lambda s: ([(t, v, "\n".join(x for x in d.splitlines() if not x.startswith("번호가 같은 다른 모델")), m) for t, v, d, m in s[0]], *s[1:])
@@ -771,7 +769,7 @@ class RunTatScreen(Base):
         # 프로그램을 다시 연 뒤에도 A의 메모가 보임
         self.app.close_panel()
         self.app.page.destroy()
-        self.app = self.panel.RunTat(self.root, self.project, S.Store(self.store.root))
+        self.app = self.panel.RunTat(self.root, self.out, S.Store(self.store.root))
         self.open(a)
         self.pick("GK006")
         self.assertEqual(self.app.note.get("1.0", "end-1c"), "A의 GK006 메모")
@@ -837,7 +835,7 @@ class RunTatScreen(Base):
             self.assertNotIn("메모", self.app.unsaved.get())
             with patch.object(self.panel.messagebox, "askyesno") as asked:      # 잃을 글이 없으므로 닫기 · 초기화를 막지 않음
                 self.assertTrue(self.app.may_close())
-                self.assertTrue(self.app.ready_to_reset())
+                self.assertTrue(self.app.save_note())
                 asked.assert_not_called()
             self.app.choose(8)
             self.pick("GK007")
@@ -903,7 +901,7 @@ class RunTatScreen(Base):
             out = self.app.open_original()
         self.assertTrue(opened.call_args[0][0].endswith("#H22"))
         self.assertIn('id="H22" class="err"', out.read_text("utf-8"))
-        self.assertTrue(out.is_relative_to(self.project.folder))
+        self.assertTrue(out.is_relative_to(self.out))
 
     def test_the_report_keeps_what_the_screen_showed(self):
         path = self.book()
@@ -926,7 +924,7 @@ class RunTatScreen(Base):
         page.buttons["글 복사"].invoke()                                # 막 고친 글도 들어감
         self.assertIn("다듬은 글", self.root.clipboard_get())
         page.buttons["그림 저장"].invoke()
-        self.assertTrue(page.saved.is_relative_to(self.project.folder))
+        self.assertTrue(page.saved.is_relative_to(self.out))
         self.assertEqual(page.saved.read_bytes(), R.png(R.draw(before, page.words())[0]))
         self.app.close_report()
         self.app.open_report()
@@ -985,39 +983,65 @@ class RunTatScreen(Base):
             self.panel.parse_ref("12/18")
 
 
-class RunTatInTheHub(Base):
-    def test_menu_opens_it_and_reset_keeps_the_notes(self):
+class RunTatProgram(Base):
+    """분석 워크스페이스와 따로 실행하는 프로그램 (쥬드님 #277)."""
+
+    def start(self):
         import tkinter as tk
-        from suite.core import Project
-        from suite.ui import Hub
-        with patch.dict(os.environ, {"LOCALAPPDATA": str(self.dir / "사용자"), "ANALYSIS_PRELAUNCH": "0"}):
-            root = tk.Tk()
+        import run_tat
+        root = tk.Tk()
+        app = run_tat.open_window(root)
+        root.update()
+        return root, app
+
+    def test_opens_by_itself_with_the_notes_written_inside_the_workspace(self):
+        user = self.dir / "사용자"
+        S.Store(user / "AnalysisSuite" / "runtat").notes.set("GK007", "FM-D1", "분석 워크스페이스에서 쓴 메모")
+        with patch.dict(os.environ, {"LOCALAPPDATA": str(user), "HOME": str(self.dir), "USERPROFILE": str(self.dir)}):
+            root, app = self.start()
             try:
-                hub = Hub(root, self.dir / "작업")
-                case = Project.create(self.dir / "작업", "가짜 건")
-                hub.reload_projects(case.id)
-                root.update()
-                hub.open_in_tool("runtat")
-                app = hub.active.app
-                self.assertEqual(app.store.root, self.dir / "사용자" / "AnalysisSuite" / "runtat")
-                app.store.notes.set("GK007", "FM-D1", "남는 메모")
+                self.assertEqual(app.store.root, user / "AnalysisSuite" / "runtat")
+                self.assertEqual(app.store.notes.get("GK007", "FM-D1"), "분석 워크스페이스에서 쓴 메모")
+                self.assertEqual(app.out, self.dir / "Documents" / "RunTAT")
+                self.assertFalse(app.out.exists())                  # 저장하기 전에는 폴더를 만들지 않음
+                self.assertEqual(app.output(), app.out)
+                self.assertTrue(app.start.winfo_ismapped())
+                self.assertIn("Run · TAT", root.title())
+                with patch("webbrowser.open") as opened:
+                    app.open_guide()
+                self.assertTrue(opened.call_args[0][0].startswith("file:"))
+                self.assertTrue((ROOT / "RunTAT_안내.html").is_file())
                 app.store.notes.keep("GK006", "FM-D1", "막힌 메모")
-                with blocked(), patch("suite.ui.messagebox.askyesno", return_value=True), patch.object(type(app), "may_close", return_value=False) as asked:
-                    hub.reset_tools()
-                    self.assertIn("초기화 대기", hub.status.get())
-                    hub.tool_action()
-                    hub.request_close()                           # 버리겠다고 답하지 않으면 도구도 허브도 닫지 않음
-                    self.assertEqual(asked.call_count, 2)
-                    self.assertFalse(app.closed or hub.closing)
-                with patch("suite.ui.messagebox.askyesno", return_value=True):
-                    hub.reset_tools()
-                root.update()
+                close = root.protocol("WM_DELETE_WINDOW")
+                with blocked(), patch("tkinter.messagebox.askyesno", return_value=False) as asked:
+                    root.tk.call(close)                             # 버리겠다고 답하지 않으면 닫지 않음
+                self.assertEqual((asked.call_count, app.closed), (1, False))
+                root.tk.call(close)                                 # 이제 저장되므로 묻지 않고 닫음
                 self.assertTrue(app.closed)
-                self.assertEqual(S.Store(app.store.root).notes.get("GK007", "FM-D1"), "남는 메모")
+                self.assertEqual(S.Store(app.store.root).notes.get("GK006", "FM-D1"), "막힌 메모")
+                self.assertEqual(S.Store(app.store.root).notes.get("GK007", "FM-D1"), "분석 워크스페이스에서 쓴 메모")
             finally:
-                root.destroy()
-                hub = app = None
+                if not app.closed:
+                    app.close_panel()
+                    root.destroy()
+                root = app = None
                 gc.collect()
+
+    def test_it_needs_nothing_of_the_workspace(self):
+        """설치본에 없는 허브 · 분석 도구 · 무거운 라이브러리를 부르지 않음."""
+        import json
+        import subprocess
+        out = self.dir / "확인.json"
+        code = ("import sys, json; sys.path.insert(0, sys.argv.pop(1)); "
+                "sys.modules.update(dict.fromkeys(('numpy', 'cv2', 'scipy', 'matplotlib', 'onnxruntime', 'PySide6', 'lxml')));"
+                "import run_tat; run_tat.main(); "
+                "print(json.dumps(sorted(sys.modules)))")
+        done = subprocess.run([sys.executable, "-X", "utf8", "-c", code, str(ROOT), "--check", str(out)], capture_output=True, text=True,
+                              encoding="utf-8", timeout=120, cwd=self.dir)
+        self.assertEqual(done.returncode, 0, done.stderr)
+        self.assertEqual(json.loads(out.read_text("utf-8"))["lots"], 22)
+        loaded = json.loads(done.stdout.strip().splitlines()[-1])
+        self.assertEqual([m for m in loaded if m.startswith("suite.")], ["suite.boot", "suite.core", "suite.theme"])
 
 
 if __name__ == "__main__":

@@ -1,5 +1,6 @@
-"""Build and verify a portable AnalysisSuite package on Windows x64."""
+"""Build and verify a portable package on Windows x64: AnalysisSuite, or the separate program RunTAT (--product)."""
 import argparse
+from dataclasses import dataclass, field
 import hashlib
 import io
 import json
@@ -29,9 +30,11 @@ SHIP_FILES = {"start.py", "run_module.py", "CHECK_WINDOWS.cmd", "시작하기.ht
 EXCLUDE = {
     ".gitattributes": "저장소 설정", ".gitignore": "저장소 설정", "README.md": "저장소 안내 (배포본은 시작하기.html)",
     "BUILD_WINDOWS.cmd": "빌드용", "SOURCE_FILES.txt": "빌드 입력 목록", "requirements.txt": "빌드용 (패키지는 runtime에 설치)",
-    ".github/workflows/windows-build.yml": "CI 설정",
+    ".github/workflows/windows-build.yml": "CI 설정", "BUILD_RUNTAT.cmd": "빌드용",
+    "run_tat.py": "별도 프로그램 RunTAT", "RunTAT_안내.html": "별도 프로그램 RunTAT",
+    "checks/test_runtat.py": "별도 프로그램 RunTAT의 검사",
 }
-EXCLUDE_DIRS = {"tools/": "빌드 도구 (고지문은 runtime에 따로 복사)"}
+EXCLUDE_DIRS = {"tools/": "빌드 도구 (고지문은 runtime에 따로 복사)", "runtat/": "별도 프로그램 RunTAT"}
 REQUIRED = (
     "시작하기.html", "모듈_추가.md", "modules/ocr/README_사용방법.md",
     "modules/ocr/examples/정상불량_비교표_예제.json",
@@ -39,11 +42,52 @@ REQUIRED = (
 )
 
 
+@dataclass(frozen=True)
+class Product:
+    """One program: what it ships, how it is started and the check run in the built folder."""
+    name: str
+    launcher: str
+    requirements: str
+    check: str
+    required: tuple
+    ship_dirs: tuple
+    ship_files: frozenset
+    exclude: dict = field(default_factory=dict)
+    exclude_dirs: dict = field(default_factory=dict)
+    qt: bool = False
+
+    @property
+    def exe(self):
+        return self.name + ".exe"
+
+    @property
+    def runtime_required(self):
+        return (self.exe, *RUNTIME_FILES)
+
+
+RUNTIME_FILES = (
+    "runtime/python.exe", "runtime/pythonw.exe", "runtime/python312.dll",
+    "runtime/python312.zip", "runtime/python312._pth", "runtime/_tkinter.pyd", "runtime/tcl86t.dll",
+    "runtime/tk86t.dll", "checks/release_files.json",
+)
+SUITE = Product("AnalysisSuite", "tools/launcher_main.py", "requirements.txt", "checks/selfcheck.py", REQUIRED,
+                SHIP_DIRS, frozenset(SHIP_FILES), EXCLUDE, EXCLUDE_DIRS, qt=True)
+# Run · TAT 현황 (쥬드님 #277): its own folder, its own EXE; of the workspace only the theme and the file helpers
+RUNTAT = Product("RunTAT", "tools/launcher_runtat.py", "runtat/requirements.txt", "checks/test_runtat.py",
+                 ("run_tat.py", "RunTAT_안내.html", "runtat/app/panel.py", "runtat/app/examples/가짜_TAT_일정.xlsx",
+                  "suite/core.py", "suite/theme.py"),
+                 ("runtat/app/",),
+                 frozenset({"run_tat.py", "RunTAT_안내.html", "checks/test_runtat.py", "suite/__init__.py", "suite/boot.py",
+                            "suite/core.py", "suite/theme.py"}),
+                 exclude_dirs={"": "RunTAT에 쓰지 않음"})
+PRODUCTS = {p.name: p for p in (SUITE, RUNTAT)}
+
+
 class PackagingError(SystemExit):
     pass
 
 
-def plan(root=ROOT, listing=None):
+def plan(root=ROOT, listing=None, product=SUITE):
     """(files to ship, {excluded file: reason}) from SOURCE_FILES.txt, or PackagingError with every problem."""
     lines = (listing if listing is not None else (root / "SOURCE_FILES.txt").read_text("utf-8")).splitlines()
     problems, ship, excluded = [], [], {}
@@ -54,23 +98,23 @@ def plan(root=ROOT, listing=None):
         if not (root / name).is_file():
             problems.append(f"{name}: 목록에 있으나 파일이 없음")
             continue
-        if name.startswith(SHIP_DIRS) or name in SHIP_FILES:
+        if name in product.exclude:
+            excluded[name] = product.exclude[name]
+        elif name.startswith(product.ship_dirs) or name in product.ship_files:
             ship.append(name)
-        elif name in EXCLUDE:
-            excluded[name] = EXCLUDE[name]
-        elif any(name.startswith(d) for d in EXCLUDE_DIRS):
-            excluded[name] = next(r for d, r in EXCLUDE_DIRS.items() if name.startswith(d))
+        elif any(name.startswith(d) for d in product.exclude_dirs):
+            excluded[name] = next(r for d, r in product.exclude_dirs.items() if name.startswith(d))
         else:
             problems.append(f"{name}: 배포 규칙이 없음 (SHIP 또는 EXCLUDE에 이유와 함께 넣으세요)")
     listed = set(ship)
-    for folder in SHIP_DIRS:
+    for folder in product.ship_dirs:
         for path in sorted((root / folder).rglob("*")):
             rel = path.relative_to(root).as_posix()
             if (path.is_file() and "__pycache__" not in path.parts and not rel.endswith((".pyc", ".pyo"))
                     and not any(part.startswith(".") for part in path.relative_to(root).parts)
-                    and rel not in listed and rel != "checks/release_files.json"):
+                    and rel not in listed and rel not in excluded and rel != "checks/release_files.json"):
                 problems.append(f"{rel}: 배포 폴더에 있으나 목록에 없음 (빠진 배포 항목)")
-    for name in REQUIRED:
+    for name in product.required:
         if name not in listed:
             problems.append(f"{name}: 필수 파일이 배포 목록에 없음")
     if problems:
@@ -78,11 +122,11 @@ def plan(root=ROOT, listing=None):
     return ship, excluded
 
 
-def verify_package(output, root=ROOT, ship=None):
+def verify_package(output, root=ROOT, ship=None, product=SUITE):
     """Every shipped file — the REQUIRED ones named first — is in the package with the same bytes."""
-    ship = ship if ship is not None else plan(root)[0]
+    ship = ship if ship is not None else plan(root, product=product)[0]
     problems = []
-    for name in list(REQUIRED) + [n for n in ship if n not in REQUIRED]:
+    for name in list(product.required) + [n for n in ship if n not in product.required]:
         target = output / name
         if not target.is_file():
             problems.append(f"{name}: 배포본에 없음")
@@ -92,21 +136,18 @@ def verify_package(output, root=ROOT, ship=None):
         raise PackagingError("배포본 검증 실패:\n  " + "\n  ".join(problems))
 
 
-RUNTIME_REQUIRED = (
-    "AnalysisSuite.exe", "runtime/python.exe", "runtime/pythonw.exe", "runtime/python312.dll",
-    "runtime/python312.zip", "runtime/python312._pth", "runtime/_tkinter.pyd", "runtime/tcl86t.dll",
-    "runtime/tk86t.dll", "checks/release_files.json",
-)
+RUNTIME_REQUIRED = SUITE.runtime_required
 PTH = "python312.zip\n.\nLib\npackages\n..\n"     # the runtime's import path, as built (never changed here)
 
 
-def verify_zip(archive, root=ROOT, prefix="AnalysisSuite/", listing=None):
+def verify_zip(archive, root=ROOT, listing=None, product=SUITE):
     """The final ZIP, checked as a whole before it is unpacked or uploaded:
       - every file the package's own manifest (checks/release_files.json) lists, with that SHA-256;
       - every file SOURCE_FILES.txt declares for shipping (web pages, examples, code), with the repository's bytes;
       - the runtime and launcher files it cannot start without, and the runtime's ._pth exactly as built.
     Returns a short summary; raises PackagingError naming every problem."""
-    ship, _ = plan(root, listing)
+    ship, _ = plan(root, listing, product)
+    prefix = product.name + "/"
     problems = []
     with ZipFile(archive) as z:
         names = {n.replace("\\", "/"): n for n in z.namelist()}
@@ -131,7 +172,7 @@ def verify_zip(archive, root=ROOT, prefix="AnalysisSuite/", listing=None):
                 problems.append(f"{name}: 선언된 배포 파일이 ZIP에 없음")
             elif data != (root / name).read_bytes():
                 problems.append(f"{name}: ZIP 내용이 원본과 다름")
-        for name in RUNTIME_REQUIRED:
+        for name in product.runtime_required:
             data = read(name)
             if data is None:
                 problems.append(f"{name}: 런타임·런처 파일이 ZIP에 없음")
@@ -143,7 +184,7 @@ def verify_zip(archive, root=ROOT, prefix="AnalysisSuite/", listing=None):
             problems.append("runtime/python312._pth: 빌드 때와 다름")
     if problems:
         raise PackagingError("최종 ZIP 검증 실패:\n  " + "\n  ".join(problems))
-    return dict(manifest=len(listed), declared=len(ship), runtime=len(RUNTIME_REQUIRED), sha256=digest(Path(archive)))
+    return dict(manifest=len(listed), declared=len(ship), runtime=len(product.runtime_required), sha256=digest(Path(archive)))
 
 
 def make_zip(folder, archive):
@@ -153,6 +194,10 @@ def make_zip(folder, archive):
             if path.is_file():
                 z.write(path, (Path(folder.name) / path.relative_to(folder)).as_posix())
     return archive
+
+
+def pinned(name):
+    return [line for line in (ROOT / name).read_text("utf-8").split() if line]
 
 
 def digest(path):
@@ -179,7 +224,7 @@ def copy_tk(runtime):
             raise FileNotFoundError(f"Install the Tcl/Tk component of CPython: {name}")
 
 
-def write_launcher(output, cache):
+def write_launcher(output, cache, product):
     pip("download", "--no-deps", "--only-binary=:all:", "--dest", cache, "pip==25.0.1")
     with ZipFile(next(cache.glob("pip-25.0.1-*.whl"))) as wheel:
         stub = wheel.read("pip/_vendor/distlib/w64.exe")
@@ -187,26 +232,26 @@ def write_launcher(output, cache):
         raise ValueError("Invalid launcher stub SHA-256")
     payload = io.BytesIO()
     with ZipFile(payload, "w") as archive:
-        archive.writestr(ZipInfo("__main__.py"), (ROOT / "tools/launcher_main.py").read_bytes(),
+        archive.writestr(ZipInfo("__main__.py"), (ROOT / product.launcher).read_bytes(),
                          compress_type=ZIP_DEFLATED)
-    (output / "AnalysisSuite.exe").write_bytes(
+    (output / product.exe).write_bytes(
         stub + b"#!<launcher_dir>\\runtime\\pythonw.exe\n" + payload.getvalue()
     )
 
 
-def build(destination, embed):
+def build(destination, embed, product):
     if os.name != "nt" or platform.machine().upper() not in {"AMD64", "X86_64"} or sys.maxsize <= 2**32:
         raise SystemExit("Run on Windows x64 with 64-bit CPython.")
     if platform.python_version() != VERSION:
         raise SystemExit(f"Install full CPython {VERSION} with Tcl/Tk and pip.")
     if destination.exists():
         raise SystemExit(f"Destination already exists: {destination}. Choose a new --output path.")
-    ship, excluded = plan(ROOT)      # the list is checked first; nothing is downloaded or copied for a bad list
+    ship, excluded = plan(ROOT, product=product)      # the list is checked first; nothing is downloaded or copied for a bad list
     print(f"배포 {len(ship)}개 · 의도적 제외 {len(excluded)}개: " + ", ".join(f"{k} ({v})" for k, v in sorted(excluded.items())))
     destination.parent.mkdir(parents=True, exist_ok=True)
     with tempfile.TemporaryDirectory(dir=destination.parent) as scratch:
         work = Path(scratch)
-        output = work / "AnalysisSuite"
+        output = work / product.name
         runtime = output / "runtime"
         if embed is None:
             embed = work / EMBED
@@ -219,24 +264,25 @@ def build(destination, embed):
         (runtime / "python312._pth").write_text(PTH, "ascii")
         packages = runtime / "packages"
         pip("install", "--ignore-installed", "--only-binary=:all:", "--no-compile",
-            "--target", packages, "-r", ROOT / "requirements.txt")
+            "--target", packages, "-r", ROOT / product.requirements)
         for notice in (ROOT / "tools/notices").glob("*.txt"):
             shutil.copy2(notice, runtime)
-        shutil.copytree(ROOT / "tools/notices/Qt-notices", packages / "Qt-notices")
+        if product.qt:
+            shutil.copytree(ROOT / "tools/notices/Qt-notices", packages / "Qt-notices")
         for name in ship:
             target = output / name
             target.parent.mkdir(parents=True, exist_ok=True)
             shutil.copy2(ROOT / name, target)
-        verify_package(output, ROOT, ship)        # before any check runs: a missing file fails here, by name
-        write_launcher(output, work)
+        verify_package(output, ROOT, ship, product)        # before any check runs: a missing file fails here, by name
+        write_launcher(output, work, product)
         # Ship compiled bytecode.  Without it Python compiles thousands of library files the
         # first time each tool opens (seconds per tool, more with security scanning), and on
         # every start when the install folder is read-only.  'unchecked-hash' keeps the
         # .pyc valid after the folder is zipped and copied (timestamps change on the way).
         compiled = subprocess.run(
             [str(runtime / "python.exe"), "-m", "compileall", "-q", "-j", "0",
-             "--invalidation-mode", "unchecked-hash", str(packages), str(output / "suite"),
-             str(output / "modules"), str(output / "checks"), str(output / "start.py"), str(output / "run_module.py")],
+             "--invalidation-mode", "unchecked-hash", str(packages),
+             *(str(output / top) for top in sorted({n.split("/")[0] for n in ship if n.endswith(".py")}))],
             cwd=output)
         if compiled.returncode:
             print("compileall: some files could not be compiled (they are compiled on first use instead)")
@@ -245,7 +291,7 @@ def build(destination, embed):
         (output / "checks/release_files.json").write_text(
             json.dumps(files, ensure_ascii=False, indent=2), "utf-8")
         env = dict(os.environ, PYTHONUTF8="1")
-        subprocess.run([str(runtime / "python.exe"), "-B", "-X", "utf8", str(output / "checks/selfcheck.py")],
+        subprocess.run([str(runtime / "python.exe"), "-B", "-X", "utf8", str(output / product.check)],
                        cwd=output, env=env, check=True)
         output.rename(destination)
     print(destination)
@@ -253,18 +299,21 @@ def build(destination, embed):
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--output", type=Path, default=ROOT / "dist/AnalysisSuite")
+    parser.add_argument("--product", choices=sorted(PRODUCTS), default=SUITE.name)
+    parser.add_argument("--output", type=Path, help="Default: dist/<product>.")
     parser.add_argument("--embed", type=Path, help="Use a downloaded CPython embeddable package.")
     parser.add_argument("--check-list", action="store_true", help="Only check SOURCE_FILES.txt against the rules.")
     parser.add_argument("--zip", type=Path, help="Make and verify the final ZIP of an existing --output folder.")
     args = parser.parse_args()
+    product = PRODUCTS[args.product]
+    folder = (args.output or ROOT / "dist" / product.name).resolve()
     if args.check_list:
-        ship, excluded = plan(ROOT)
-        print(f"배포 목록 정상 · 배포 {len(ship)}개 · 의도적 제외 {len(excluded)}개")
+        ship, excluded = plan(ROOT, product=product)
+        print(f"{product.name} 배포 목록 정상 · 배포 {len(ship)}개 · 의도적 제외 {len(excluded)}개")
     elif args.zip:
-        make_zip(args.output.resolve(), args.zip.resolve())
-        summary = verify_zip(args.zip.resolve())
+        make_zip(folder, args.zip.resolve())
+        summary = verify_zip(args.zip.resolve(), product=product)
         print(f"최종 ZIP 검증 통과 · 배포 목록 {summary['manifest']}개 · 선언 파일 {summary['declared']}개 · "
               f"런타임·런처 {summary['runtime']}개 · SHA-256 {summary['sha256']} · {args.zip}")
     else:
-        build(args.output.resolve(), args.embed)
+        build(folder, args.embed, product)

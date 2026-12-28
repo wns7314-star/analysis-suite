@@ -12,7 +12,7 @@ from pathlib import Path
 
 from openpyxl.utils import column_index_from_string
 
-sys.path[:0] = [str(Path(__file__).resolve().parent), str(Path(__file__).resolve().parents[2] / "modules/runtat")]
+sys.path[:0] = [str(Path(__file__).resolve().parent), str(Path(__file__).resolve().parents[2] / "runtat/app")]
 import mes_reader as M
 import preview
 

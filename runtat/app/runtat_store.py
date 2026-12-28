@@ -2,7 +2,7 @@
 
     사용자 폴더/runtat/설정/열맞추기/*.json · 설정/최근파일.json
     사용자 폴더/runtat/데이터/메모.json · 데이터/최근_TAT_기준.json
-프로그램 폴더와 분석 건 폴더에는 쓰지 않는다.  실제 값이 들어 있으므로 밖으로 보내지 않는다.
+분석 워크스페이스 안에 있던 때와 같은 자리라 그때 쓴 메모가 그대로 보인다.  프로그램 폴더에는 쓰지 않는다.  실제 값이 들어 있으므로 밖으로 보내지 않는다.
 """
 import json
 import re
@@ -15,7 +15,7 @@ from suite.core import user_dir, write_json
 
 
 class Store:
-    waiting = {}                        # 저장하지 못한 설정 · 목표 {path: (내용, 그때 파일 내용)}.  도구를 다시 만들어도 남게 프로그램 전체가 함께 쓴다
+    waiting = {}                        # 저장하지 못한 설정 · 목표 {path: (내용, 그때 파일 내용)}.  프로그램 전체가 함께 쓴다
     lock = threading.Lock()             # 읽기 스레드의 저장과 화면의 다시 저장이 겹치지 않게
 
     def __init__(self, root=None):

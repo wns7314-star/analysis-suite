@@ -11,7 +11,7 @@ from html import escape
 from pathlib import Path
 
 sys.path[:0] = [str(Path(__file__).resolve().parent), str(Path(__file__).resolve().parent.parent / "stage1"),
-                str(Path(__file__).resolve().parents[2] / "modules/runtat")]
+                str(Path(__file__).resolve().parents[2] / "runtat/app")]
 import mes_reader as M
 import preview
 import read_mes
