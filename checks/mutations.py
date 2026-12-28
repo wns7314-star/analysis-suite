@@ -775,6 +775,10 @@ MUTATIONS = [
      "        self.store_label.bind('<Configure>',",
      "        self.store_label.bind('<<Never>>',",
      ["test_pc_bugfixes.WorkFolder149.test_the_whole_warning_is_readable_at_every_window_width"]),
+    ("빨간 안내에 글꼴에 없을 수 있는 기호를 다시 넣음 (Dot #301)", "suite/ui.py",
+     "\\n주의: 프로그램 폴더 안(이전 버전 포함)",
+     "\\n⚠ 프로그램 폴더 안(이전 버전 포함)",
+     ["test_pc_bugfixes.WorkFolder149.test_the_whole_warning_is_readable_at_every_window_width"]),
     # Run · TAT 현황 (작업방 #226)
     ("붙여넣은 날짜에 연도가 없어도 그냥 읽음 (런탯)", "runtat/app/runtat_load.py",
      "    if isinstance(source.data, str):\n        check_years(result)",

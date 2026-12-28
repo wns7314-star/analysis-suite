@@ -365,11 +365,11 @@ class Hub:
 
     def show_store(self):
         if inside_installed(self.store):
-            self.store_text.set(f'작업 폴더 · {self.store}\n⚠ 프로그램 폴더 안(이전 버전 포함): 저장한 작업은 그대로 있습니다. 이 폴더의 '
+            self.store_text.set(f'작업 폴더 · {self.store}\n주의: 프로그램 폴더 안(이전 버전 포함): 저장한 작업은 그대로 있습니다. 이 폴더의 '
                                 '분석 건 폴더들을 문서 폴더 등으로 복사한 뒤 [보관 폴더 변경]으로 그 폴더를 고르세요')
             self.store_label.configure(foreground=theme.RED)
         elif inside_program(self.store):
-            self.store_text.set(f'작업 폴더 · {self.store}\n⚠ 프로그램 폴더 안: 새 버전으로 바꾸면 사라지고, 폴더째 공유하면 '
+            self.store_text.set(f'작업 폴더 · {self.store}\n주의: 프로그램 폴더 안: 새 버전으로 바꾸면 사라지고, 폴더째 공유하면 '
                                 '작업도 함께 넘어갑니다 — [보관 폴더 변경]으로 문서 폴더 등으로 옮기세요')
             self.store_label.configure(foreground=theme.RED)
         else:

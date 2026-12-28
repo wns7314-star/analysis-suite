@@ -1345,7 +1345,9 @@ class WorkFolder149(unittest.TestCase):
                 self.hub.show_store()
             first, warning = self.hub.store_text.get().split("\n")
             self.assertTrue(first.endswith(str(long)))
-            self.assertTrue(warning.startswith("⚠") and "[보관 폴더 변경]" in warning)
+            self.assertTrue(warning.startswith("주의:") and "[보관 폴더 변경]" in warning)
+            # Dot #301: a symbol the font lacks (⚠) left the whole line blank on screen
+            self.assertNotRegex(warning, r"[\u2600-\u27bf\ufe0f\U0001f000-\U0001ffff]")
             heights = []
             for width in (1320, 1000, 1320):        # narrower, and wide again
                 self.root.geometry(f"{width}x700")
