@@ -7,6 +7,7 @@ import re
 import sqlite3
 import subprocess
 import sys
+import tempfile
 import uuid
 from contextlib import contextmanager
 from dataclasses import dataclass
@@ -50,6 +51,49 @@ def inside_program(folder):
         return Path(folder).resolve().is_relative_to(BASE.resolve())
     except (OSError, ValueError):
         return False
+
+
+UNPACK_HELP = ('ZIP을 문서 폴더 같은 곳에 [모두 압축 풀기]로 푼 뒤, 풀린 AnalysisSuite 폴더 안의 AnalysisSuite.exe를 실행하세요. '
+               '다른 사람에게 줄 때는 폴더나 exe 말고 받은 ZIP 파일을 그대로 전달하세요.')
+
+
+def missing_program_files():
+    """The program's own code files (modules/, suite/) the package was built with and that are not there now."""
+    try:
+        listed = json.loads((BASE / 'checks/release_files.json').read_text('utf-8'))
+    except (OSError, ValueError):
+        return []       # source folder, or the whole folder is gone (open_problem looks at the tool itself)
+    return [n for n in listed if n.startswith(('modules/', 'suite/')) and not (BASE / n).is_file()]
+
+
+def start_problem():
+    """What would make tools fail later, said when the program starts (#286); '' when nothing is wrong."""
+    missing = missing_program_files()
+    if missing:
+        return f'프로그램 파일 {len(missing)}개가 없습니다 (예: {missing[0]}).\n\n{UNPACK_HELP}'
+    try:
+        temporary = BASE.is_relative_to(Path(tempfile.gettempdir()).resolve())
+    except (OSError, ValueError):
+        temporary = False
+    if temporary:
+        return ('프로그램이 임시 폴더에서 실행 중입니다. 압축 프로그램 창에서 바로 실행하면 이렇게 되며, '
+                f'임시 폴더가 지워지면 도구가 열리지 않습니다.\n{BASE}\n\n{UNPACK_HELP}')
+    return ''
+
+
+def open_problem(tool, exc):
+    """Why a tool did not open: a program file that is gone is said as that, not as a bare 'No such file' (#286)."""
+    name = getattr(exc, 'filename', None) if isinstance(exc, FileNotFoundError) else None
+    gone = [str(name)] if isinstance(name, (str, os.PathLike)) and inside_program(name) else []
+    if not gone and not tool.panel_entry.is_file():
+        gone = [str(tool.panel_entry)]
+    if not gone:
+        gone = [str(BASE / n) for n in missing_program_files()[:1]]
+    if not gone:
+        return str(exc)
+    return ('프로그램 파일이 없어졌습니다. 등록한 사진이나 분석 건 문제가 아닙니다.\n'
+            f'없는 파일: {gone[0]}\n\n압축을 풀지 않고 실행했거나, 프로그램 폴더가 옮겨짐·지워짐·연결 끊김(공유 폴더, USB) 상태일 때 생깁니다.\n'
+            f'프로그램을 닫고 {UNPACK_HELP}\n\n(오류 내용: {exc})')
 
 
 @dataclass(frozen=True)

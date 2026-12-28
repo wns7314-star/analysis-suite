@@ -2349,6 +2349,7 @@ class CleanupStage8(unittest.TestCase):
             self.assertEqual(v["normal"], 4)
             self.assertEqual(v["defect"], 4)
             self.assertTrue(v["conclusion"].startswith("높이 1: 정상 "))
+            self.assertEqual(set(v["pair"]), {"A_Normal.png", "B_Defect.png"})      # #286: 두 장 겹쳐 비교도 열림
         self.assertTrue(data["ok"])
 
 

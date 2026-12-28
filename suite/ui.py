@@ -11,7 +11,7 @@ from .guides import GuideView
 from .panels import Session
 from . import theme
 from .preview import Preview
-from .core import IMAGE_TYPES, Project, discover, inside_program, open_local, project_list, start_tool, user_dir, workspace, write_json
+from .core import IMAGE_TYPES, Project, discover, inside_program, open_local, open_problem, project_list, start_tool, user_dir, workspace, write_json
 from . import panels
 from . import case_results
 
@@ -225,7 +225,7 @@ class Hub:
         try:
             return fn()
         except (ValueError,OSError,sqlite3.Error,RuntimeError) as exc:
-            self.status.set(str(exc))
+            self.status.set(str(exc).split('\n')[0])  # one line here, all of it in the message
             messagebox.showerror('분석 결과 통합 시스템',str(exc),parent=self.root)
 
     def reload_tools(self):
@@ -598,7 +598,7 @@ class Hub:
                 session=Session(self.deck,self.project,tool)
             except Exception as exc:
                 self.show_overview()
-                raise RuntimeError(f'{tool.title} 작업 화면을 열 수 없습니다. {exc}') from exc
+                raise RuntimeError(f'{tool.title} 작업 화면을 열 수 없습니다. {open_problem(tool,exc)}') from exc
             self.sessions[key]=session
         if self.active and self.active is not session:
             self.active.hide()

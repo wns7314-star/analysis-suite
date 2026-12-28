@@ -1004,6 +1004,94 @@ class ColumnKept284(unittest.TestCase):
             self.assertEqual(shown, [("CD1", "정상")])
 
 
+class SharedCopy286(unittest.TestCase):
+    """쥬드님 #286: 공유받은 사람이 두 장 겹쳐 비교를 열 때 ‘[Errno 2] No such file or directory’. 배포 파일만 다른 폴더에
+    복사한 프로그램을 따로 띄워, 정상일 때 열리는지와 프로그램 파일이 없어졌을 때 무엇을 하라고 알려 주는지 확인."""
+
+    CHILD = """
+import json, os, shutil, sys, tempfile
+from pathlib import Path
+app, work, scenario = Path(sys.argv[1]), Path(sys.argv[2]), sys.argv[3]
+sys.path.insert(0, str(app))
+import tkinter as tk
+from tkinter import messagebox
+said = []
+messagebox.showerror = lambda title, text, **k: said.append(text)
+from suite.core import Project, start_problem
+from suite.ui import Hub
+root = tk.Tk()
+hub = Hub(root, work / 'store')
+case = Project.create(work / 'store', '공유')
+originals = work / '원본'
+originals.mkdir()
+for n in ('A_Normal.png', 'B_Defect.png'):
+    shutil.copy2(app / 'checks/samples/Comparison' / n, originals / n)
+case.add_inputs(sorted(originals.iterdir()))
+hub.reload_projects(case.id)
+root.update()
+tempfile.tempdir = str(work / 'temp')
+out = {'before': start_problem()}
+if scenario == 'folder':
+    shutil.rmtree(app / 'modules' / 'comparison')
+elif scenario == 'helper':
+    (app / 'modules/comparison/pair_compare.py').unlink()
+elif scenario == 'case':
+    Hub.guard(hub, lambda: (_ for _ in ()).throw(ValueError('첫 줄\\n둘째 줄')))
+out['after'] = start_problem()
+tempfile.tempdir = str(app.parent)
+out['in_temp'] = start_problem()
+if scenario != 'case':
+    hub.guard(lambda: hub.choose_tool(next(t for t in hub.tools if t.id == 'comparison')))
+root.update()
+pair = hub.active.app.pair if hub.active else None
+out.update(said=said, status=hub.status.get(), pair=[p.path.name for p in (pair.a, pair.b) if p] if pair else None)
+Path(sys.argv[4]).write_text(json.dumps(out, ensure_ascii=False), 'utf-8')
+os._exit(0)
+"""
+
+    def shared(self, scenario):
+        import os
+        import shutil
+        import subprocess
+        with tempfile.TemporaryDirectory() as t:
+            t = Path(t).resolve()
+            app, work = t / "받은 사람 PC" / "AnalysisSuite", t / "work"
+            for folder in ("modules", "suite", "checks/samples/Comparison"):
+                shutil.copytree(ROOT / folder, app / folder, ignore=shutil.ignore_patterns("__pycache__"))
+            (work / "temp").mkdir(parents=True)
+            names = [p.relative_to(app).as_posix() for top in ("modules", "suite") for p in (app / top).rglob("*") if p.is_file()]
+            (app / "checks/release_files.json").write_text(json.dumps(dict.fromkeys(names, "")), "utf-8")
+            (work / "child.py").write_text(self.CHILD, "utf-8")
+            done = subprocess.run([sys.executable, "-X", "utf8", str(work / "child.py"), str(app), str(work), scenario, str(work / "out.json")],
+                                  capture_output=True, timeout=120, cwd=work,
+                                  env=dict(os.environ, LOCALAPPDATA=str(work / "local"), ANALYSIS_PRELAUNCH="0"))
+            self.assertEqual(done.returncode, 0, done.stderr.decode("utf-8", "replace")[-2000:])
+            return json.loads((work / "out.json").read_text("utf-8"))
+
+    def test_a_complete_copy_in_another_folder_opens_with_the_two_images(self):
+        r = self.shared("complete")
+        self.assertEqual((r["said"], r["before"], r["after"]), ([], "", ""))
+        self.assertEqual(sorted(r["pair"]), ["A_Normal.png", "B_Defect.png"])
+        self.assertIn("임시 폴더에서 실행 중", r["in_temp"])
+        self.assertIn("모두 압축 풀기", r["in_temp"])
+
+    def test_a_program_file_gone_after_the_start_says_what_to_do(self):
+        for scenario, gone in (("folder", "panel.py"), ("helper", "pair_compare.py")):
+            with self.subTest(scenario):
+                r = self.shared(scenario)
+                self.assertIsNone(r["pair"])
+                self.assertEqual(len(r["said"]), 1)
+                for words in ("프로그램 파일이 없어졌습니다", gone, "모두 압축 풀기", "ZIP 파일을 그대로", "오류 내용"):
+                    self.assertIn(words, r["said"][0])
+                self.assertNotIn("\n", r["status"])
+                self.assertEqual(r["before"], "")
+                self.assertIn("없습니다", r["after"])      # the next start says it at once
+
+    def test_other_errors_keep_their_own_words(self):
+        r = self.shared("case")
+        self.assertEqual((r["said"], r["status"]), (["첫 줄\n둘째 줄"], "첫 줄"))
+
+
 class WorkFolder149(unittest.TestCase):
     """뮤즈 149-3 ②: 작업(분석 건)은 프로그램 폴더 밖 이 PC·이 Windows 사용자 폴더에 있음 — 허브에 위치를 보이고,
     프로그램 폴더 안을 고르면 경고 (새 버전으로 바꾸면 사라지고, 풀린 폴더째 공유하면 작업이 함께 넘어감)."""

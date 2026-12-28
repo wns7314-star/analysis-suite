@@ -65,7 +65,8 @@ jobs:
           $sha = (Get-FileHash -Algorithm SHA256 $zip).Hash.ToLower()
           "$sha  AnalysisSuite_Windows_x64.zip" | Set-Content -Encoding ascii (Join-Path $env:RUNNER_TEMP "AnalysisSuite_Windows_x64.zip.sha256")
           Write-Output "ZIP_SHA256 $sha"
-          $unpacked = Join-Path $env:RUNNER_TEMP ("unzipped_" + [guid]::NewGuid().ToString("N"))
+          # another user's PC: a folder with Korean letters, not where it was built
+          $unpacked = Join-Path $env:RUNNER_TEMP ("받은사람PC_" + [guid]::NewGuid().ToString("N"))
           Expand-Archive -Path $zip -DestinationPath $unpacked
           $app = Join-Path $unpacked "AnalysisSuite"
           $out = Join-Path $env:RUNNER_TEMP "examples.json"

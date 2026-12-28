@@ -2,7 +2,7 @@ import os
 import sys
 import traceback
 from pathlib import Path
-from .core import BASE,user_dir
+from .core import BASE,start_problem,user_dir
 
 
 def setup_runtime():
@@ -19,7 +19,9 @@ def check_examples(root,out):
     """The installed package itself, as a user starts it: in a first case and in a second case switched to,
     the measurement reader's bundled example (synthetic normal/defect pairs, 도구 재편 단계 8 — the old measurement
     analysis example went with that tool) opens with its [정상]/[불량] marks and makes the comparison table.
+    In each case the two-image comparison opens with two registered originals (#286).
     Writes the result to out and exits 1 when either case did not show it."""
+    import shutil
     from tempfile import TemporaryDirectory
     from .core import Project,write_json
     from .ui import Hub
@@ -41,9 +43,19 @@ def check_examples(root,out):
                             columns=[item.label for item in result.items],file=str(example),
                             normal=result.normal_images,defect=result.defect_images,
                             conclusion=result.items[0].conclusion if result.items else '')
+            originals=Path(scratch)/f'원본 {key}'
+            originals.mkdir()
+            for picture in ('A_Normal.png','B_Defect.png'):
+                shutil.copy2(BASE/'checks/samples/Comparison'/picture,originals/picture)
+            case.add_inputs(sorted(originals.iterdir()))
+            hub.choose_tool(next(t for t in hub.tools if t.id=='comparison'))
+            root.update()
+            pair=hub.active.app.pair
+            found[key]['pair']=[p.path.name if p else None for p in (pair.a,pair.b)]
         root.destroy()
     ok=(all(v['rows']==8 and len(v['columns'])==3 and v['normal']==4 and v['defect']==4
-            and v['status'].startswith('예제 · ') and v['active_case']==v['case_id'] for v in found.values())
+            and v['status'].startswith('예제 · ') and v['active_case']==v['case_id']
+            and set(v['pair'])=={'A_Normal.png','B_Defect.png'} for v in found.values())
         and found['first']['case_id']!=found['second']['case_id'])
     write_json(out,dict(ok=ok,**found))
     if not ok:
@@ -73,6 +85,10 @@ def launch():
                 root.destroy()
         else:
             Hub(root)
+            problem=start_problem()
+            if problem:
+                from tkinter import messagebox
+                root.after(300,lambda:messagebox.showwarning('프로그램 폴더 확인',problem,parent=root))
             root.mainloop()
     except Exception:
         message=traceback.format_exc()
