@@ -21,6 +21,22 @@ class PackageList(unittest.TestCase):
         self.assertTrue(all(reason for reason in excluded.values()))
         self.assertFalse(any(n.startswith('"') or "\\" in n for n in ship))
 
+    def test_run_tat_is_a_separate_package(self):
+        """쥬드님 #277: 분석 워크스페이스에는 Run·TAT가 없고, RunTAT에는 Run·TAT에 필요한 것만."""
+        import build_windows as b
+        suite, runtat = set(b.plan(BASE)[0]), set(b.plan(BASE, product=b.RUNTAT)[0])
+        self.assertEqual([n for n in suite if "runtat" in n.lower() or "run_tat" in n], [])
+        self.assertTrue({"run_tat.py", "RunTAT_안내.html", "runtat/app/panel.py", "checks/test_runtat.py"} <= runtat)
+        self.assertEqual([n for n in runtat if n.startswith("modules/")], [])
+        self.assertEqual({n for n in runtat if n.startswith("suite/")},
+                         {"suite/__init__.py", "suite/boot.py", "suite/core.py", "suite/theme.py"})
+        text = (BASE / "SOURCE_FILES.txt").read_text("utf-8")
+        with self.assertRaises(b.PackagingError) as caught:
+            b.plan(BASE, text.replace("runtat/app/tat_calc.py\n", ""), b.RUNTAT)
+        self.assertIn("runtat/app/tat_calc.py", str(caught.exception))
+        whole = set(b.pinned("requirements.txt"))
+        self.assertTrue(set(b.pinned("runtat/requirements.txt")) <= whole)      # the same versions in both programs
+
     def test_quoted_or_missing_entries_stop_the_list_check(self):
         import build_windows as b
         text = (BASE / "SOURCE_FILES.txt").read_text("utf-8")

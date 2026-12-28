@@ -7,8 +7,8 @@ Any of them coming from outside the copy (for example the original repository) m
 
     python -I mutation_child.py --root COPY --checks COPY/checks --report OUT.json --original REPO test ...
 
-Only the original's own code is forbidden (REPO/checks, modules, suite, tools and the entry points start.py,
-run_module.py): the interpreter's standard library and dependencies may live anywhere, even under REPO (the CI
+Only the original's own code is forbidden (REPO/checks, modules, suite, tools, runtat and the entry points start.py,
+run_module.py, run_tat.py): the interpreter's standard library and dependencies may live anywhere, even under REPO (the CI
 copies the portable runtime there) — they are recorded apart, as 'runtime'.
 """
 import argparse
@@ -18,9 +18,9 @@ import sys
 import unittest
 from pathlib import Path
 
-PRODUCT = ("suite", "modules", "tools")
-ORIGINAL_CODE = ("checks", "modules", "suite", "tools")
-ENTRY_POINTS = ("start.py", "run_module.py")
+PRODUCT = ("suite", "modules", "tools", "runtat")
+ORIGINAL_CODE = ("checks", "modules", "suite", "tools", "runtat")
+ENTRY_POINTS = ("start.py", "run_module.py", "run_tat.py")
 
 
 def main(argv=None):

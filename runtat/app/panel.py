@@ -25,6 +25,7 @@ from suite import theme
 FILL = {"over": theme.RED_SOFT, "soon": theme.YELLOW_SOFT, "check": "#e9e2fa", "unknown": "#e6e6e6", "plain": theme.PAPER}
 COLUMNS = [("#0", "순위 · LOT", 14), ("kind", "모델 · 목적", 21), ("verdict", "판정", 13), ("spent", "지금 / 목표", 12),
            ("finish", "예상 완성", 15), ("note", "이유 · 메모", 32)]
+GUIDE = HERE.parents[1] / "RunTAT_안내.html"
 WATCH_MS = 2000
 RETRY_MS = 5000                         # 저장하지 못한 메모를 다시 저장해 보는 간격
 
@@ -43,8 +44,9 @@ def parse_ref(words):
 
 
 class RunTat:
-    def __init__(self, parent, project, store=None):
-        self.project, self.store = project, store or Store()
+    def __init__(self, parent, out, store=None):
+        """out: 보고용 그림과 원본 표 확인 파일을 저장할 폴더 (처음 저장할 때 만든다)."""
+        self.out, self.store = Path(out), store or Store()
         self.view = None                    # 지금 화면의 Loaded
         self.rows, self.shown = [], {}      # 화면 순서의 Row 전부 · {줄 id: Row}
         self.current = None                 # 메모 칸이 가리키는 (번호, 모델코드)
@@ -110,6 +112,7 @@ class RunTat:
         ttk.Button(row, text="파일 열기", style="Primary.TButton", command=self.ask_file).pack(side="left", padx=4)
         ttk.Button(row, text="붙여넣기 (Ctrl+V)", command=self.paste).pack(side="left", padx=4)
         ttk.Button(row, text="예제 보기 (가짜 데이터)", command=self.open_example).pack(side="left", padx=4)
+        ttk.Button(row, text="사용법", command=self.open_guide).pack(side="left", padx=4)
         self.recent_button = ttk.Button(box, command=self.open_recent)
         self.recent_button.pack(pady=(10, 0))
         tk.Label(box, text="파일이 다시 저장되면 자동으로 새로 읽어요. 원본 Excel은 바꾸지 않아요.\n"
@@ -546,9 +549,10 @@ class RunTat:
     def open_original(self):
         """원본 표와 문제 칸을 HTML로 저장하고, 고른 LOT의 칸으로 연다."""
         view, row = self.view, self.selected()
-        out = self.project.output_dir("runtat") / f"원본 표 확인_{Path(view.source.name).stem}.html"
+        out = self.out / f"원본 표 확인_{Path(view.source.name).stem}.html"
         temp = out.with_name("." + out.name + ".tmp")
         try:
+            self.output()
             temp.write_text(preview.result_html(view.book, view.result), encoding="utf-8")
             temp.replace(out)
         except OSError as error:
@@ -594,7 +598,7 @@ class RunTat:
         report = R.build(self.view, self.rows, self.chip, self.find.get(), self.note_text)
         kept = self.report_words
         words = kept[1] if kept and kept[0] == report.code else R.first_words(report)
-        self.report = ReportPage(self.deck, report, words, lambda: self.project.output_dir("runtat"), self.close_report)
+        self.report = ReportPage(self.deck, report, words, self.output, self.close_report)
         self.warn()
         self.show_page()
 
@@ -605,21 +609,25 @@ class RunTat:
         self.warn()
         self.show_page()
 
-    # ── 허브 연결 ──────────────────────────────────────────────────────────────────────────────────
+    # ── 창 연결 ───────────────────────────────────────────────────────────────────────────────────
+    def output(self):
+        self.out.mkdir(parents=True, exist_ok=True)
+        return self.out
+
+    def open_guide(self):
+        webbrowser.open(GUIDE.as_uri())
+
     def _later(self, name, ms, call):
         if name in self.timers:
             self.page.after_cancel(self.timers[name])
         if not self.closed:
             self.timers[name] = self.page.after(ms, call)
 
-    def ready_to_reset(self):
-        return not self.worker and self.save_note()
-
     def _draft_words(self):
         return "\n\n".join(f"[{lot}]\n{text or '(메모를 지움)'}" for lot, text in self._drafts())
 
     def may_close(self):
-        """닫기 전에 허브가 묻는다.  저장 못 한 메모가 있으면 버리겠다고 답할 때만 닫는다."""
+        """닫기 전에 창이 묻는다.  저장 못 한 메모가 있으면 버리겠다고 답할 때만 닫는다."""
         self.discard = not self.save_note() and messagebox.askyesno(
             "저장 안 된 메모", f"아래 메모를 저장하지 못했어요. 지금 닫으면 사라져요.\n\n{self._draft_words()}\n\n메모를 버리고 닫을까요?",
             default="no", icon="warning", parent=self.page)
@@ -635,18 +643,3 @@ class RunTat:
             self.page.after_cancel(timer)
         if self.worker:
             self._finish_worker()
-
-
-def build_panel(parent, project, tool):
-    return RunTat(parent, project)
-
-
-if __name__ == "__main__":
-    from suite.core import Project, load_context
-    root = tk.Tk()
-    root.title("Run · TAT 현황")
-    root.geometry("1080x720")
-    theme.apply(root)
-    app = build_panel(root, Project(load_context()["project_dir"]), None)
-    root.protocol("WM_DELETE_WINDOW", lambda: app.may_close() and (app.close_panel(), root.destroy()))
-    root.mainloop()

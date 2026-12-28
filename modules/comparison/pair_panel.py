@@ -25,9 +25,10 @@ BAR_COLOR = '#ffc765'      # the scale bar the user clicked (same as 직접 측�
 SLIDER = {'겹쳐 보기': ('불량 B 비율', 50), '밀어 보기': ('경계 위치', 50), '차이 강조': ('차이 기준(밝기)', 30)}
 
 
-# each has its own zoom/position: the pictures (in A's coordinates), and one picture alone in its own pixels while
-# the user clicks the ends of its scale bar
-GROUPS = ('stage', 'scale')
+# each has its own zoom/position: A and the overlaid views ('stage', A's pixels), B beside A ('b', B's own pixels —
+# the whole picture, never cut by the alignment), and one picture alone while the user clicks the ends of its scale bar
+GROUPS = ('stage', 'b', 'scale')
+WHEEL = 1.1         # one notch of the wheel; scrolling all the way out always ends at the start view
 
 
 SIDE_TAG = {'normal': '[정상] ', 'defect': '[불량] '}
@@ -71,9 +72,9 @@ class View:
         self.title = ''
         c = self.canvas
         c.bind('<Configure>', lambda _e: panel.resized())
-        c.bind('<MouseWheel>', lambda e: panel.zoom_at(1.25 if e.delta > 0 else 0.8, e.x, e.y))
-        c.bind('<Button-4>', lambda e: panel.zoom_at(1.25, e.x, e.y))
-        c.bind('<Button-5>', lambda e: panel.zoom_at(0.8, e.x, e.y))
+        c.bind('<MouseWheel>', lambda e: panel.zoom_at(WHEEL ** (e.delta / 120), e.x, e.y, side))
+        c.bind('<Button-4>', lambda e: panel.zoom_at(WHEEL, e.x, e.y, side))
+        c.bind('<Button-5>', lambda e: panel.zoom_at(1 / WHEEL, e.x, e.y, side))
         c.bind('<ButtonPress-3>', lambda e: panel.pan_start(e.x, e.y))
         c.bind('<B3-Motion>', lambda e: panel.pan_move(e.x, e.y))
         c.bind('<Button-1>', lambda e: panel.click(self.side, e.x, e.y))
@@ -169,8 +170,10 @@ class PairPanel:
         self.slider.pack(side='left')
         ttk.Separator(tools, orient='vertical').pack(side='left', fill='y', padx=10)
         ttk.Button(tools, text='위치 자동 맞춤', command=self.auto_align).pack(side='left')
-        for text, d in (('←', (-1, 0)), ('→', (1, 0)), ('↑', (0, -1)), ('↓', (0, 1))):
-            ttk.Button(tools, text=text, width=3, command=lambda d=d: self.nudge(*d)).pack(side='left', padx=1)
+        self.arrows = [ttk.Button(tools, text=text, width=3, command=lambda d=d: self.nudge(*d)) for text, d in
+                       (('←', (-1, 0)), ('→', (1, 0)), ('↑', (0, -1)), ('↓', (0, 1)))]
+        for arrow in self.arrows:
+            arrow.pack(side='left', padx=1)
         ttk.Button(tools, text='맞춤 보기', command=lambda: self.fit()).pack(side='right')
 
         # 도구 재편 단계 7: 다르게 보이는 영역 — 어느 보기에서나 윤곽, 면적률, 민감도, 캡처 (판정이 아님)
@@ -200,8 +203,11 @@ class PairPanel:
         ttk.Label(page, textvariable=self.status, wraplength=1000, foreground=theme.MUTED).pack(side='bottom', anchor='w', pady=(4, 0))
         body = ttk.PanedWindow(page, orient='horizontal')
         body.pack(fill='both', expand=True)
+        self.body = body
+        self.side_share = None          # how the user had the pictures and the results divided, while overlaid
+        body.bind('<Configure>', lambda _e: self.fit_stage())
         self.stage = ttk.Frame(body)
-        side = ttk.Frame(body)
+        self.results = side = ttk.Frame(body)
         body.add(self.stage, weight=3)
         body.add(side, weight=1)
         self.stage.rowconfigure(0, weight=1)
@@ -332,7 +338,7 @@ class PairPanel:
         bar.points, bar.dirty, bar.error = [], True, ''
         self.scale_side = side
         self.pending = {'a': [], 'b': []}
-        self.tf['scale'].update(fit=True, moved=False)
+        self.fit_later('scale')
         self.layout_stage()
         self.refresh()
 
@@ -349,7 +355,7 @@ class PairPanel:
     def bar_click(self, x, y):
         side = self.scale_side
         picture, bar = getattr(self, side), self.bars[side]
-        point = self.to_a(x, y)
+        point = self.to_image(x, y)
         if not (0 <= point[0] < picture.image.width and 0 <= point[1] < picture.image.height):
             return
         if len(bar.points) == 2:          # a third click starts over
@@ -644,9 +650,7 @@ class PairPanel:
         self.cache.clear()
         if not picture.scale:
             self.read_footer(side, picture)
-        if side == 'a':
-            for g in GROUPS:
-                self.tf[g]['fit'], self.tf[g]['moved'] = True, False
+        self.fit_later(*GROUPS)         # a new picture starts whole and in the middle, A and B alike
         if align and self.a and self.b:
             self.auto_align()
         else:
@@ -751,12 +755,15 @@ class PairPanel:
             self.region_data = pc.region(self.a, self.b, self.ratio, self.offset, self.sensitivity.get())
         return self.region_data
 
-    def draw_region(self, picture, size):
+    def draw_region(self, picture, size, name):
         r = self.region()
         if r is None:
             return picture
         key = ('region', round(r.sensitivity, 3), self.offset, self.ratio)
-        line = self.rendered(r.outline.convert('RGB'), size, key).convert('L').point(lambda v: 255 if v > 40 else 0)
+        t = self.view_of(name)
+        if name == 'b':         # the outline is on A's grid; B stands in its own pixels
+            t = dict(zoom=t['zoom'] / self.ratio, origin=self.b_to_a(t['origin']))
+        line = self.rendered(r.outline.convert('RGB'), size, key, t).convert('L').point(lambda v: 255 if v > 40 else 0)
         return pc.outlined(picture, line)
 
     def save_capture(self):
@@ -787,16 +794,45 @@ class PairPanel:
             self.views['b'].canvas.grid(row=0, column=1, sticky='nsew', padx=(2, 0))
         else:
             self.views['o'].canvas.grid(row=0, column=0, columnspan=2, sticky='nsew')
+        # overlaid: the scale-bar line is not used there, its height goes to the picture
+        if self.overlaid():
+            self.scale_box.pack_forget()
+        elif not self.scale_box.winfo_manager():
+            self.scale_box.pack(fill='x', pady=(0, 4), before=self.body)
+        self.fit_stage()
+
+    def overlaid(self):
+        return not self.scale_side and self.mode.get() != NEED_TWO
+
+    def fit_stage(self):
+        """Overlaid views: the picture area takes the picture's own shape, so nothing is left empty beside it (쥬드님
+        #277) — as far as the results keep the width they need.  Side by side: divided as the user had it."""
+        body = self.body
+        width, height = body.winfo_width(), body.winfo_height()
+        if width < 50 or height < 50:
+            return
+        if self.overlaid() and self.a:
+            if self.side_share is None:
+                self.side_share = body.sashpos(0) / width
+            results = max(self.results.winfo_reqwidth(), sum(list(self.column_width.values())[:-1]) + 20)
+            want = min(round(height * self.a.image.width / self.a.image.height), width - results)
+            body.sashpos(0, max(want, width // 3))
+        elif not self.overlaid() and self.side_share is not None:
+            body.sashpos(0, round(self.side_share * width))
+            self.side_share = None
 
     def mode_changed(self):
         mode = self.mode.get()
         if self.scale_side:
             self.end_pick()
+        self.fit_later('stage', 'b')    # every view opens whole and in the middle, whatever was zoomed before
         self.layout_stage()
         if mode == NEED_TWO:
             self.side_by_side_button.pack_forget()
         else:
             self.side_by_side_button.pack(side='right', padx=(6, 0), before=self.steps_label)
+        for arrow in self.arrows:       # they move B over A: nothing to see while the two stand apart
+            arrow.state(['disabled' if mode == NEED_TWO else '!disabled'])
         label, default = SLIDER.get(mode, ('', None))
         self.slider_label.configure(text=label)
         if default is None:
@@ -819,20 +855,13 @@ class PairPanel:
             return (self.scale_side,)
         return ('a', 'b') if self.mode.get() == NEED_TWO else ('o',)
 
-    @property
-    def group(self):
-        return 'scale' if self.scale_side else 'stage'
-
-    @property
-    def zoom(self):
-        return self.tf['stage']['zoom']
-
-    @property
-    def origin(self):
-        return self.tf['stage']['origin']
+    def fit_later(self, *groups):
+        for g in groups:
+            self.tf[g].update(fit=True, moved=False)
 
     def fit(self):
-        self.tf[self.group].update(fit=True, moved=False)
+        self.fit_later(*(('scale',) if self.scale_side else ('stage', 'b')))
+        self.fit_stage()
         self.repaint()
 
     def resized(self):
@@ -841,22 +870,35 @@ class PairPanel:
                 self.tf[g]['fit'] = True  # keep the whole picture in view until the user zooms or moves
         self.repaint()
 
-    def apply_fit(self):
-        picture = getattr(self, self.scale_side) if self.scale_side else self.a
-        if not picture:
-            return
-        w, h = self.views[self.active_views()[0]].size()
-        zoom = min(w / picture.image.width, h / picture.image.height)
-        self.tf[self.group].update(zoom=zoom, fit=False,
-                                   origin=((picture.image.width - w / zoom) / 2, (picture.image.height - h / zoom) / 2))
+    def shown_picture(self, name):
+        """The picture whose own pixels the canvas `name` shows."""
+        return getattr(self, self.scale_side) if self.scale_side else self.b if name == 'b' else self.a
 
-    def to_screen(self, p):
-        t = self.tf[self.group]
+    def view_of(self, name='a'):
+        """Zoom and position in use on the canvas `name`."""
+        return self.tf['scale' if self.scale_side else 'b' if name == 'b' else 'stage']
+
+    def whole(self, name):
+        """(zoom, origin) that show the whole picture in the middle of its canvas."""
+        image = self.shown_picture(name).image
+        w, h = self.views[name].size()
+        zoom = min(w / image.width, h / image.height)
+        return zoom, ((image.width - w / zoom) / 2, (image.height - h / zoom) / 2)
+
+    def apply_fit(self):
+        for name in self.active_views():
+            if self.shown_picture(name) and self.view_of(name)['fit']:
+                zoom, origin = self.whole(name)
+                self.view_of(name).update(zoom=zoom, origin=origin, fit=False)
+
+    def to_screen(self, p, name='a'):
+        """A point of the picture on the canvas `name`, in that picture's own pixels, on the screen."""
+        t = self.view_of(name)
         return (p[0] - t['origin'][0]) * t['zoom'], (p[1] - t['origin'][1]) * t['zoom']
 
-    def to_a(self, x, y):
-        """A screen point in A's pixels (in the picture's own pixels while its scale bar is clicked)."""
-        t = self.tf[self.group]
+    def to_image(self, x, y, name='a'):
+        """A screen point in the own pixels of the picture on the canvas `name`."""
+        t = self.view_of(name)
         return t['origin'][0] + x / t['zoom'], t['origin'][1] + y / t['zoom']
 
     def b_to_a(self, p):
@@ -865,30 +907,56 @@ class PairPanel:
     def a_to_b(self, p):
         return (p[0] - self.offset[0]) / self.ratio, (p[1] - self.offset[1]) / self.ratio
 
-    def zoom_at(self, factor, x, y):
-        if not (self.a or self.scale_side):
+    def zoom_at(self, factor, x, y, name='a'):
+        """Zoom around the pointer.  Side by side the other picture follows around the same place (by the alignment).
+        Never smaller than the whole picture: scrolling out ends exactly at the start view."""
+        if not self.shown_picture(name):
             return
-        ax, ay = self.to_a(x, y)
-        t = self.tf[self.group]
-        t['moved'] = True
-        t['zoom'] = min(40.0, max(0.02, t['zoom'] * factor))
-        t['origin'] = (ax - x / t['zoom'], ay - y / t['zoom'])
+        self.apply_fit()
+        least = self.whole(name)[0]
+        times = min(max(40.0, least), self.view_of(name)['zoom'] * factor) / least
+        if times <= 1 + 1e-6:
+            self.fit_later(*(('scale',) if self.scale_side else ('stage', 'b')))
+            self.repaint()
+            return
+        point = self.to_image(x, y, name)
+        for other in self.active_views():
+            picture = self.shown_picture(other)
+            if not picture:
+                continue
+            p, at = point, (x, y)
+            if other != name:
+                p = self.a_to_b(point) if other == 'b' else self.b_to_a(point)
+                p = tuple(min(max(v, 0), size) for v, size in zip(p, picture.image.size))
+                size = self.views[other].size()
+                there = self.to_screen(p, other)
+                if all(0 <= v <= limit for v, limit in zip(there, size)):
+                    at = there          # else that place is out of sight: brought under the pointer's position
+            t = self.view_of(other)
+            zoom = self.whole(other)[0] * times
+            origin = [p[k] - at[k] / zoom for k in (0, 1)]
+            if factor < 1:              # on the way back the picture closes in on the middle, no jump at the end
+                for k, (length, seen) in enumerate(zip(picture.image.size, self.views[other].size())):
+                    room = length - seen / zoom
+                    origin[k] = room / 2 if room <= 0 else min(max(origin[k], 0), room)
+            t.update(zoom=zoom, origin=tuple(origin), moved=True, fit=False)
         self.repaint()
+
+    def moving(self):
+        return [self.view_of(name) for name in self.active_views()]
 
     def pan_start(self, x, y):
-        t = self.tf[self.group]
-        t['moved'] = True
-        self.drag = (x, y, t['origin'])
+        self.drag = (x, y, [t['origin'] for t in self.moving()])
 
     def pan_move(self, x, y):
-        x0, y0, (ox, oy) = self.drag
-        t = self.tf[self.group]
-        t['origin'] = (ox - (x - x0) / t['zoom'], oy - (y - y0) / t['zoom'])
+        x0, y0, origins = self.drag
+        for t, (ox, oy) in zip(self.moving(), origins):
+            t.update(moved=True, origin=(ox - (x - x0) / t['zoom'], oy - (y - y0) / t['zoom']))
         self.repaint()
 
-    def rendered(self, image, size, key):
-        """`image` (A grid) as seen on a canvas of `size` with the zoom/position in use."""
-        t = self.tf[self.group]
+    def rendered(self, image, size, key, t=None):
+        """`image` as seen on a canvas of `size` with the zoom/position `t` (else A's, or the one in use)."""
+        t = t or self.view_of()
         zoom, origin = t['zoom'], t['origin']
         k = (key, size, round(zoom, 6), round(origin[0], 3), round(origin[1], 3))
         if k in self.cache:
@@ -913,8 +981,7 @@ class PairPanel:
         return self.cache[k]
 
     def repaint(self):
-        if self.tf[self.group]['fit']:
-            self.apply_fit()
+        self.apply_fit()
         if self.scale_side:
             view = self.views[self.scale_side]
             view.show(self.rendered(getattr(self, self.scale_side).image, view.size(), 'bar ' + self.scale_side))
@@ -933,7 +1000,8 @@ class PairPanel:
             if name == 'a':
                 picture = a_img
             elif name == 'b':
-                picture = self.rendered(self.aligned, size, 'b') if self.aligned is not None else Image.new('RGB', size, (28, 28, 20))
+                picture = (self.rendered(self.b.image, size, 'own b', self.view_of('b')) if self.b
+                           else Image.new('RGB', size, (28, 28, 20)))
             elif self.aligned is None:
                 picture = a_img
             else:
@@ -955,21 +1023,24 @@ class PairPanel:
                     base = np.asarray(a_img.convert('L').convert('RGB'), dtype=np.float32) * 0.75
                     base[diff] = base[diff] * 0.3 + np.array([230, 40, 40]) * 0.7
                     picture = Image.fromarray(base.astype(np.uint8))
-            view.show(self.draw_region(picture, size))
+            view.show(self.draw_region(picture, size, name))
             self.draw_lines(view, name)
 
     def draw_lines(self, view, name):
         c = view.canvas
-        to_screen, shown = self.to_screen, name
+        shown = name
+
+        def to_screen(p):
+            return self.to_screen(p, name)
         if name in ('a', 'b') and getattr(self, name):
-            self.draw_bar(view, name, to_screen if name == 'a' else lambda p: to_screen(self.b_to_a(p)))
+            self.draw_bar(view, name, to_screen)
         selected = self.table.selection()
         for n, row in enumerate(self.rows, 1):
             for side in ('a', 'b'):
                 if shown not in (side, 'o') or getattr(row, side) is None:
                     continue
                 pts = getattr(row, side)
-                if side == 'b':
+                if side == 'b' and shown == 'o':
                     pts = [self.b_to_a(p) for p in pts]
                 (p, q), = segments(pc.DISTANCE, row.axis_a if side == 'a' else row.b_axis, pts)
                 width = 4 if str(n) in selected else 2
@@ -984,9 +1055,7 @@ class PairPanel:
                               font=(theme.font_family(c), 10, 'bold'))
         for side in ('a', 'b'):
             if shown == side and self.pending[side]:
-                p = self.pending[side][0]
-                p = self.b_to_a(p) if side == 'b' else p
-                x, y = to_screen(p)
+                x, y = to_screen(self.pending[side][0])
                 c.create_oval(x - 5, y - 5, x + 5, y + 5, outline='#ffe14d', width=2)
 
     def draw_bar(self, view, side, to_screen):
@@ -1007,9 +1076,8 @@ class PairPanel:
             if name == 'o':
                 self.status.set('이 보기에서는 A와 B가 겹쳐 있어 잴 수 없습니다. ‘나란히’ 보기에서 A와 B에 각각 두 점씩 찍으세요.')
             return
-        p = self.to_a(x, y)
         picture = self.a if name == 'a' else self.b
-        point = p if name == 'a' else self.a_to_b(p)
+        point = self.to_image(x, y, name)
         if not (0 <= point[0] < picture.image.width and 0 <= point[1] < picture.image.height):
             return
         self.pending[name].append(point)
@@ -1188,11 +1256,11 @@ class PairPanel:
             if alone:
                 parts.append(f'짝 없음 {alone}개')
             self.result.set(' · '.join(parts) if parts else '')
-            moved = f'B를 x {self.offset[0]:+.1f}, y {self.offset[1]:+.1f} px 옮김' + (
+            moved = ('겹칠 때 ' if self.mode.get() == NEED_TWO else '') + f'B를 x {self.offset[0]:+.1f}, y {self.offset[1]:+.1f} px 옮김' + (
                 f' · 배율 {self.ratio:.3g}배' if abs(self.ratio - 1) > 1e-9 else '')
-            score = '' if self.score is None else (' · 자동 맞춤 잘 맞음' if self.score > 0.2 else ' · 자동 맞춤이 약함: 화살표로 조정하세요')
+            score = '' if self.score is None else (' · 자동 맞춤 잘 맞음' if self.score > 0.2 else ' · 자동 맞춤이 약함: 겹쳐 보기에서 화살표로 조정하세요')
             if not any(self.pending.values()) and not getattr(self, 'keep_status', False):
-                self.status.set(f'{moved}{score}. 휠 확대 · 오른쪽 끌기 이동 · ‘나란히’에서 A·B 사진에 두 점씩 찍어 측정')
+                self.status.set(f'{moved}{score}. 휠 확대(끝까지 줄이면 처음 크기) · 오른쪽 끌기 이동 · ‘나란히’에서 A·B 사진에 두 점씩 찍어 측정')
         else:
             self.result.set('')
             self.status.set('같은 위치를 찍은 정상부 A와 불량부 B 이미지를 고르세요. 겹쳐 보거나 같은 부분을 측정해 비교합니다.')

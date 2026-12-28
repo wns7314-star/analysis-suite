@@ -1,0 +1,17 @@
+<!doctype html><html lang="ko"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Run · TAT 현황 사용 안내</title>
+<style>body{font:16px/1.75 'Malgun Gothic',sans-serif;color:#20353e;max-width:850px;margin:48px auto;padding:0 22px}h1,h2{color:#174657;line-height:1.35}h2{margin-top:32px}table{width:100%;border-collapse:collapse}th,td{border-bottom:1px solid #cdd9dc;text-align:left;vertical-align:top;padding:10px}th{background:#edf3f4}code{font-size:.94em}a{color:#145571}</style>
+<h1>Run · TAT 현황</h1><p>MES 일정 Excel에서 목표 일수를 넘었거나 넘을 것 같은 LOT을 먼저 보여 주는 프로그램입니다. 분석 워크스페이스(AnalysisSuite)와 따로 실행합니다.</p>
+<h2>시작하기</h2><ol><li>ZIP의 <b>모든 압축을 해제</b>하고 <code>RunTAT</code> 폴더를 엽니다.</li><li><b>RunTAT.exe</b>를 실행합니다. 설치할 것은 없습니다.</li></ol>
+<h2>분석 워크스페이스에서 쓰던 분</h2><p>같은 PC·같은 Windows 사용자라면 LOT 메모, 열 맞추기, 최근 파일이 그대로 보입니다. 옮기거나 다시 입력할 것이 없습니다. 예전에 분석 건에 저장한 보고용 그림은 그 분석 건의 결과 폴더에 그대로 있습니다.</p>
+<h2>사용법</h2><ol>
+<li><b>표 가져오기</b> · [파일 열기]로 MES에서 받은 Excel(.xlsx)을 고르세요. 열어 둔 파일이 다시 저장되면 몇 초 안에 자동으로 다시 읽습니다. Excel에서 일정 표를 제목 세 줄까지 복사해 [붙여넣기]를 눌러도 됩니다. 원본 Excel은 읽기만 합니다.</li>
+<li><b>챙길 LOT 보기</b> · 첫 화면에는 목표를 넘은 LOT, 넘을 것 같은 LOT, 값을 확인해야 하는 LOT만 급한 순서로 나옵니다. 위쪽 칸을 누르면 다른 LOT도 볼 수 있습니다. ‘판정 못 함’은 목표나 비교할 완성 LOT이 없다는 뜻이며, 목표 안이라는 뜻이 아닙니다.</li>
+<li><b>이유와 메모</b> · 줄을 누르면 아래에 날짜·예상 완성일·이유가 나옵니다. 오른쪽 메모는 LOT 번호와 모델코드로 이 PC에 저장되어 다음 파일에서도 보입니다. 같은 번호라도 모델이 다르면 섞이지 않습니다. 저장하지 못하면 맨 아래에 빨간 줄이 나오고, 글은 LOT별로 남아 있다가 저장될 때까지 자동으로 다시 시도합니다.</li>
+<li><b>보고용 1장</b> · LOT 찾기 옆 [보고용 1장]을 누르면 지금 화면의 기준 시각·보기·숫자 그대로 A4 한 장이 만들어집니다. 제목·한 줄 요약·덧붙일 말을 고친 뒤 [그림 복사], [그림 저장], [글 복사] 중 하나를 누르세요. 숫자와 목록은 여기서 바뀌지 않습니다. LOT 메모는 ‘LOT 메모도 넣기’를 켜야 들어갑니다. LOT 번호가 들어 있으니 회사 밖으로 내보내지 마세요.</li>
+<li><b>열 맞추기</b> · 제목이 달라서 못 읽으면 열을 고르는 화면이 나옵니다. 한 번 저장하면 제목이 같은 파일에 자동으로 쓰입니다. 제목이 다르면 쓰지 않습니다.</li>
+</ol>
+<h2>예제</h2><p>처음 화면의 [예제 보기]를 누르면 가짜 LOT 22건이 열립니다. GK007은 투입한 지 13일이 지나 목표 10일을 3일 넘은 LOT으로 맨 위에 나옵니다.</p><h2>알아 두기</h2><p>날짜는 투입(1000번)을 0일로 셉니다. 예상 완성일은 같은 모델의 완성 LOT에서 계산한 추정이라 비교한 LOT이 적으면 크게 틀릴 수 있습니다. 메모와 열 맞추기는 이 PC에 저장됩니다.</p>
+<h2>저장 위치</h2><table><tr><th>폴더</th><th>내용</th></tr>
+<tr><td><code>문서\RunTAT</code></td><td>[그림 저장]으로 만든 보고용 그림, [원본 표 보기]로 만든 확인 파일. 실제 LOT 번호가 들어 있으니 회사 밖으로 내보내지 마세요.</td></tr>
+<tr><td><code>%LOCALAPPDATA%\AnalysisSuite\runtat</code></td><td>LOT 메모, 열 맞추기, 최근 파일, 마지막으로 읽은 목표</td></tr></table>
+<p>모든 계산은 PC 안에서 하며 인터넷을 쓰지 않습니다. 원본 Excel은 읽기만 합니다.</p></html>

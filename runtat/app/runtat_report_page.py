@@ -138,7 +138,7 @@ class ReportPage:
                 self.tell(f"저장하지 못했어요 ({error.strerror or error}).", bad=True)
             else:
                 self.buttons["저장한 그림 열기"].configure(state="normal")
-                self._done(f"분석 건 결과 폴더에 저장했어요: {self.saved.name}")
+                self._done(f"저장했어요: {self.saved}")
 
     def open_saved(self):
         webbrowser.open(self.saved.as_uri())

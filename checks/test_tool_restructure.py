@@ -28,6 +28,7 @@ import os
 import sys
 import tempfile
 import unittest
+from contextlib import contextmanager
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -53,8 +54,8 @@ class MenuRestructure(unittest.TestCase):
         tools, errors = discover()
         self.assertEqual(errors, [])
         shown = [t.id for t in tools if not t.hidden]
-        # Run · TAT 현황(작업방 #226)은 분석 단계가 아닌 독립 도구: 메뉴 맨 끝에만 있고 단계 카드 · 결론 순서에는 없음
-        self.assertEqual(shown, ["comparison", "ocr", "eds", "metrology", "image", "runtat"])
+        # Run · TAT 현황은 별도 프로그램(run_tat.py)으로 나감 (쥬드님 #277): 메뉴에 없음
+        self.assertEqual(shown, ["comparison", "ocr", "eds", "metrology", "image"])
         titles = {t.id: t.title for t in tools}
         self.assertEqual(titles["comparison"], "두 장 겹쳐 비교")
         comparison = next(t for t in tools if t.id == "comparison")
@@ -82,6 +83,7 @@ class MenuRestructure(unittest.TestCase):
                 menu = [i for g in hub.tool_tree.get_children() for i in hub.tool_tree.get_children(g)]
                 self.assertEqual(menu[0], "comparison")
                 self.assertNotIn("statistics_tool", menu)
+                self.assertNotIn("runtat", menu)
                 self.assertFalse(hub.tool_tree.exists("statistics_tool"))
                 # 단계 8 뒤에는 숨김 도구가 없음 — 숨김(hidden) 도구는 여전히 메뉴에 안 나오는지 가짜 도구로 확인
                 import dataclasses
@@ -763,6 +765,141 @@ class ComparisonScreen(unittest.TestCase):
             self.root.update()
             self.assertEqual(app.compare_view.conclusion_texts()[0],
                              "높이 1: 정상 102.5 → 불량 130 nm (+27.5, +26.8%)")
+
+
+@contextmanager
+def opened_reviews():
+    """The review screens opened meanwhile."""
+    from unittest.mock import patch
+    import display_measurement_automator_v2 as gui
+    made, build = [], gui.ReviewDialog.__init__
+
+    def init(self, *a, **k):
+        made.append(self)
+        build(self, *a, **k)
+    with patch.object(gui.ReviewDialog, "__init__", init):
+        yield made
+
+
+class ReviewPreviewZoom(unittest.TestCase):
+    """쥬드님 #277: 확인 필요 값을 파일을 따로 열지 않고 원본 미리보기에서 휠로 확대해 확인."""
+
+    def setUp(self):
+        import gc
+        import tkinter as tk
+        from unittest.mock import patch
+        self.addCleanup(gc.collect)        # last: the window's objects are freed on this thread
+        self.addCleanup(lambda: self.__dict__.update(dialog=None, root=None))
+        ocr_paths()
+        import display_measurement_automator_v2 as gui
+        self.temp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.temp.cleanup)
+        d = Path(self.temp.name)
+        self.root = tk.Tk()
+        self.addCleanup(self.root.destroy)
+        target = patch.object(tk.Misc, "wait_window", return_value=None)
+        target.start()
+        self.addCleanup(target.stop)
+        self.dialog = gui.ReviewDialog(self.root, [scan_result(d / "A.png", 101), scan_result(d / "B.png", 103)], None)
+        self.root.update()
+        self.root.update()
+
+    def wheel(self, notches, x, y):
+        c = self.dialog.canvas
+        for _ in range(abs(notches)):
+            if self.root.tk.call("tk", "windowingsystem") == "x11":
+                c.event_generate("<Button-4>" if notches > 0 else "<Button-5>", x=x, y=y)
+            else:
+                c.event_generate("<MouseWheel>", delta=120 if notches > 0 else -120, x=x, y=y)
+        self.root.update()
+
+    def test_wheel_enlarges_at_the_pointer_and_goes_back(self):
+        d = self.dialog
+        start = d._preview_map
+        box = d.results[0].detections[0].box
+        x, y = (round(start[k + 1] + v * start[0]) for k, v in enumerate((box.cx, box.cy)))
+        under = ((x - start[1]) / start[0], (y - start[2]) / start[0])
+        self.wheel(1, x, y)
+        self.assertAlmostEqual(d._preview_map[0] / start[0], 1.1)
+        self.wheel(11, x, y)
+        scale, left, top = d._preview_map
+        w, h = d._preview_size()
+        image = d._preview_source(d.results[0].path)
+        for at, offset, length, seen, point in ((x, left, image.width, w, under[0]), (y, top, image.height, h, under[1])):
+            if offset < -1e-6 and offset + length * scale > seen + 1e-6:       # not stopped by the picture's edge
+                self.assertAlmostEqual((at - offset) / scale, point, delta=2)
+        self.assertLessEqual(d._photo.width(), w + 2 * scale + 2)               # only the part in view is drawn
+        self.assertRegex(d.fit_button.cget("text"), r"3\.\d배")
+        self.assertTrue(d.fit_button.winfo_ismapped())
+        d.canvas.event_generate("<Button-1>", x=round(left + box.cx * scale), y=round(top + box.cy * scale))
+        self.root.update()
+        self.assertEqual(d.current_detection_index, 0)                          # boxes are still picked where they are drawn
+        self.wheel(-20, 5, 5)
+        self.assertEqual(d._preview_map, start)
+        self.assertFalse(d.fit_button.winfo_ismapped())
+        self.wheel(4, x, y)
+        d.fit_button.invoke()
+        self.assertEqual(d._preview_map, start)
+
+    def test_the_picture_has_room_in_the_hub(self):
+        """1320×850 허브에서 미리보기 높이가 60px뿐이라 확대해도 볼 수 없었음 — 단추는 모두 창 안에."""
+        from suite.core import Project
+        from suite.ui import Hub
+        from tkinter import ttk
+        from unittest.mock import patch
+        import tkinter as tk
+        folder = Path(self.temp.name) / "허브"
+        Project.create(folder, "검토")
+        root = tk.Tk()
+        try:
+            hub = Hub(root, folder)
+            root.geometry("1320x850+0+0")
+            root.update()
+            hub.tool_tree.selection_set("ocr")
+            root.update()
+            app = hub.active.app
+            app.load_example()
+            with opened_reviews() as made:
+                app._review()
+                for _ in range(4):
+                    root.update()
+            d = made[0]
+            self.assertGreaterEqual(d.canvas.winfo_height(), 160)
+            edge = d.canvas.winfo_rootx() + d.canvas.winfo_width() + 4
+
+            def buttons(w):
+                return [w] * isinstance(w, ttk.Button) + [b for c in w.winfo_children() for b in buttons(c)]
+            for b in buttons(d.canvas.master.master):
+                if b.winfo_ismapped():
+                    self.assertLessEqual(b.winfo_rootx() + b.winfo_width(), edge, b.cget("text"))
+        finally:
+            with patch("tkinter.messagebox.askyesno", return_value=True):
+                hub.request_close()
+            hub = app = d = root = made = None
+
+    def test_drag_next_image_and_a_value_out_of_sight(self):
+        from types import SimpleNamespace
+        d = self.dialog
+        start = d._preview_map
+        self.wheel(15, *(v // 2 for v in d._preview_size()))
+        before = d._preview_map
+        d._pan_start(SimpleNamespace(x=50, y=50))
+        d._pan_move(SimpleNamespace(x=30, y=42))
+        self.assertAlmostEqual(d._preview_map[1] - before[1], -20)
+        self.assertAlmostEqual(d._preview_map[2] - before[2], -8)
+        d._pan_move(SimpleNamespace(x=9999, y=9999))                             # never lost: stops at the picture's corner
+        self.assertEqual(d._preview_map[1:], (0.0, 0.0))
+        box = d.results[0].detections[0].box
+        d._centre = (0.0, 0.0) if box.cx > 200 else (1e6, 1e6)
+        d._draw_preview()
+        d.detection_tree.selection_set("0")
+        self.root.update()
+        scale, left, top = d._preview_map
+        w, h = d._preview_size()
+        self.assertTrue(0 <= left + box.cx * scale <= w and 0 <= top + box.cy * scale <= h)
+        d.image_tree.selection_set("1")
+        self.root.update()
+        self.assertEqual((d.current_result_index, d._preview_map), (1, start))   # another image starts whole
 
 
 class ReviewListFits(unittest.TestCase):

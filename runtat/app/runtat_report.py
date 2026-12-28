@@ -303,7 +303,7 @@ def png(image):
 
 
 def save(image, folder, report):
-    """분석 건 결과 폴더에 저장.  같은 이름에 다른 그림이 있으면 덮지 않고 번호를 붙인다."""
+    """결과 폴더(문서/RunTAT)에 저장.  같은 이름에 다른 그림이 있으면 덮지 않고 번호를 붙인다."""
     data = png(image)
     stem = f"TAT 보고_{report.ref:%Y%m%d_%H%M}_{report.code}"
     k = 1

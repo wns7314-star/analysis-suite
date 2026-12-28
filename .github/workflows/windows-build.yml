@@ -105,3 +105,52 @@ jobs:
           path: edge_check.png
           if-no-files-found: ignore
           retention-days: 7
+
+  # Run · TAT 현황: a separate program with its own small package
+  runtat:
+    runs-on: windows-2022
+    timeout-minutes: 30
+    env:
+      PYTHONUTF8: "1"
+      PYTHONIOENCODING: utf-8
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12.10"
+          architecture: x64
+
+      - name: Build RunTAT (includes its checks)
+        shell: pwsh
+        run: |
+          python tools/build_windows.py --product RunTAT --check-list
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          python tools/build_windows.py --product RunTAT
+
+      - name: Final ZIP (integrity, then the program itself from a new folder)
+        shell: pwsh
+        run: |
+          $zip = Join-Path $env:RUNNER_TEMP "RunTAT_Windows_x64.zip"
+          python tools/build_windows.py --product RunTAT --zip $zip
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $sha = (Get-FileHash -Algorithm SHA256 $zip).Hash.ToLower()
+          "$sha  RunTAT_Windows_x64.zip" | Set-Content -Encoding ascii "$zip.sha256"
+          Write-Output "ZIP_SHA256 $sha"
+          $unpacked = Join-Path $env:RUNNER_TEMP ("unzipped_" + [guid]::NewGuid().ToString("N"))
+          Expand-Archive -Path $zip -DestinationPath $unpacked
+          $out = Join-Path $env:RUNNER_TEMP "runtat.json"
+          $p = Start-Process -FilePath (Join-Path $unpacked "RunTAT/RunTAT.exe") -ArgumentList @("--check", $out) -Wait -PassThru
+          if ($p.ExitCode -ne 0) { exit $p.ExitCode }
+          Get-Content $out -Encoding utf8
+          if ((Get-Content $out -Encoding utf8 | ConvertFrom-Json).lots -ne 22) { throw "the example did not open" }
+          Write-Output "RUNTAT_FROM_ZIP ok"
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: RunTAT_Windows_x64
+          path: |
+            ${{ runner.temp }}/RunTAT_Windows_x64.zip
+            ${{ runner.temp }}/RunTAT_Windows_x64.zip.sha256
+          if-no-files-found: error
+          retention-days: 30
