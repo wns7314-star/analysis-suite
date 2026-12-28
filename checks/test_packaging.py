@@ -199,6 +199,19 @@ class Starter295(unittest.TestCase):
         return subprocess.run([*([] if os.name == "nt" else ["mono"]), str(exe), *args], timeout=60,
                               env=dict(os.environ, LOCALAPPDATA=str(self.home))).returncode
 
+    def ended(self, program):
+        """The starter does not wait for the program: Windows lets its file be written only once it has ended."""
+        import time
+        end = time.monotonic() + 30
+        while True:
+            try:
+                with program.open("r+b"):
+                    return
+            except PermissionError:
+                if time.monotonic() > end:
+                    raise
+                time.sleep(.05)
+
     def said(self):
         return (self.home / "RunTAT" / "실행_오류.txt").read_text("utf-8-sig")
 
@@ -252,6 +265,7 @@ class Starter295(unittest.TestCase):
         for n in (1, 2, 3):
             exe, folder = self.version(n)
             self.assertEqual(self.start(exe), 0)
+            self.ended(folder / "RunTAT.exe")
             if n == 1:
                 spoil(folder)
             self.used(folder, 1_700_000_000 + n)
