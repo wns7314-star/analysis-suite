@@ -29,7 +29,7 @@ if str(BASE) not in sys.path:
 from suite.core import Project  # noqa: E402
 
 
-class Responsiveness306(unittest.TestCase):
+class SlowFolder(unittest.TestCase):
 
     def setUp(self):
         tmp = tempfile.TemporaryDirectory()
@@ -93,6 +93,33 @@ class Responsiveness306(unittest.TestCase):
             time.sleep(0.005)
         return gaps
 
+    def pictures(self, n=8):
+        from PIL import Image
+        paths = []
+        for i in range(n):
+            p = self.net / f"사진_{i}.png"
+            Image.new("L", (80, 60), 30 + i).save(p)
+            paths.append(p)
+        return paths
+
+    def looks(self):
+        """Counts what the window's thread asks the slow folder (existence and path look-ups)."""
+        import threading
+        seen, net = [], str(self.net)
+
+        def counted(real):
+            def call(path, *a, **k):
+                if threading.current_thread() is threading.main_thread() and str(path).startswith(net):
+                    seen.append(str(path))
+                return real(path, *a, **k)
+            return call
+        real_file, real_resolve = pathlib.Path.is_file, pathlib.Path.resolve
+        return seen, (mock.patch.object(pathlib.Path, "is_file", counted(real_file)),
+                      mock.patch.object(pathlib.Path, "resolve", counted(real_resolve)))
+
+
+class Responsiveness306(SlowFolder):
+
     def test_main_screen_checks_do_not_freeze_the_window_on_a_slow_folder(self):
         """원본 10개가 느린 폴더(확인마다 0.1초)에 있어도 2.5초마다 1초씩 멈추지 않음: 창의 50 ms 박동 최대 간격 < 300 ms."""
         case = Project.create(self.dir / "store", "느린 폴더")
@@ -128,30 +155,6 @@ class Responsiveness306(unittest.TestCase):
         self.assertLess(took, 0.6, f"파일 1개 추가에 {took:.2f}초")
         self.assertEqual([hub.input_tree.item(i, "values")[1] for i in hub.input_tree.get_children()].count("경로 확인"), 1)
         self.assertEqual(hub.input_tree.item("3", "values")[1], "경로 확인")
-
-    def pictures(self, n=8):
-        from PIL import Image
-        paths = []
-        for i in range(n):
-            p = self.net / f"사진_{i}.png"
-            Image.new("L", (80, 60), 30 + i).save(p)
-            paths.append(p)
-        return paths
-
-    def looks(self):
-        """Counts what the window's thread asks the slow folder (existence and path look-ups)."""
-        import threading
-        seen, net = [], str(self.net)
-
-        def counted(real):
-            def call(path, *a, **k):
-                if threading.current_thread() is threading.main_thread() and str(path).startswith(net):
-                    seen.append(str(path))
-                return real(path, *a, **k)
-            return call
-        real_file, real_resolve = pathlib.Path.is_file, pathlib.Path.resolve
-        return seen, (mock.patch.object(pathlib.Path, "is_file", counted(real_file)),
-                      mock.patch.object(pathlib.Path, "resolve", counted(real_resolve)))
 
     def test_opening_the_comparison_and_changing_an_image_do_not_look_for_every_original(self):
         """작업방 #315: 메인 → 두 장 겹쳐 비교 전환과 이미지 변경이 등록된 원본 전체를 다시 찾지 않음."""
@@ -339,6 +342,219 @@ class Responsiveness306(unittest.TestCase):
         hub.note_stall(1.0)
         self.assertLessEqual(log.stat().st_size, ui.RESPONSE_LOG_LIMIT)
         self.assertIn("멈춤 1.0초", log.read_text("utf-8"))
+
+
+class AddingInTheBackground326(SlowFolder):
+    """작업방 #326 (Dot): 원본을 추가하는 동안 도구를 열거나 프로그램을 닫아도 추가한 원본을 잃지 않음."""
+
+    def start_adding(self, name="추가 중", n=12):
+        case = Project.create(self.dir / "store", name)
+        paths = self.pictures(n)
+        root, hub = self.hub(case)
+        slow = self.slow_network(0.15)
+        slow.start()
+        self.addCleanup(slow.stop)
+        with mock.patch("tkinter.filedialog.askdirectory", return_value=str(self.net)):
+            hub.add_folder()
+        self.assertTrue(hub.adding)
+        return case, sorted(paths), root, hub
+
+    def wait(self, root, condition, seconds=10):
+        end = time.monotonic() + seconds
+        while time.monotonic() < end:
+            root.update()
+            if condition():
+                return
+            time.sleep(0.01)
+        self.fail("기다리던 상태가 되지 않음")
+
+    def test_a_tool_chosen_meanwhile_opens_with_every_file(self):
+        """12장 추가 → 곧바로 두 장 겹쳐 비교: 끝나면 저절로 열리고 12장이 모두 있으며 고른 A·B가 그 파일."""
+        case, paths, root, hub = self.start_adding()
+        hub.tool_tree.selection_set("comparison")
+        root.update()
+        self.assertIsNone(hub.active)
+        self.assertIn("저절로 열립니다", hub.status.get())
+        self.assertEqual(hub.next_text.get(), hub.status.get())
+        gaps = self.heartbeat(root, 1)
+        self.assertTrue(hub.adding)
+        self.assertLess(max(gaps), 0.3)                 # still not on the window's thread
+        self.wait(root, lambda: hub.active)
+        self.assertEqual(hub.active.tool.id, "comparison")
+        self.assertIn("12개 추가", hub.status.get())
+        self.assertNotIn("추가하는 중", hub.next_text.get())
+        app = hub.active.app
+        app.show_pair()
+        root.update()
+        self.assertEqual(sorted(app.pair.files), paths)
+        for side, n in (("a", 2), ("b", 9)):
+            app.pair.pickers[side].current(n)
+            app.pair.choose(side)
+            root.update()
+        self.assertEqual((app.pair.a.path, app.pair.b.path), (app.pair.files[2], app.pair.files[9]))
+
+    def test_a_long_addition_is_not_looked_through_again_on_the_window(self):
+        """추가가 오래 걸려도(확인 기억 시간보다 길게) 끝난 뒤 목록 표시와 도구 열기가 창을 멈추지 않음."""
+        with mock.patch("suite.core.SEEN_FOR", 1):      # 12 files take 1.8 s: the first ones would be forgotten
+            case, paths, root, hub = self.start_adding()
+            seen, patches = self.looks()
+            with patches[0], patches[1]:
+                hub.tool_tree.selection_set("comparison")
+                self.wait(root, lambda: hub.active)
+        self.assertLess(len(seen), 12, f"창 스레드에서 {len(seen)}번 확인")
+
+    def test_a_tool_opened_before_also_waits(self):
+        """전에 열어 둔 비교 화면도 추가가 끝난 뒤의 목록으로 나옴."""
+        case = Project.create(self.dir / "store", "열어 둔 도구")
+        root, hub = self.hub(case)
+        hub.tool_tree.selection_set("comparison")
+        root.update()
+        hub.active.app.show_pair()
+        hub.show_overview()
+        root.update()
+        paths = self.pictures(12)
+        with self.slow_network(0.15), mock.patch("tkinter.filedialog.askdirectory", return_value=str(self.net)):
+            hub.add_folder()
+            hub.tool_tree.selection_set("comparison")
+            root.update()
+            self.assertIsNone(hub.active)
+            self.wait(root, lambda: hub.active)
+        self.assertEqual(sorted(hub.active.app.pair.files), sorted(paths))
+
+    def test_going_elsewhere_meanwhile_does_not_open_the_tool(self):
+        """기다리는 동안 메인으로 돌아가면 화면이 저절로 바뀌지 않음. 보고서·결과 목록은 끝날 때까지 만들지 않음."""
+        case, paths, root, hub = self.start_adding()
+        hub.tool_tree.selection_set("comparison")
+        root.update()
+        hub.show_overview()
+        root.update()
+        with mock.patch("suite.ui.ask_report_options") as ask, mock.patch("suite.report.write_index") as index:
+            hub.make_report()
+            hub.save_index()
+        ask.assert_not_called()
+        index.assert_not_called()
+        self.assertIn("추가하는 중", hub.status.get())
+        self.wait(root, lambda: not hub.adding)
+        root.update()
+        self.assertIsNone(hub.active)
+        self.assertEqual(len(hub.input_tree.get_children()), 12)
+
+    def test_the_files_stay_with_their_case(self):
+        """추가 중 다른 분석 건으로 바꿔 도구를 써도 원본은 처음 건에만 들어가고, 알림에 건 이름이 나옴."""
+        other = Project.create(self.dir / "store", "다른 건")
+        case, paths, root, hub = self.start_adding("처음 건")
+        hub.tool_tree.selection_set("comparison")       # waits …
+        root.update()
+        hub.reload_projects(other.id)                   # … but the user goes to another case
+        hub.tool_tree.selection_set("comparison")       # whose tools open at once
+        root.update()
+        self.assertEqual(hub.active.project.id, other.id)
+        hub.show_overview()
+        hub.reload_projects(case.id)                    # the same case, read again: still being added to
+        with mock.patch("suite.ui.messagebox.askyesno") as ask:
+            hub.reset_tools()
+        ask.assert_not_called()
+        self.assertIn("초기화 대기", hub.status.get())
+        hub.reload_projects(other.id)
+        self.wait(root, lambda: not hub.adding)
+        self.assertIn("「처음 건」", hub.status.get())
+        self.assertIsNone(hub.active)
+        self.assertEqual((len(case.inputs()), other.inputs()), (12, []))
+        self.assertEqual(len(hub.input_tree.get_children()), 0)
+
+    def test_a_failed_addition_is_said_and_keeps_the_program_open(self):
+        """등록에 실패하면 알리고, 닫는 중이었어도 닫지 않음 — 다시 고를 수 있음."""
+        case = Project.create(self.dir / "store", "실패")
+        root, hub = self.hub(case)
+
+        def fail(paths, stopped=None):
+            time.sleep(0.5)
+            raise OSError("디스크 오류")
+        with mock.patch.object(hub.project, "add_inputs", fail), \
+                mock.patch("tkinter.filedialog.askopenfilenames", return_value=("x.png",)), \
+                mock.patch("suite.ui.messagebox.askyesno", return_value=True), \
+                mock.patch("suite.ui.messagebox.showerror") as error:
+            hub.add_files()
+            hub.tool_tree.selection_set("comparison")
+            root.update()
+            hub.request_close()
+            self.wait(root, lambda: error.called)
+        self.assertIn("「실패」", error.call_args.args[1])
+        self.assertIn("디스크 오류", error.call_args.args[1])
+        root.update()
+        self.assertIsNone(hub.close_wait)
+        self.assertIsNone(hub.active)
+        self.assertFalse(hub.closing)
+        self.assertTrue(root.winfo_exists())
+
+    def close_a_real_program(self, press=""):
+        """The hub in a process of its own, closed with X right after 12 files were chosen; its exit code and the case
+        as the next start finds it.  In this process the thread would live on and hide the loss."""
+        import subprocess
+        case = Project.create(self.dir / "store", "닫기")
+        self.pictures(12)
+        script = f"""
+import os, pathlib, sys, time, tkinter as tk
+from unittest import mock
+sys.path.insert(0, {str(BASE)!r})
+from suite.ui import Hub
+net, real = {str(self.net)!r}, pathlib.Path.is_file
+def is_file(path, *a, **k):
+    if str(path).startswith(net):
+        time.sleep(0.15)
+    return real(path, *a, **k)
+pathlib.Path.is_file = is_file
+root = tk.Tk()
+hub = Hub(root, {str(self.dir / "store")!r})
+def go():
+    with mock.patch("tkinter.filedialog.askdirectory", return_value=net):
+        hub.add_folder()
+    root.after(100, hub.request_close)
+    press = {press!r}
+    if press:
+        root.after(600, lambda: next(b for b in hub.close_buttons if press in b.cget("text")).invoke())
+root.after(300, go)
+root.after(20000, lambda: os._exit(7))
+root.mainloop()
+"""
+        env = dict(os.environ, LOCALAPPDATA=str(self.local), PYTHONIOENCODING="utf-8", PYTHONDONTWRITEBYTECODE="1")
+        done = subprocess.run([sys.executable, "-X", "utf8", "-c", script], env=env, capture_output=True, text=True,
+                              encoding="utf-8", errors="replace", timeout=60)
+        self.assertEqual(done.returncode, 0, done.stderr)
+        return len(Project(case.folder).inputs())
+
+    def test_closing_meanwhile_waits_until_every_file_is_registered(self):
+        """12장 추가 → 곧바로 X: 등록이 끝난 뒤 닫히고, 다시 열면 12장."""
+        self.assertEqual(self.close_a_real_program(), 12)
+
+    def test_closing_without_the_files_only_when_the_user_says_so(self):
+        """[추가를 취소하고 닫기]를 누른 때만 등록 없이 닫힘."""
+        self.assertEqual(self.close_a_real_program("취소하고"), 0)
+
+    def test_files_given_up_are_not_registered_later(self):
+        """취소를 누른 뒤에는 뒤에서 하던 확인이 끝나도 등록하지 않음."""
+        import threading
+        case, paths, root, hub = self.start_adding()
+        hub.request_close()
+        root.update()
+        next(b for b in hub.close_buttons if "취소하고" in b.cget("text")).invoke()
+        for thread in threading.enumerate():
+            if thread.name == "case-add":
+                thread.join(10)
+        self.assertEqual(case.inputs(), [])
+
+    def test_the_user_can_stay_instead_of_closing(self):
+        """[닫지 않고 계속 쓰기]: 추가는 이어지고 프로그램도 그대로."""
+        case, paths, root, hub = self.start_adding()
+        hub.request_close()
+        root.update()
+        hub.request_close()                             # X again: the same window, not another one
+        self.assertEqual(len([w for w in root.winfo_children() if isinstance(w, tk.Toplevel)]), 1)
+        next(b for b in hub.close_buttons if "계속" in b.cget("text")).invoke()
+        self.wait(root, lambda: not hub.adding)
+        self.assertIsNone(hub.close_wait)
+        self.assertFalse(hub.closing)
+        self.assertEqual(len(hub.input_tree.get_children()), 12)
 
 
 if __name__ == "__main__":

@@ -85,6 +85,10 @@ class Hub:
         self.sessions={}
         self.active=None
         self.closing=False
+        self.adding=None        # the case whose files are being added in the background
+        self.waiting=None       # (tool, file) to open as soon as they are all registered
+        self.said=False         # say() has written in the next-step line
+        self.close_wait=None    # the window shown while closing waits for them
         self.reading_guide=False
         self.last_view=None
         self.input_rows=[]
@@ -100,7 +104,6 @@ class Hub:
         self._widgets()
         self.reload_tools()
         self.reload_projects()
-        self.adding=None        # the case whose files are being added in the background
         self.looking=False      # look_for_changes() is under way
         self.look_again=False   # … and was asked for once more meanwhile
         self.look_timer=None
@@ -317,7 +320,7 @@ class Hub:
         self.report_button.configure(state='normal' if done else 'disabled')
 
     def make_report(self):
-        if not self.project:
+        if not self.project or self.hold('통합 보고서'):
             return
         options=ask_report_options(self.root,self.project.name,self.report_choice)
         if not options:
@@ -348,6 +351,8 @@ class Hub:
         self.tool_tree.selection_set(tool_id)
         self.tool_tree.see(tool_id)
         self.choose_tool()
+        if self.waiting and path is not None:
+            self.waiting=(self.waiting[0],path)
         if path is not None and self.active and self.active.tool.id==tool_id and hasattr(self.active.app,'open_path'):
             self.active.app.open_path(path)
 
@@ -449,30 +454,80 @@ class Hub:
             return
         project,result=self.project,[]
         self.adding=project
+        self.add_stopped=stopped=threading.Event()
         self.status.set('원본 파일을 추가하는 중…')
         def work():             # files and the case's database only: no Tk here
             try:
-                result.append(project.add_inputs(find()))
+                result.append(project.add_inputs(find(),stopped))
             except Exception as exc:
                 result.append(exc)
         def done():
             if thread.is_alive():
                 self.add_timer=self.root.after(30,done)
                 return
+            here=self.adding_here()
             self.adding=self.add_timer=None
-            if isinstance(result[0],Exception):
-                self.guard(lambda:self.raise_(result[0]))
-            elif self.project is project:
-                if self.active is None:
-                    self.refresh_soon()
-                self.status.set(f'원본 파일 {result[0]}개 추가 · 같은 경로는 한 번만 등록됩니다.')
+            self.added(project,here,result[0])
         thread=threading.Thread(target=work,name='case-add',daemon=True)
         thread.start()
         self.add_timer=self.root.after(30,done)
 
-    @staticmethod
-    def raise_(exc):
-        raise exc
+    def adding_here(self):
+        """Are files being added to the case on the screen?  By folder: the list of cases may have been read again."""
+        return bool(self.adding and self.project and self.adding.folder==self.project.folder)
+
+    def added(self,project,here,result):
+        """The files are registered, or could not be: say so, then do what waited for it (작업방 #326)."""
+        if self.closing:
+            return
+        waiting=self.waiting
+        self.stop_waiting()
+        if isinstance(result,Exception):
+            self.end_close_wait()       # not closed: the user can choose the files again
+            if waiting and here:
+                self.tool_tree.selection_remove(*self.tool_tree.selection())
+            text=f'「{project.name}」에 원본 파일을 추가하지 못했습니다.'
+            self.status.set(f'{text} {result}'.split('\n')[0])
+            messagebox.showerror('원본 파일 추가',f'{text}\n\n{result}',parent=self.root)
+            return
+        text=f'원본 파일 {result}개 추가 · 같은 경로는 한 번만 등록됩니다.'
+        if not here:
+            text=f'「{project.name}」 · {text}'
+        elif self.active is None:
+            self.refresh_soon()
+        self.status.set(text)
+        if self.close_wait:
+            self.close_text.set(f'{text}\n프로그램을 닫습니다.')
+            for button in self.close_buttons:
+                button.configure(state='disabled')
+            self.close_timer=self.root.after(800,self.close_now)
+        elif waiting and here:
+            self.guard(lambda:self.open_waiting(*waiting,result))
+
+    def open_waiting(self,tool,path,count):
+        self.choose_tool(tool)
+        if self.active and self.active.tool.id==tool.id:
+            self.status.set(f'{self.project.name} · {tool.title} · 원본 파일 {count}개 추가')
+            if path is not None and hasattr(self.active.app,'open_path'):
+                self.active.app.open_path(path)
+
+    def hold(self,name):
+        """True while this case's files are still being added: what reads its list of originals would miss them."""
+        if not self.adding_here():
+            return False
+        self.say(f'원본 파일을 추가하는 중입니다. 끝난 뒤 {name} 단추를 다시 누르세요.')
+        return True
+
+    def say(self,text):
+        self.status.set(text)
+        self.next_text.set(text)
+        self.said=True
+
+    def stop_waiting(self):
+        self.waiting=None
+        if self.said:
+            self.said=False
+            self.update_progress()      # the next-step line again, where say() had written
 
     def add_paths(self,paths):
         count=self.project.add_inputs(paths)
@@ -545,6 +600,8 @@ class Hub:
             open_local(self.result_rows[int(selected[0])][0])
 
     def save_index(self):
+        if self.hold('결과 목록(HTML) 저장'):
+            return
         from .report import write_index
         path=write_index(self.project,{t.id:t.title for t in self.tools})
         self.status.set(f'통합 결과 목록 저장 · {path}')
@@ -555,6 +612,7 @@ class Hub:
 
     def show_guide(self):
         self.reading_guide=True
+        self.forget_waiting()
         if self.active:
             self.active.hide()
         self.overview.grid_remove()
@@ -587,7 +645,7 @@ class Hub:
             names=[s.tool.title for s in sessions if s.busy()]
             names.extend(title for (case,_),(child,_,title,_) in self.running.items()
                          if case==project.id and child.poll() is None)
-            if self.adding is project:
+            if self.adding and self.adding.folder==project.folder:
                 names.append('원본 파일 추가')
             return names
         names=busy_names()
@@ -632,7 +690,14 @@ class Hub:
         self.status.set(f'{project.name} · 작업 화면을 처음 상태로 초기화했습니다.'
                         +(f' 이전 결과는 ‘{backup.parent.name}/{backup.name}’에 보관했습니다.' if backup else ''))
 
+    def forget_waiting(self):
+        """The user went somewhere else meanwhile: the tool does not open by itself any more."""
+        if self.waiting:
+            self.stop_waiting()
+            self.status.set('원본 파일을 추가하는 중…')
+
     def show_overview(self):
+        self.forget_waiting()
         self.hide_guide()
         if self.active:
             self.active.hide()
@@ -671,6 +736,17 @@ class Hub:
                 self.tool_tree.selection_remove(tool.id)
             return
         self.hide_guide()
+        if tool.panel_entry and self.adding_here():
+            # 작업방 #326: opened now, it would show the list without the files still being added
+            if self.active:
+                self.active.hide()
+                self.active=None
+            self.overview.grid()
+            self.overview.tkraise()
+            if not self.waiting or self.waiting[0].id!=tool.id:
+                self.waiting=(tool,None)
+            self.say(f'원본 파일을 추가하는 중입니다. 끝나면 ‘{tool.title}’ 화면이 저절로 열립니다.')
+            return
         if not tool.panel_entry:
             if self.active:
                 self.active.hide()
@@ -720,6 +796,8 @@ class Hub:
         if tool.panel_entry:
             self.choose_tool()
             return
+        if self.hold('외부 도구 실행'):
+            return
         key=(self.project.id,tool.id)
         running=self.running.get(key)
         if running and running[0].poll() is None:
@@ -731,10 +809,58 @@ class Hub:
     def request_close(self):
         if self.closing:
             return
+        if self.close_wait:
+            self.close_wait.lift()
+            return
         if self.sessions and not messagebox.askyesno('통합 프로그램 종료','열린 도구와 저장하지 않은 입력을 닫고 종료할까요?',parent=self.root):
             return
         if not all(session.may_close() for session in self.sessions.values()):
             return
+        if self.adding:
+            self.wait_to_close()
+            return
+        self.close_now()
+
+    def wait_to_close(self):
+        """Files are still being added: the program closes when they are registered, or without them if the user says so
+        (작업방 #326: closing at once lost them without a word)."""
+        if self.root.state()=='iconic':
+            self.root.deiconify()       # closed from the taskbar: the question would stay hidden with the main window
+        self.close_wait=win=tk.Toplevel(self.root)
+        win.title('원본 파일을 추가하는 중')
+        win.transient(self.root)
+        win.resizable(False,False)
+        body=ttk.Frame(win,padding=18)
+        body.pack(fill='both',expand=True)
+        self.close_text=tk.StringVar(win,value=f'「{self.adding.name}」에 원본 파일을 추가하고 있습니다.\n끝나면 프로그램이 저절로 닫힙니다.')
+        ttk.Label(body,textvariable=self.close_text,justify='left',wraplength=460).pack(anchor='w')
+        row=ttk.Frame(body)
+        row.pack(fill='x',pady=(16,0))
+        stay=ttk.Button(row,text='닫지 않고 계속 쓰기',command=self.end_close_wait)
+        stay.pack(side='right')
+        drop=ttk.Button(row,text='추가를 취소하고 닫기',command=self.close_without_adding)
+        drop.pack(side='right',padx=(0,6))
+        self.close_buttons=[stay,drop]
+        win.protocol('WM_DELETE_WINDOW',lambda:stay.invoke())
+        win.geometry(f'+{self.root.winfo_rootx()+self.root.winfo_width()//3}+{self.root.winfo_rooty()+self.root.winfo_height()//3}')
+        try:
+            win.wait_visibility()
+            win.grab_set()
+            stay.focus_set()
+        except tk.TclError:
+            pass        # the addition ended in this very moment and the window is gone again
+
+    def end_close_wait(self):
+        if self.close_wait:
+            self.close_wait.destroy()
+            self.close_wait=None
+
+    def close_without_adding(self):
+        self.add_stopped.set()
+        self.close_now()
+
+    def close_now(self):
+        self.end_close_wait()
         self.closing=True
         for session in self.sessions.values():
             if session.busy() and hasattr(session.app, 'cancel_event'):
@@ -811,7 +937,8 @@ class Hub:
         from . import warmup
         self.prepare_timer=None
         # warmup_timer is None: start_warmup() has seen the end too and turned the cycle collector back on
-        if warmup.state['finished'] and self.warmup_timer is None and self.idle()>=self.PREPARE_IDLE:
+        if warmup.state['finished'] and self.warmup_timer is None and self.idle()>=self.PREPARE_IDLE \
+                and not self.adding_here():
             self.prepare_tools()
         else:
             self.schedule_prepare(1000)

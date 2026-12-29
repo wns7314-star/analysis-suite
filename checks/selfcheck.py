@@ -1312,7 +1312,7 @@ from test_tool_restructure import MenuRestructure, TagRules, ReviewScreenTags, T
     CriteriaJudgement, CriteriaMemory, CriteriaScreen, ComparisonExcel, ComparisonRecord, RecordFollowsTheExcel, HubComparisonTable, OnePageSummary, OnePageMemos, OnePageButton, ReportTableSection, RegionRules, RegionEdge, RegionScreen, RegionGuide, SideBySideFont, CleanupStage8
 # Run · TAT 현황은 별도 프로그램(RunTAT): 검사 checks/test_runtat.py는 그 설치본에서 실행
 from test_user_flow import CaseResults, HubFlow, NoReferenceCycles, Warmup, BackgroundGivesWay62, SlowFiles62
-from test_responsiveness import Responsiveness306  # noqa: E402  작업방 #306
+from test_responsiveness import AddingInTheBackground326, Responsiveness306  # noqa: E402  작업방 #306·#326
 
 
 def unexpected_window(kind):

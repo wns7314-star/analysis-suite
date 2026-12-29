@@ -256,9 +256,12 @@ class Project:
             raise
         return cls(target)
 
-    def add_inputs(self, paths):
+    def add_inputs(self, paths, stopped=None):
         # the files first, the database after: it is not held while a slow folder answers (작업방 #315)
         found = [path for path in (Path(p).expanduser().resolve() for p in paths) if look_for(path)]
+        if stopped is not None and stopped.is_set():
+            return 0        # the user gave the addition up meanwhile
+        seen_now(found)     # all count from the end of the look: the screens drawn next must not look for them again
         with self.connect() as conn:
             count = 0
             for path in found:
