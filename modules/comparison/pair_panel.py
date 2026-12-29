@@ -202,7 +202,6 @@ class PairPanel:
         ttk.Entry(region_row, textvariable=self.note, width=12).pack(side='left', fill='x', expand=True, padx=(0, 10))
         self.region_caution = ttk.Label(page, text=f'{pc.REGION_NOTE} · {pc.ALIGN_CAUTION}', foreground=theme.MUTED)
 
-        self.build_scale_line(page)
         ttk.Label(page, textvariable=self.status, wraplength=1000, foreground=theme.MUTED).pack(side='bottom', anchor='w', pady=(4, 0))
         body = ttk.PanedWindow(page, orient='horizontal')
         body.pack(fill='both', expand=True)
@@ -213,12 +212,9 @@ class PairPanel:
         self.results = side = ttk.Frame(body)
         body.add(self.stage, weight=3)
         body.add(side, weight=1)
-        self.stage.rowconfigure(0, weight=1)
+        self.stage.rowconfigure(1, weight=1)
+        self.build_scale_line(self.stage)
         self.views = {'a': View(self, self.stage, 'a'), 'b': View(self, self.stage, 'b'), 'o': View(self, self.stage, 'o')}
-        for _line, length in self.bar_rows.values():
-            length.grid(row=1, column=0, sticky='w', pady=(3, 0))
-        for event in ('<Configure>', '<Map>'):
-            self.views['b'].canvas.bind(event, lambda _e: self.fit_scale_line(), add='+')
 
         ttk.Label(side, textvariable=self.result, wraplength=330, foreground=theme.INK,
                   font=(theme.font_family(parent), 10, 'bold')).pack(anchor='w', pady=(0, 4))
@@ -294,51 +290,71 @@ class PairPanel:
 
     # ------------------------------------------------------------------ scale bar (쥬드님 #236)
     def build_scale_line(self, page):
-        """One line above the pictures, each side's boxes from the left edge of its own picture (작업방 #312): click the two ends of the bar on the picture →
-        type its length → [적용].  The same steps and the same calculation (measure_math.Scale) as 직접 측정."""
-        box = ttk.Frame(page)
+        """Above each picture, from its left edge, A and B alike (작업방 #312): click the two ends of the bar on the
+        picture → type its length → [적용].  The same steps and the same calculation (measure_math.Scale) as 직접 측정."""
+        # in the picture area itself, divided as the pictures are: B's boxes stay over B however the window is divided.
+        # It asks for no width of its own (the results keep theirs); its height follows what is in it.
+        box = ttk.Frame(page, width=1, height=1)
         self.scale_box = box
-        box.pack(fill='x', pady=(0, 4))
+        box.grid_propagate(False)
+        box.rowconfigure(0, weight=0)
+        self.bar_halves, self.bar_rows, self.bar_pieces, self.bar_breaks = {}, {}, {}, None
         self.bar_names, self.bar_buttons, self.bar_entries, self.bar_states = {}, {}, {}, {}
-        self.bar_rows = {}
         for col, s in enumerate(('a', 'b')):
-            box.columnconfigure(col, weight=col)        # A's width: fit_scale_line()
+            box.columnconfigure(col, weight=1, uniform='bar')
             half = ttk.Frame(box)
-            half.grid(row=0, column=col, sticky='new', padx=(0, 8) if col == 0 else 0)
-            half.columnconfigure(1, weight=1)
-            line, length = ttk.Frame(half), ttk.Frame(half)        # one row, or two over a narrow picture
-            line.grid(row=0, column=0, sticky='w')
-            self.bar_rows[s] = line, length
+            half.grid(row=0, column=col, sticky='new', padx=(0, 2) if col == 0 else (2, 0))
+            half.bind('<Configure>', lambda _e: self.flow_bars())
+            self.bar_halves[s] = half
+            line = ttk.Frame(half)
+            line.pack(fill='x')
+            self.bar_rows[s] = [ttk.Frame(line) for _ in range(4)]
+            self.bar_pieces[s] = name, ends, length, use = [ttk.Frame(line) for _ in range(4)]
+            for piece in self.bar_pieces[s]:        # its words changed: it may no longer fit in its row
+                piece.bind('<Configure>', lambda _e: self.flow_bars())
             bar = self.bars[s]
-            self.bar_names[s] = ttk.Label(line, foreground=COLOR[s], font=(theme.font_family(page), 10, 'bold'))
+            self.bar_names[s] = ttk.Label(name, foreground=COLOR[s], font=(theme.font_family(page), 10, 'bold'))
             self.bar_names[s].pack(side='left')
-            self.bar_buttons[s] = ttk.Button(line, style='Small.TButton', command=lambda s=s: self.pick_bar(s))
-            self.bar_buttons[s].pack(side='left', padx=(6, 8))
+            self.bar_buttons[s] = ttk.Button(ends, style='Small.TButton', command=lambda s=s: self.pick_bar(s))
+            self.bar_buttons[s].pack(side='left')
             ttk.Label(length, text='바 길이').pack(side='left')
             entry = ttk.Entry(length, textvariable=bar.value, width=7, justify='right')
-            entry.pack(side='left', padx=4)
+            entry.pack(side='left', padx=(4, 0))
             entry.bind('<Return>', lambda _e, s=s: self.apply_bar(s))
             self.bar_entries[s] = entry
-            ttk.Combobox(length, textvariable=bar.unit, values=list(UNITS), state='readonly', width=4).pack(side='left')
-            ttk.Button(length, text='적용', style='Small.Primary.TButton',
+            ttk.Combobox(use, textvariable=bar.unit, values=list(UNITS), state='readonly', width=4).pack(side='left')
+            ttk.Button(use, text='적용', style='Small.Primary.TButton',
                        command=lambda s=s: self.apply_bar(s)).pack(side='left', padx=(6, 0))
             for var in (bar.value, bar.unit):
                 var.trace_add('write', lambda *_a, s=s: self.bar_edited(s))
-            self.bar_states[s] = self.wrapped(ttk.Label(half, textvariable=self.info[s], foreground=theme.MUTED, width=1,
+            self.bar_states[s] = self.wrapped(ttk.Label(half, textvariable=self.info[s], foreground=theme.MUTED,
                                                         font=(theme.font_family(page), 9)))
-            self.bar_states[s].grid(row=2, column=0, columnspan=2, sticky='ew')
+            self.bar_states[s].pack(anchor='w', fill='x')
 
-    def fit_scale_line(self):
-        """B's boxes start where B's picture starts, as A's do.  While one picture is shown alone they stay where they were."""
-        b = self.views['b'].canvas
-        if self.scale_side or not b.winfo_ismapped():
-            return
-        # the same for both sides, so A and B always look alike
-        need = max(line.winfo_reqwidth() + length.winfo_reqwidth() for line, length in self.bar_rows.values()) + 8
-        one = min(self.views[s].canvas.winfo_width() for s in ('a', 'b')) >= need
-        for _line, length in self.bar_rows.values():
-            length.grid(row=0 if one else 1, column=1 if one else 0, sticky='w', pady=0 if one else (3, 0))
-        self.scale_box.columnconfigure(0, minsize=max(b.winfo_rootx() - self.scale_box.winfo_rootx(), 0))
+    def flow_bars(self):
+        """The boxes of one picture go on to the next row where the picture is narrow; A and B always break alike."""
+        width = min(h.winfo_width() for h in self.bar_halves.values())
+        if width > 1:
+            gap, rows, used = 6, [[]], 0
+            for k in range(4):
+                need = max(p[k].winfo_reqwidth() for p in self.bar_pieces.values())
+                if rows[-1] and used + gap + need > width:
+                    rows.append([])
+                    used = 0
+                used += need + (gap if rows[-1] else 0)
+                rows[-1].append(k)
+            if rows != self.bar_breaks:
+                self.bar_breaks = rows
+                for side, frames in self.bar_rows.items():
+                    for frame in frames:
+                        frame.pack_forget()
+                    for frame, row in zip(frames, rows):
+                        frame.pack(anchor='w', pady=(0, 2))
+                        for k in row:
+                            self.bar_pieces[side][k].pack(in_=frame, side='left', padx=(gap if k != row[0] else 0, 0))
+        height = max(h.winfo_reqheight() for h in self.bar_halves.values())
+        if height != int(str(self.scale_box.cget('height'))):
+            self.scale_box.configure(height=height)
 
     def fill_bar(self, side):
         """The boxes show the scale in use (the bar the program read, or the one typed before)."""
@@ -836,17 +852,17 @@ class PairPanel:
         for i in (0, 1):
             self.stage.columnconfigure(i, weight=1, uniform='pair')
         if self.scale_side:
-            self.views[self.scale_side].canvas.grid(row=0, column=0, columnspan=2, sticky='nsew')
+            self.views[self.scale_side].canvas.grid(row=1, column=0, columnspan=2, sticky='nsew')
         elif self.mode.get() == NEED_TWO:
-            self.views['a'].canvas.grid(row=0, column=0, sticky='nsew', padx=(0, 2))
-            self.views['b'].canvas.grid(row=0, column=1, sticky='nsew', padx=(2, 0))
+            self.views['a'].canvas.grid(row=1, column=0, sticky='nsew', padx=(0, 2))
+            self.views['b'].canvas.grid(row=1, column=1, sticky='nsew', padx=(2, 0))
         else:
-            self.views['o'].canvas.grid(row=0, column=0, columnspan=2, sticky='nsew')
+            self.views['o'].canvas.grid(row=1, column=0, columnspan=2, sticky='nsew')
         # overlaid: the scale-bar line is not used there, its height goes to the picture
         if self.overlaid():
-            self.scale_box.pack_forget()
+            self.scale_box.grid_forget()
         elif not self.scale_box.winfo_manager():
-            self.scale_box.pack(fill='x', pady=(0, 4), before=self.body)
+            self.scale_box.grid(row=0, column=0, columnspan=2, sticky='ew', pady=(0, 4))
         self.fit_stage()
 
     def overlaid(self):
