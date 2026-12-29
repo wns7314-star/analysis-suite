@@ -16,6 +16,22 @@ from .core import IMAGE_TYPES, Project, discover, inside_installed, inside_progr
 from . import panels
 from . import case_results
 
+# 작업방 #306: moments when the window thread was blocked (no click or key could be handled) are written here, on
+# this PC only — time, how long, which screen was shown.  No file names or paths.
+RESPONSE_LOG = '반응기록.log'
+RESPONSE_LOG_LIMIT = 64_000      # bytes; older lines are dropped
+STALL = 0.5                      # seconds without the window answering that count as a stall
+BEAT = 0.1
+
+
+def gather(project):
+    """The main screen's lists, read without touching the window (runs in the background — #306): on company PCs the
+    originals often sit in a network/document-system folder where every existence check can take long."""
+    inputs = project.inputs()
+    results = project.results()
+    present = [p.is_file() for p in inputs]
+    return list(inputs), present, list(results)
+
 
 REPORT_FORMATS=[('Excel',['xlsx']),('PPT (회사 보고서 양식)',['pptx']),('Excel + PPT',['xlsx','pptx'])]
 
@@ -84,12 +100,15 @@ class Hub:
         self.reload_tools()
         self.reload_projects()
         self.looking=False      # look_for_changes() is under way
+        self.look_again=False   # … and was asked for once more meanwhile
         self.look_timer=None
         self.poll_timer=root.after(1500,self._poll)
         self.last_input=time.monotonic()
         self.warmup_deadline=0
         for event in ('<ButtonPress>','<KeyPress>','<MouseWheel>'):
             root.bind_all(event,self.user_input,add='+')
+        self.beat_last=time.monotonic()
+        self.beat_timer=root.after(int(BEAT*1000),self._beat)
         self.warmup_timer=root.after(600,self.start_warmup)  # load the tools' libraries while the main screen is shown
         root.protocol("WM_DELETE_WINDOW",self.request_close)
         panels.NAVIGATOR=self.open_in_tool
@@ -267,8 +286,9 @@ class Hub:
                 state.configure(text='',fg=theme.MUTED)
             return
         try:
-            with case_results.for_screen():
+            with case_results.for_screen([p for p,ok in zip(*self.last_view[:2]) if ok] if self.last_view else None):
                 status=case_results.case_status(self.project)
+                following=case_results.next_step(self.project,status)
         except Exception as exc:
             self.status.set(f'진행 현황을 읽지 못했습니다 · {exc}')
             return
@@ -291,7 +311,7 @@ class Hub:
         old_note=status.get('statistics_tool',{}).get('summary','') if status.get('statistics_tool',{}).get('done') else ''  # 단계 8: 도구는 없고 옛 기록 ‘있음’만
         self.counts.set(f'원본 {self.metrics[0].get()}개 · 저장 결과 {self.metrics[1].get()}개 · 완료 단계 {done}/{len(self.step_cards)}'
                         +(f' · {old_note}' if old_note else ''))
-        self.next_text.set('다음 할 일 · '+case_results.next_step(self.project,status))
+        self.next_text.set('다음 할 일 · '+following)
         self.report_button.configure(state='normal' if done else 'disabled')
 
     def make_report(self):
@@ -421,22 +441,33 @@ class Hub:
 
     def add_paths(self,paths):
         count=self.project.add_inputs(paths)
-        self.refresh()
+        self.refresh_soon()
         self.status.set(f'원본 파일 {count}개 추가 · 같은 경로는 한 번만 등록됩니다.')
 
     def remove_inputs(self):
         paths=[self.input_rows[int(i)] for i in self.input_tree.selection()]
         if paths:
             self.project.remove_inputs(paths)
-            self.refresh()
+            self.refresh_soon()
             self.status.set(f'분석 건에서 {len(paths)}개 제외 · 원본 파일은 해당 위치에 보관되어 있습니다.')
 
-    def refresh(self):
+    def refresh_soon(self):
+        """Draw the lists at once with what is already known about the files shown before, and look at them again in the
+        background (작업방 #306): with 24 originals in a slow folder, adding one file froze the window for over a second
+        because every other original was looked for again first."""
+        if self.last_view is None:
+            self.refresh()
+            return
+        known=dict(zip(*self.last_view[:2]))
+        inputs=self.project.inputs()
+        self.refresh((inputs,[known[p] if p in known else p.is_file() for p in inputs],self.project.results()))
+        self.look_for_changes()
+
+    def refresh(self,view=None):
         selected=[self.input_rows[int(i)] for i in self.input_tree.selection() if int(i)<len(self.input_rows)] if self.last_view else []
-        self.input_rows=self.project.inputs() if self.project else []
-        self.result_rows=self.project.results() if self.project else []
-        present=[p.is_file() for p in self.input_rows]
-        view=(list(self.input_rows),present,list(self.result_rows))
+        if view is None:
+            view=gather(self.project) if self.project else ([],[],[])
+        self.input_rows,present,self.result_rows=list(view[0]),list(view[1]),list(view[2])
         if view==self.last_view:
             self.show_selection()
             return
@@ -575,7 +606,7 @@ class Hub:
         self.tool_info.set('')
         self.launch_button.configure(text='현재 도구 닫기',state='disabled')
         if self.project:
-            self.refresh()
+            self.refresh_soon()
 
     def pick_row(self,event):
         row=self.tool_tree.identify_row(event.y)
@@ -679,7 +710,7 @@ class Hub:
             self.root.after(150,self.finish_close)
             return
         self.root.after_cancel(self.poll_timer)
-        for timer in (getattr(self,'warmup_timer',None),getattr(self,'prepare_timer',None),self.look_timer):
+        for timer in (getattr(self,'warmup_timer',None),getattr(self,'prepare_timer',None),self.look_timer,self.beat_timer):
             if timer:
                 self.root.after_cancel(timer)
         self.drop_prepared()
@@ -749,7 +780,9 @@ class Hub:
 
     def prepare_tools(self):
         self.prepare_timer=None
-        if os.environ.get('ANALYSIS_PRELAUNCH','1')=='0' or not self.project:
+        # 작업방 #306: EDS (a separate browser-engine process whose window is put inside ours) starts when it is
+        # opened, not hidden on its own any more — ANALYSIS_PRELAUNCH=1 keeps the earlier start-ahead
+        if os.environ.get('ANALYSIS_PRELAUNCH','0')!='1' or not self.project:
             return
         for tool in self.tools:
             key=(self.project.folder,tool.id)
@@ -779,12 +812,13 @@ class Hub:
         with originals on a network drive or a security program in between, each look at 24 files froze the window for
         most of a second, again and again.  The lists are drawn again only when something is different."""
         if self.looking:
+            self.look_again=True        # files may have been added after that look began: one more when it ends
             return
+        self.look_again=False
         project,shown,found=self.project,self.last_view,[]
         def look():             # files and the case's own database only: no Tk here
             try:
-                inputs=project.inputs()
-                found.append((inputs,[p.is_file() for p in inputs],project.results()))
+                found.append(gather(project))
             except (OSError,sqlite3.Error) as exc:
                 found.append(exc)
         def done():
@@ -792,12 +826,15 @@ class Hub:
                 self.look_timer=self.root.after(50,done)
                 return
             self.looking=False
+            if self.look_again and self.project and self.active is None:
+                self.look_for_changes()
+                return
             if self.project is not project or self.active is not None or self.last_view is not shown or not found:
                 return          # the user went on meanwhile: that already drew the newer state
             if isinstance(found[0],Exception):
                 self.status.set(str(found[0]))
             elif found[0]!=shown:
-                self.guard(self.refresh)
+                self.guard(lambda:self.refresh(found[0]))
         self.looking=True
         thread=threading.Thread(target=look,name='case-look',daemon=True)
         thread.start()
@@ -824,3 +861,28 @@ class Hub:
             self.status.set(str(exc))
         finally:
             self.poll_timer=self.root.after(2500,self._poll)
+
+    def _beat(self):
+        now=time.monotonic()
+        late=now-self.beat_last-BEAT
+        self.beat_last=now
+        if late>=STALL:
+            self.note_stall(late)
+        self.beat_timer=self.root.after(int(BEAT*1000),self._beat)
+
+    def note_stall(self,seconds):
+        """One line in 반응기록.log (this PC only): when, how long, which screen — no file names or paths."""
+        from . import warmup
+        screen=self.active.tool.id if self.active else ('사용법' if self.reading_guide else '시작 화면')
+        loading='라이브러리 준비 중' if getattr(warmup.start,'thread',None) is not None and warmup.start.thread.is_alive() else '-'
+        line=(f"{datetime.now():%Y-%m-%d %H:%M:%S} 멈춤 {seconds:.1f}초 화면={screen} 열린 도구={len(self.sessions)} "
+              f"미리 띄운 도구={len(self.prepared)} 목록 확인={'진행 중' if self.looking else '-'} 준비={loading}\n")
+        try:
+            log=user_dir()/RESPONSE_LOG
+            log.parent.mkdir(parents=True,exist_ok=True)
+            lines=(log.read_text('utf-8',errors='replace').splitlines(keepends=True) if log.is_file() else [])+[line]
+            while len(lines)>1 and len(''.join(lines).encode('utf-8'))>RESPONSE_LOG_LIMIT:
+                lines.pop(0)          # the oldest go first
+            log.write_text(''.join(lines)[-RESPONSE_LOG_LIMIT:],'utf-8')
+        except OSError:
+            pass

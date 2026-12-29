@@ -70,10 +70,11 @@ KEEP = 2000                 # entries, then it starts over
 
 
 @contextmanager
-def for_screen():
+def for_screen(present=None):
     """Inside: a file whose size and time are as before is not read again.  Only for what is shown on the screen —
-    everything that is saved or reported (Excel, slides, the photo ledger) reads and checks the originals in full."""
-    token = _screen.set({})
+    everything that is saved or reported (Excel, slides, the photo ledger) reads and checks the originals in full.
+    present: the originals the screen already knows to be there, so they are not looked for again one by one."""
+    token = _screen.set({"present": None if present is None else set(present)})
     try:
         yield
     finally:
@@ -855,7 +856,9 @@ def didov_records(project):
 
 # ----------------------------------------------------------------------- status
 def image_inputs(project):
-    return [p for p in project.inputs() if p.suffix.lower() in IMAGE_TYPES and p.is_file()]
+    known = (_screen.get() or {}).get("present")
+    return [p for p in project.inputs() if p.suffix.lower() in IMAGE_TYPES
+            and (p.is_file() if known is None else p in known)]
 
 
 def _fmt(v, digits=3):
