@@ -316,7 +316,7 @@ class Responsiveness306(unittest.TestCase):
         case = Project.create(self.dir / "store", "반응 기록")
         root, hub = self.hub(case)
         log = self.local / "반응기록.log"
-        root.after(10, lambda: time.sleep(0.8))      # well over STALL: Windows counts in 16 ms steps and a beat takes 0.1 s
+        root.after(10, lambda: time.sleep(0.8))      # 0.5 + one beat (0.1) + room for the PC's clock
         end = time.monotonic() + 3
         while time.monotonic() < end:
             root.update()
