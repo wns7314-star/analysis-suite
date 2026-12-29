@@ -155,7 +155,7 @@ class Metrology:
         self.refresh_state()
 
     def panel_shown(self):
-        self.files=[p for p in self.project.inputs() if p.suffix.lower() in FORMATS and p.is_file()]
+        self.files=[p for p in self.project.inputs() if p.suffix.lower() in FORMATS and core.still_there(p)]
         self.picker.configure(values=[f'{i+1}. {p.name}' for i,p in enumerate(self.files)])
         if self.path in self.files:
             self.picker.current(self.files.index(self.path))
@@ -208,8 +208,8 @@ class Metrology:
         # Use the case's own entry for this file: the same file can arrive as a short
         # 8.3 path (C:/Users/ABCDEF~1/...) or with different letter case on Windows.
         path=Path(path)
-        key=os.path.normcase(str(path.resolve()))
-        path=next((f for f in self.files if os.path.normcase(str(f.resolve()))==key),path)
+        key=os.path.normcase(str(core.settled(path)))
+        path=next((f for f in self.files if os.path.normcase(str(core.settled(f)))==key),path)
         try:
             raster,digest,count=load_raster(path,page)
         except (OSError,ValueError,EOFError,Image.DecompressionBombError) as exc:

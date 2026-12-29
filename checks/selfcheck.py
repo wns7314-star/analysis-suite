@@ -1298,7 +1298,7 @@ class Acceptance(unittest.TestCase):
             self.assertEqual(post('history'),[])
 
 
-from test_comparison import ComparisonMath, OverlayComparison, OverlayPairRules, MeasureOnTheLeft236, PicturesFillTheScreen277, ScaleBarTyped236, ResultTableFits236
+from test_comparison import ComparisonMath, OverlayComparison, OverlayPairRules, MeasureOnTheLeft236, PicturesFillTheScreen277, ScaleBarOverItsPicture312, UnitOfAShownNumber, ScaleBarTyped236, ResultTableFits236, ImageChangeSpeed62
 from test_metrology import MetrologyGeometry, MetrologyWorkflow, GreenMarkerCalibration, SourceProtection
 from test_data_accuracy import (SameNameImages, EDSColumnsAndReports, SixteenBitImages,
                                 OutputsKeepEarlierFiles, StandaloneOCRExcel,
@@ -1311,9 +1311,27 @@ from test_tool_restructure import MenuRestructure, TagRules, ReviewScreenTags, T
     ComparisonTable, ComparisonScreen, ReviewListFits, ReviewPreviewZoom, \
     CriteriaJudgement, CriteriaMemory, CriteriaScreen, ComparisonExcel, ComparisonRecord, RecordFollowsTheExcel, HubComparisonTable, OnePageSummary, OnePageMemos, OnePageButton, ReportTableSection, RegionRules, RegionEdge, RegionScreen, RegionGuide, SideBySideFont, CleanupStage8
 # Run · TAT 현황은 별도 프로그램(RunTAT): 검사 checks/test_runtat.py는 그 설치본에서 실행
-from test_user_flow import CaseResults, HubFlow, NoReferenceCycles, Warmup
+from test_user_flow import CaseResults, HubFlow, NoReferenceCycles, Warmup, BackgroundGivesWay62, SlowFiles62
+from test_responsiveness import AddingInTheBackground327, Responsiveness306  # noqa: E402  작업방 #306·#327
+
+
+def unexpected_window(kind):
+    """A message window no check expects would wait for a click until the build runs out of time, and say nothing about
+    why it came (Windows CI 52447425582).  Say it, with the error behind it, and go on."""
+    def shown(title=None,message=None,**_options):
+        import traceback
+        print(f'UNEXPECTED WINDOW {kind} · {title} · {message}',file=sys.stderr)
+        traceback.print_exc()
+        traceback.print_stack()
+        sys.stderr.flush()
+        raise AssertionError(f'{kind} · {title} · {message}')
+    return shown
+
 
 if __name__=='__main__':
     import faulthandler
     faulthandler.dump_traceback_later(20*60,repeat=True)   # a check stuck for 20 minutes shows where it is
+    import tkinter.messagebox
+    for kind in ('showinfo','showwarning','showerror','askyesno','askokcancel','askyesnocancel','askquestion','askretrycancel'):
+        setattr(tkinter.messagebox,kind,unexpected_window(kind))
     unittest.main(verbosity=2)

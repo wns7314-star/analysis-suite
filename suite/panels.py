@@ -4,6 +4,7 @@ import importlib.util
 import sys
 import tkinter as tk
 from tkinter import ttk
+from .core import still_there
 
 
 # Set by the hub: callable(tool_id, path) that switches the right-hand work area to
@@ -97,7 +98,7 @@ class Session:
     def show(self):
         self.frame.grid()
         self.frame.tkraise()
-        registered=[p for p in self.project.inputs() if p.is_file()]
+        registered=[p for p in self.project.inputs() if still_there(p)]
         current=set(registered)
         added=[p for p in registered if p not in self.inputs]
         if added and self.tool.id in ('image', 'ocr') and not self.busy():

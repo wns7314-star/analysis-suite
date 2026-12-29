@@ -399,6 +399,78 @@ class PicturesFillTheScreen277(PairScreen):
             self.assert_whole_and_centred('a');self.assert_whole_and_centred('b')
 
 
+class ScaleBarOverItsPicture312(PairScreen):
+    """작업방 #312: B의 스케일바 길이 입력·[적용]은 B 이미지 위 왼쪽부터, A와 같은 자리에."""
+
+    def places(self,side):
+        """Where the name, the button, the length, the unit and [적용] of one side stand, from its picture's left edge."""
+        p=self.p;left=p.views[side].canvas.winfo_rootx();top=p.scale_box.winfo_rooty()
+        return [(w.winfo_rootx()-left,w.winfo_rooty()-top,w.winfo_width(),w.winfo_height()) for f in p.bar_pieces[side] for w in f.winfo_children()]
+
+    def check(self):
+        p=self.p
+        a,b=self.places('a'),self.places('b')
+        self.assertEqual(len(a),6)
+        for one,other in zip(a,b):
+            self.assertAlmostEqual(one[0],other[0],delta=4);self.assertEqual(one[1],other[1])
+        for side,found in (('a',a),('b',b)):
+            c=p.views[side].canvas
+            self.assertAlmostEqual(found[0][0],0,delta=2)
+            for x,y,w,h in found:
+                self.assertLessEqual(x+w,c.winfo_width()+2)             # over its own picture, nothing cut at the side
+                self.assertLessEqual(p.scale_box.winfo_rooty()+y+h,c.winfo_rooty())
+            for f in p.bar_pieces[side]:
+                for w in f.winfo_children():self.assertGreaterEqual(w.winfo_width(),w.winfo_reqwidth())
+            state=p.bar_states[side]
+            self.assertLessEqual(state.winfo_rooty()+state.winfo_height(),c.winfo_rooty())
+
+    def test_b_starts_at_the_left_of_b_as_a_does_at_every_width(self):
+        p=self.p
+        for size in ('1320x850','1000x650','1900x1000','1320x850'):
+            with self.subTest(size=size):self.size(size);self.check()
+        p.set_role('a','normal');p.set_role('b','defect');self.settle();self.check()        # longer names
+        for share in (.35,.7):                                         # the user moves the divider
+            with self.subTest(share=share):
+                p.body.sashpos(0,round(p.body.winfo_width()*share));self.settle();self.check()
+
+    def test_the_layout_settles_at_every_width(self):
+        """글이 줄을 바꾸며 너비가 1px씩 오가 화면이 멈추던 결함 (Windows CI 52435244120)."""
+        p=self.p;seen=[0];stuck=[]
+
+        def count(_e):
+            seen[0]+=1
+            if seen[0]>400 and not stuck:                              # without end: let go of, so that the check itself ends
+                stuck.append((p.body.sashpos(0),p.scale_side))
+                for s in 'ab':p.bar_states[s].unbind('<Configure>');p.bar_halves[s].unbind('<Configure>')
+        for side in 'ab':
+            for w in (p.bar_halves[side],p.bar_states[side]):w.bind('<Configure>',count,add='+')
+        for picking in (False,True):
+            if picking:p.bar_buttons['a'].invoke()
+            for x in range(170,620):
+                seen[0]=0;p.body.sashpos(0,x);self.root.update_idletasks();self.root.update()
+                self.assertEqual(stuck,[])
+
+    def test_it_stays_there_through_the_other_views_and_the_clicking(self):
+        p=self.p;before=self.places('b')
+        p.mode.set('겹쳐 보기');p.mode_changed();self.settle()
+        self.assertFalse(p.scale_box.winfo_ismapped())
+        p.mode.set('나란히');p.mode_changed();self.settle()
+        self.assertEqual(self.places('b'),before)
+        self.bar('b',[(620,454),(820,454)],'200','nm',True);self.settle()
+        self.assertEqual(p.b.scale.label_value,200);self.assertIsNone(p.a.scale)
+        self.check()
+
+
+class UnitOfAShownNumber(unittest.TestCase):
+
+    def test_the_unit_follows_the_number_as_it_is_shown(self):
+        """클릭 좌표의 계산 오차로 999.9999999999989 nm가 되어도 '1000 nm'가 아니라 '1 µm' (이슈 #65)."""
+        import pair_compare as pc
+        for value,shown in ((999.9999999999989,'1 µm'),(1000.0,'1 µm'),(-999.9999999999989,'-1 µm'),(999.4,'999.4 nm'),(1234.0,'1.234 µm')):
+            with self.subTest(value=value):self.assertEqual(pc.fmt(value,'nm'),shown)
+        self.assertEqual(pc.fmt(1000.0,'px'),'1000 px')
+
+
 class ScaleBarTyped236(PairScreen):
     """쥬드님 #236: 스케일바 길이를 넣으면 px 대신 실제 단위로 — 직접 측정 도구와 같은 방법·같은 계산."""
     ENDS=[(620,454),(820,454)]
@@ -522,6 +594,57 @@ class ScaleBarTyped236(PairScreen):
         with patch.object(pc,'_gray',lambda image,size=None:(sizes.append(size),real(image,size))[1]):
             pc.auto_align(a,b,1000.0)
         self.assertLessEqual(max(max(s) for s in sizes),6400)
+
+
+class ImageChangeSpeed62(PairScreen):
+    """이슈 #62: changing an image does only the work the view needs."""
+
+    def test_side_by_side_does_not_draw_the_overlay_and_overlay_is_never_an_old_one(self):
+        import numpy as np
+        import pair_compare as pc
+        p=self.p;calls=[];real=pc.warp_b
+        with patch.object(pc,'warp_b',lambda *a:(calls.append(1),real(*a))[1]):
+            p.load('b',self.b_path);p.load('a',self.a_path);self.settle()
+            self.assertEqual(calls,[])
+            p.mode.set('겹쳐 보기');p.mode_changed();self.settle()
+            self.assertEqual(len(calls),1)
+            p.nudge(7,-4);self.settle()
+            self.assertEqual(len(calls),2)
+            p.load('b',self.a_path);self.settle()
+            for got,want in zip((p.aligned,p.mask),real(p.a,p.b,p.ratio,p.offset)):
+                self.assertTrue(np.array_equal(np.asarray(got),np.asarray(want)))
+
+    def test_the_scale_bar_of_an_image_is_read_once(self):
+        import pair_compare as pc
+        p=self.p;read=[]
+        answers={p.a.digest:(None,[(620,454),(820,454)]),p.b.digest:(Scale.make('bar',[(620,454),(820,454)],200,'nm'),None)}
+        by_size={}
+
+        def reader(image,found):
+            digest=next(q.digest for q in by_size.values() if q.image is image)
+            read.append(digest);scale,green=answers[digest]
+            found.update(hfw_nm=None,green_points=green)
+            return scale
+
+        def load(side,path):
+            real=pc.open_picture
+
+            def opened(*a):
+                q=real(*a);by_size[side]=q
+                return q
+            with patch.object(pc,'open_picture',opened):p.load(side,path)
+            until(lambda:'읽는 중' not in getattr(p,side).scale_source,self.root)
+        p.footers.clear()
+        with patch.object(pc,'footer_scale',reader):
+            load('b',self.a_path);load('b',self.b_path)
+            first=(p.b.scale,p.b.scale_source,p.bars['b'].value.get(),p.bars['b'].unit.get())
+            self.assertEqual(len(read),2)
+            load('b',self.a_path)
+            self.assertIsNone(p.b.scale);self.assertIn('px',p.b.scale_source);self.assertEqual(len(p.bars['b'].points),2)
+            load('b',self.b_path)
+            self.assertEqual(len(read),2)
+            self.assertEqual((p.b.scale,p.b.scale_source,p.bars['b'].value.get(),p.bars['b'].unit.get()),first)
+            self.assertEqual(first[2:],('200','nm'))
 
 
 class ResultTableFits236(PairScreen):

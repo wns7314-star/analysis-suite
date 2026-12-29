@@ -64,7 +64,8 @@ def attach_measurements(app,project):
         if current is None:
             return
         try:
-            headers,values=case_results.measurement_map(project)
+            with case_results.for_screen():   # only the hint; the workbook itself checks every original again
+                headers,values=case_results.measurement_map(project)
         except Exception:
             headers,values=[],{}
         if headers:

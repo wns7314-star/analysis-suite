@@ -679,10 +679,17 @@ def split_sample_and_sequence(filename_or_stem: str) -> tuple[str, str]:
     raise ValueError("파일명에서 시료와 이미지 순번을 구분할 수 없습니다.")
 
 
+def settled(value):
+    """The resolved path.  Inside the suite an original of the case is stored resolved and is not resolved again: that
+    asked a slow folder several times per picture whenever this screen opened (작업방 #315)."""
+    core = sys.modules.get("suite.core")
+    return core.settled(value) if core else Path(value).expanduser().resolve()
+
+
 def infer_identities(paths: Iterable[str | os.PathLike[str]]) -> list[ImageIdentity]:
     unique: dict[str, Path] = {}
     for raw in paths:
-        path = Path(raw).expanduser().resolve()
+        path = settled(raw)
         if path.suffix.lower() in SUPPORTED_SUFFIXES:
             unique.setdefault(os.path.normcase(str(path)), path)
     ordered = sorted(unique.values(), key=lambda path: _natural_sort_key(path.name))
