@@ -773,7 +773,8 @@ class Hub:
         """One thing after the other: the libraries first, then EDS, and neither while the user is working."""
         from . import warmup
         self.prepare_timer=None
-        if warmup.state['finished'] and self.idle()>=self.PREPARE_IDLE:
+        # warmup_timer is None: start_warmup() has seen the end too and turned the cycle collector back on
+        if warmup.state['finished'] and self.warmup_timer is None and self.idle()>=self.PREPARE_IDLE:
             self.prepare_tools()
         else:
             self.schedule_prepare(1000)
