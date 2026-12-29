@@ -103,6 +103,9 @@ class Hub:
         self.poll_job=None
         self.poll_timer=root.after(1500,self._poll)
         self.beat_last=time.monotonic()
+        from . import warmup
+        for sequence in ('<Any-KeyPress>','<Any-ButtonPress>','<MouseWheel>'):
+            root.bind_all(sequence,lambda _e:warmup.touch(),add='+')   # #306: the warm-up waits while the user works
         self.beat_timer=root.after(int(BEAT*1000),self._beat)
         self.warmup_timer=root.after(600,self.start_warmup)  # load the tools' libraries while the main screen is shown
         root.protocol("WM_DELETE_WINDOW",self.request_close)

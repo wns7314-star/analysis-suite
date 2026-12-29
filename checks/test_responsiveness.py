@@ -200,3 +200,58 @@ class Responsiveness306(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class WarmupWaitsForIdle306(unittest.TestCase):
+    """Dot #311: with the library warm-up off the window answered best.  The warm-up now loads the next library only
+    after the user has left the keyboard and mouse alone for a moment, so clicks and keys are never queued behind it."""
+
+    def run_loader(self, touching):
+        import threading
+        from suite import warmup
+        loaded = []
+        fake = ("lib_a", "lib_b", "lib_c")
+        state = {"finished": False, "done": [], "failed": []}
+        with mock.patch.object(warmup, "LIBRARIES", fake), mock.patch.object(warmup, "state", state), \
+                mock.patch.object(warmup, "IDLE", 0.6), \
+                mock.patch("importlib.import_module", side_effect=lambda n: loaded.append((n, time.monotonic()))):
+            warmup.touch()
+            thread = threading.Thread(target=warmup._load, daemon=True)
+            thread.start()
+            end = time.monotonic() + touching
+            while time.monotonic() < end:          # the user keeps working
+                warmup.touch()
+                time.sleep(0.05)
+            stopped = time.monotonic()
+            thread.join(10)
+        return loaded, stopped, state
+
+    def test_nothing_loads_while_the_user_is_working(self):
+        loaded, stopped, state = self.run_loader(2.0)
+        self.assertEqual([n for n, _ in loaded], ["lib_a", "lib_b", "lib_c"])
+        self.assertTrue(state["finished"])
+        self.assertGreaterEqual(min(t for _, t in loaded), stopped)      # all after the user stopped
+
+    def test_it_still_loads_when_nobody_touches_anything(self):
+        loaded, _stopped, state = self.run_loader(0)
+        self.assertEqual(len(loaded), 3)
+        self.assertTrue(state["finished"])
+
+    def test_the_hub_tells_the_warm_up_about_clicks_and_keys(self):
+        from suite import warmup
+        root = tk.Tk()
+        with mock.patch("suite.core.user_dir", return_value=Path(tempfile.mkdtemp())), \
+                mock.patch("suite.ui.user_dir", return_value=Path(tempfile.mkdtemp())):
+            from suite.ui import Hub
+            hub = Hub(root, Path(tempfile.mkdtemp()))
+            root.update()
+            warmup.state["input"] = 0.0
+            hub.root.event_generate("<KeyPress>", keysym="a", when="now")
+            root.update()
+            self.assertGreater(warmup.state["input"], time.monotonic() - 5)
+            warmup.state["input"] = 0.0
+            hub.input_tree.event_generate("<ButtonPress-1>", x=5, y=5, when="now")
+            root.update()
+            self.assertGreater(warmup.state["input"], time.monotonic() - 5)
+            with mock.patch("tkinter.messagebox.askyesno", return_value=True):
+                hub.request_close()

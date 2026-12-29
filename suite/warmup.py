@@ -25,7 +25,21 @@ LIBRARIES = (
     "pptx", "onnxruntime", "rapidocr.main",
 )
 
-state = {"done": [], "failed": [], "finished": False}
+state = {"done": [], "failed": [], "finished": False, "input": 0.0}
+
+# 작업방 #306·Dot #311: a library import holds Python for a moment, and clicks or keys arriving then wait.  The next
+# library is loaded only once the user has left the keyboard and mouse alone this long (the window calls touch()).
+IDLE = 3.0
+
+
+def touch():
+    """From the window thread on every click, key or wheel turn: the user is working, wait with the next library."""
+    state["input"] = time.monotonic()
+
+
+def _wait_for_idle():
+    while time.monotonic() - state.get("input", 0.0) < IDLE:
+        time.sleep(0.2)
 
 
 def _load():
@@ -34,6 +48,9 @@ def _load():
     # thread and could free a Tk object of the window (Tcl must only be touched by its own
     # thread).  It stays off while loading; finish() turns it back on from the window thread.
     for name in LIBRARIES:
+        _wait_for_idle()
+        if start_thread_active() and gc.isenabled():
+            break   # the window gave up waiting and turned the collector back on: load the rest when a tool opens
         try:
             module = importlib.import_module(name)
             if name == "onnxruntime":
@@ -45,6 +62,12 @@ def _load():
             state["failed"].append(name)
         time.sleep(0.02)  # let the window stay responsive between libraries
     state["finished"] = True
+
+
+def start_thread_active():
+    """True while start()'s thread runs (the collector was switched off for it)."""
+    thread = getattr(start, "thread", None)
+    return thread is not None and thread.is_alive()
 
 
 def start():

@@ -906,6 +906,22 @@ MUTATIONS = [
      "        if late>=STALL:\n            self.note_stall(late)",
      "        if late>=STALL*10:\n            self.note_stall(late)",
      ["test_responsiveness.Responsiveness306.test_a_blocked_window_is_written_to_the_local_response_log"]),
+    ("B 스케일바 줄이 다시 B 그림 밖 (뮤즈 #312)", "modules/comparison/pair_panel.py",
+     "        box.grid(row=0, column=0, columnspan=2, sticky='new', pady=(0, 4))",
+     "        box.grid(row=0, column=1, columnspan=1, sticky='new', pady=(0, 4))",
+     ["test_comparison.ScaleBarTyped236.test_each_bar_line_sits_on_its_own_picture_left_aligned"]),
+    ("스케일바 줄이 좁은 그림에서 넘침 (뮤즈 #312)", "modules/comparison/pair_panel.py",
+     "            if x and x + pad + need > width:",
+     "            if x and x + pad + need > width * 4:",
+     ["test_comparison.ScaleBarTyped236.test_each_bar_line_sits_on_its_own_picture_left_aligned"]),
+    ("라이브러리 준비가 사용자 조작 중에도 계속 (작업방 #306)", "suite/warmup.py",
+     "    for name in LIBRARIES:\n        _wait_for_idle()",
+     "    for name in LIBRARIES:\n        pass",
+     ["test_responsiveness.WarmupWaitsForIdle306.test_nothing_loads_while_the_user_is_working"]),
+    ("허브가 클릭·키 입력을 준비 쪽에 알리지 않음 (작업방 #306)", "suite/ui.py",
+     "            root.bind_all(sequence,lambda _e:warmup.touch(),add='+')",
+     "            pass",
+     ["test_responsiveness.WarmupWaitsForIdle306.test_the_hub_tells_the_warm_up_about_clicks_and_keys"]),
 ]
 
 

@@ -429,6 +429,34 @@ class ScaleBarTyped236(PairScreen):
         t=record['measurements'][0]
         self.assertAlmostEqual(t['a_value'],80000);self.assertAlmostEqual(t['difference'],8000);self.assertEqual(t['unit_a'],'nm')
 
+    def test_each_bar_line_sits_on_its_own_picture_left_aligned(self):
+        """뮤즈 #312: B 스케일바 입력·[적용]이 B 그림 위 왼쪽 맞춤 — A가 A 그림 위 왼쪽에 있는 것과 같은 자리.
+        (전에는 B 줄이 화면 전체 너비의 오른쪽 절반에서 시작해 B 그림의 오른쪽 위에 있었음)"""
+        p=self.p
+        for size in ('1000x650','1320x850','1900x1000'):
+            self.size(size)
+            p.mode.set('나란히');p.mode_changed();self.settle()
+            for side in 'ab':
+                with self.subTest(size=size,side=side):
+                    line=p.bar_entries[side].master             # every control whole, over its own picture
+                    for w in line.winfo_children():
+                        self.assertTrue(w.winfo_ismapped(),w)
+                        self.assertLessEqual(w.winfo_x()+w.winfo_width(),line.winfo_width(),w)
+                        self.assertGreaterEqual(w.winfo_width(),w.winfo_reqwidth(),w)
+                    canvas=p.views[side].canvas
+                    name=p.bar_names[side]
+                    self.assertTrue(name.winfo_ismapped())
+                    left=canvas.winfo_rootx()
+                    self.assertLessEqual(abs(name.winfo_rootx()-left),12,(name.winfo_rootx(),left))   # starts at the picture's left edge
+                    entry=p.bar_entries[side]
+                    self.assertLess(entry.winfo_rootx()+entry.winfo_width(),left+canvas.winfo_width())  # inside the picture's width
+                    self.assertLessEqual(name.winfo_rooty()+name.winfo_height(),canvas.winfo_rooty())  # above the picture
+            # A and B at the same place over their pictures
+            da=p.bar_entries['a'].winfo_rootx()-p.views['a'].canvas.winfo_rootx()
+            db=p.bar_entries['b'].winfo_rootx()-p.views['b'].canvas.winfo_rootx()
+            self.assertLessEqual(abs(da-db),12,(da,db))
+            self.assertEqual(p.bar_entries['a'].winfo_rooty(),p.bar_entries['b'].winfo_rooty())
+
     def test_each_unit(self):
         for value,unit,shown in (('100','nm','40 nm'),('0.5','µm','200 nm'),('2','mm','800 µm')):
             if not self.p.rows:self.measure_both()
