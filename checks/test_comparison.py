@@ -399,6 +399,51 @@ class PicturesFillTheScreen277(PairScreen):
             self.assert_whole_and_centred('a');self.assert_whole_and_centred('b')
 
 
+class ScaleBarOverItsPicture312(PairScreen):
+    """작업방 #312: B의 스케일바 길이 입력·[적용]은 B 이미지 위 왼쪽부터, A와 같은 자리에."""
+
+    def places(self,side):
+        """Where the name, the button, the length, the unit and [적용] of one side stand, from its picture's left edge."""
+        p=self.p;left=p.views[side].canvas.winfo_rootx();top=p.scale_box.winfo_rooty()
+        return [(w.winfo_rootx()-left,w.winfo_rooty()-top,w.winfo_width(),w.winfo_height()) for f in p.bar_pieces[side] for w in f.winfo_children()]
+
+    def check(self):
+        p=self.p
+        a,b=self.places('a'),self.places('b')
+        self.assertEqual(len(a),6)
+        for one,other in zip(a,b):
+            self.assertAlmostEqual(one[0],other[0],delta=4);self.assertEqual(one[1],other[1])
+        for side,found in (('a',a),('b',b)):
+            c=p.views[side].canvas
+            self.assertAlmostEqual(found[0][0],0,delta=2)
+            for x,y,w,h in found:
+                self.assertLessEqual(x+w,c.winfo_width()+2)             # over its own picture, nothing cut at the side
+                self.assertLessEqual(p.scale_box.winfo_rooty()+y+h,c.winfo_rooty())
+            for f in p.bar_pieces[side]:
+                for w in f.winfo_children():self.assertGreaterEqual(w.winfo_width(),w.winfo_reqwidth())
+            state=p.bar_states[side]
+            self.assertLessEqual(state.winfo_rooty()+state.winfo_height(),c.winfo_rooty())
+
+    def test_b_starts_at_the_left_of_b_as_a_does_at_every_width(self):
+        p=self.p
+        for size in ('1320x850','1000x650','1900x1000','1320x850'):
+            with self.subTest(size=size):self.size(size);self.check()
+        p.set_role('a','normal');p.set_role('b','defect');self.settle();self.check()        # longer names
+        for share in (.35,.7):                                         # the user moves the divider
+            with self.subTest(share=share):
+                p.body.sashpos(0,round(p.body.winfo_width()*share));self.settle();self.check()
+
+    def test_it_stays_there_through_the_other_views_and_the_clicking(self):
+        p=self.p;before=self.places('b')
+        p.mode.set('겹쳐 보기');p.mode_changed();self.settle()
+        self.assertFalse(p.scale_box.winfo_ismapped())
+        p.mode.set('나란히');p.mode_changed();self.settle()
+        self.assertEqual(self.places('b'),before)
+        self.bar('b',[(620,454),(820,454)],'200','nm',True);self.settle()
+        self.assertEqual(p.b.scale.label_value,200);self.assertIsNone(p.a.scale)
+        self.check()
+
+
 class ScaleBarTyped236(PairScreen):
     """쥬드님 #236: 스케일바 길이를 넣으면 px 대신 실제 단위로 — 직접 측정 도구와 같은 방법·같은 계산."""
     ENDS=[(620,454),(820,454)]
