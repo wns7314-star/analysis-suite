@@ -1314,7 +1314,18 @@ from test_tool_restructure import MenuRestructure, TagRules, ReviewScreenTags, T
 from test_user_flow import CaseResults, HubFlow, NoReferenceCycles, Warmup, BackgroundGivesWay62, SlowFiles62
 from test_responsiveness import Responsiveness306  # noqa: E402  작업방 #306
 
+def no_dialog_waits():
+    """A message window nobody answers stopped the whole check for 50 minutes and its text was lost (Windows CI
+    52447425582): it is printed and the check goes on to fail instead.  Checks that expect a message replace it themselves."""
+    import tkinter.messagebox as box
+    def show(title=None,message=None,*args,**options):
+        print(f'예상하지 않은 안내 창 · {title} · {message}',flush=True)
+        raise AssertionError(f'예상하지 않은 안내 창: {title} · {message}')
+    box._show=show
+
+
 if __name__=='__main__':
     import faulthandler
+    no_dialog_waits()
     faulthandler.dump_traceback_later(20*60,repeat=True)   # a check stuck for 20 minutes shows where it is
     unittest.main(verbosity=2)
