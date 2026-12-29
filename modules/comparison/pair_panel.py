@@ -296,14 +296,11 @@ class PairPanel:
         # It asks for no width of its own (the results keep theirs); its height follows what is in it.
         box = ttk.Frame(page, width=1, height=1)
         self.scale_box = box
-        box.grid_propagate(False)
-        box.rowconfigure(0, weight=0)
+        box.bind('<Configure>', lambda _e: self.place_bars())
         self.bar_halves, self.bar_rows, self.bar_pieces, self.bar_breaks = {}, {}, {}, None
         self.bar_names, self.bar_buttons, self.bar_entries, self.bar_states = {}, {}, {}, {}
-        for col, s in enumerate(('a', 'b')):
-            box.columnconfigure(col, weight=1, uniform='bar')
+        for s in ('a', 'b'):
             half = ttk.Frame(box)
-            half.grid(row=0, column=col, sticky='new', padx=(0, 2) if col == 0 else (2, 0))
             half.bind('<Configure>', lambda _e: self.flow_bars())
             self.bar_halves[s] = half
             line = ttk.Frame(half)
@@ -327,9 +324,22 @@ class PairPanel:
                        command=lambda s=s: self.apply_bar(s)).pack(side='left', padx=(6, 0))
             for var in (bar.value, bar.unit):
                 var.trace_add('write', lambda *_a, s=s: self.bar_edited(s))
-            self.bar_states[s] = self.wrapped(ttk.Label(half, textvariable=self.info[s], foreground=theme.MUTED,
-                                                        font=(theme.font_family(page), 9)))
+            self.bar_states[s] = ttk.Label(half, textvariable=self.info[s], foreground=theme.MUTED,
+                                           font=(theme.font_family(page), 9))
             self.bar_states[s].pack(anchor='w', fill='x')
+
+    def place_bars(self):
+        """Each half as wide as its picture.  The widths come from the picture area alone, never from the words in it:
+        when the words had a say, wrapping changed the width and the width the wrapping, without end (멈춤, Windows CI)."""
+        whole = self.scale_box.winfo_width()
+        if whole < 10:
+            return
+        half = whole // 2
+        for side, x, width in (('a', 0, half - 2), ('b', half + 2, whole - half - 2)):
+            self.bar_halves[side].place(x=x, y=0, width=width)
+            if str(self.bar_states[side].cget('wraplength')) != str(width - 4):
+                self.bar_states[side].configure(wraplength=width - 4)
+        self.flow_bars()
 
     def flow_bars(self):
         """The boxes of one picture go on to the next row where the picture is narrow; A and B always break alike."""

@@ -433,6 +433,23 @@ class ScaleBarOverItsPicture312(PairScreen):
             with self.subTest(share=share):
                 p.body.sashpos(0,round(p.body.winfo_width()*share));self.settle();self.check()
 
+    def test_the_layout_settles_at_every_width(self):
+        """글이 줄을 바꾸며 너비가 1px씩 오가 화면이 멈추던 결함 (Windows CI 52435244120)."""
+        p=self.p;seen=[0];stuck=[]
+
+        def count(_e):
+            seen[0]+=1
+            if seen[0]>400 and not stuck:                              # without end: let go of, so that the check itself ends
+                stuck.append((p.body.sashpos(0),p.scale_side))
+                for s in 'ab':p.bar_states[s].unbind('<Configure>');p.bar_halves[s].unbind('<Configure>')
+        for side in 'ab':
+            for w in (p.bar_halves[side],p.bar_states[side]):w.bind('<Configure>',count,add='+')
+        for picking in (False,True):
+            if picking:p.bar_buttons['a'].invoke()
+            for x in range(170,620):
+                seen[0]=0;p.body.sashpos(0,x);self.root.update_idletasks();self.root.update()
+                self.assertEqual(stuck,[])
+
     def test_it_stays_there_through_the_other_views_and_the_clicking(self):
         p=self.p;before=self.places('b')
         p.mode.set('겹쳐 보기');p.mode_changed();self.settle()
