@@ -129,6 +129,107 @@ class Responsiveness306(unittest.TestCase):
         self.assertEqual([hub.input_tree.item(i, "values")[1] for i in hub.input_tree.get_children()].count("경로 확인"), 1)
         self.assertEqual(hub.input_tree.item("3", "values")[1], "경로 확인")
 
+    def pictures(self, n=8):
+        from PIL import Image
+        paths = []
+        for i in range(n):
+            p = self.net / f"사진_{i}.png"
+            Image.new("L", (80, 60), 30 + i).save(p)
+            paths.append(p)
+        return paths
+
+    def looks(self):
+        """Counts what the window's thread asks the slow folder (existence and path look-ups)."""
+        import threading
+        seen, net = [], str(self.net)
+
+        def counted(real):
+            def call(path, *a, **k):
+                if threading.current_thread() is threading.main_thread() and str(path).startswith(net):
+                    seen.append(str(path))
+                return real(path, *a, **k)
+            return call
+        real_file, real_resolve = pathlib.Path.is_file, pathlib.Path.resolve
+        return seen, (mock.patch.object(pathlib.Path, "is_file", counted(real_file)),
+                      mock.patch.object(pathlib.Path, "resolve", counted(real_resolve)))
+
+    def test_opening_the_comparison_and_changing_an_image_do_not_look_for_every_original(self):
+        """작업방 #315: 메인 → 두 장 겹쳐 비교 전환과 이미지 변경이 등록된 원본 전체를 다시 찾지 않음."""
+        case = Project.create(self.dir / "store", "비교 전환")
+        case.add_inputs(self.pictures())
+        root, hub = self.hub(case)
+        seen, patches = self.looks()
+        with patches[0], patches[1]:
+            hub.tool_tree.selection_set("comparison")
+            root.update()
+            app = hub.active.app
+            app.show_pair()
+            root.update()
+            self.assertLess(len(seen), 8, f"화면을 여는 동안 {len(seen)}번 확인")
+            pair = app.pair
+            self.assertEqual(len(pair.files), 8)
+            del seen[:]
+            for n in (3, 4):
+                pair.pickers["b"].current(n)
+                pair.choose("b")
+                root.update()
+                self.assertEqual(pair.b.path, pair.files[n])
+            self.assertLess(len(seen), 8, f"이미지를 바꾸는 동안 {len(seen)}번 확인")
+
+    def test_no_tool_looks_for_every_original_again_when_it_opens(self):
+        """작업방 #315: 메인에서 방금 확인한 원본 8장을 도구를 열 때 다시 찾거나 경로를 다시 풀지 않음."""
+        case = Project.create(self.dir / "store", "도구 전환")
+        case.add_inputs(self.pictures())
+        root, hub = self.hub(case)
+        for tool in ("ocr", "metrology", "image"):
+            seen, patches = self.looks()
+            with self.subTest(tool=tool), patches[0], patches[1]:
+                hub.tool_tree.selection_set(tool)
+                root.update()
+                self.assertEqual(hub.active.tool.id, tool)
+                self.assertLess(len(seen), 8, f"{len(seen)}번 확인")
+
+    def test_a_role_kept_before_is_still_found(self):
+        """전에 정한 역할(확정된 경로로 저장)이 그대로 보임 — 경로를 다시 풀지 않게 바꾼 뒤에도."""
+        import json
+        case = Project.create(self.dir / "store", "역할")
+        paths = self.pictures(3)
+        case.add_inputs(paths)
+        kept = case.output_dir("comparison") / "두장_역할.json"
+        kept.write_text(json.dumps({"schema": 1, "roles": {
+            os.path.normcase(str(paths[1].resolve())): "normal", os.path.normcase(str(paths[2].resolve())): "defect"}}), "utf-8")
+        root, hub = self.hub(case)
+        hub.tool_tree.selection_set("comparison")
+        root.update()
+        app = hub.active.app
+        app.show_pair()
+        self.assertEqual(app.pair.file_sides(), [None, "normal", "defect"])
+
+    def test_an_original_gone_for_a_while_is_not_listed(self):
+        """‘방금 있던 파일’은 잠깐만 인정: 그 뒤에는 실제로 확인하고, 확인해서 없으면 바로 잊음."""
+        from suite import core
+        p = self.paths[0]
+        self.assertTrue(core.look_for(p))
+        p.unlink()
+        self.assertTrue(core.still_there(p))
+        with mock.patch.object(core.time, "monotonic", return_value=time.monotonic() + core.SEEN_FOR + 1):
+            self.assertFalse(core.still_there(p))
+        self.assertFalse(core.still_there(p))
+
+    def test_adding_a_folder_does_not_freeze_the_window(self):
+        """작업방 #315: 폴더 첨부 중에도 창이 답하고, 끝나면 모두 목록에 있음."""
+        case = Project.create(self.dir / "store", "폴더 첨부")
+        self.pictures(10)
+        root, hub = self.hub(case)
+        root.after_cancel(hub.poll_timer)
+        with self.slow_network(), mock.patch("tkinter.filedialog.askdirectory", return_value=str(self.net)):
+            root.after(100, hub.add_folder)
+            gaps = self.heartbeat(root, 3)
+        self.assertLess(max(gaps), 0.3, f"최대 {max(gaps):.2f}초 멈춤")
+        self.assertEqual(len(hub.input_tree.get_children()), 10)
+        self.assertIn("10개 추가", hub.status.get())
+        self.assertIsNone(hub.adding)
+
     def test_the_lists_still_follow_changes_on_disk(self):
         """확인을 뒤에서 해도 결과는 그대로 화면에 반영: 원본이 사라지면 ‘경로 확인’, 새 결과 파일은 목록에."""
         case = Project.create(self.dir / "store", "변화 반영")

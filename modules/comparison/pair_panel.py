@@ -18,6 +18,7 @@ from comparison_data import read_records
 from measure_io import FORMATS
 from measure_math import AXES, UNITS, segments
 from suite import theme
+from suite.core import still_there
 
 MODES = ('나란히', '겹쳐 보기', '밀어 보기', '차이 강조')
 COLOR = {'a': '#19b39a', 'b': '#ff8a3d'}
@@ -553,7 +554,7 @@ class PairPanel:
     # ------------------------------------------------------------------ images
     def panel_shown(self):
         self.records, _ = read_records(self.project)
-        self.files = [p for p in self.project.inputs() if p.suffix.lower() in FORMATS and p.is_file()]
+        self.files = [p for p in self.project.inputs() if p.suffix.lower() in FORMATS and still_there(p)]
         sides = self.file_sides()
         names = [f"{SIDE_TAG.get(sides[i], '')}{i + 1}. {p.name}" for i, p in enumerate(self.files)]
         for side, box in self.pickers.items():
@@ -655,7 +656,7 @@ class PairPanel:
             self.status.set('먼저 이미지를 고르세요.')
             self.show_roles(self.file_sides())
             return
-        key = os.path.normcase(str(Path(picture.path).resolve()))
+        key = self.key(picture.path)
         roles = self.user_roles()
         roles[key] = '' if self.roles[side] == role else role
         path = self.project.output_dir('comparison') / self.ROLE_FILE
@@ -665,6 +666,12 @@ class PairPanel:
         os.replace(temp, path)
         self.owner[side] = 'user'                     # what the user marked stays where it is
         self.panel_shown()
+
+    @staticmethod
+    def key(path):
+        """An image of the case as its role is kept.  The case stores the paths already resolved (Project.add_inputs):
+        resolving all of them again at every image change took seconds in a slow folder (작업방 #315)."""
+        return os.path.normcase(str(path))
 
     def file_sides(self):
         """'normal' / 'defect' / None for each image: what the user said on this screen, else the normal/defect lists
@@ -679,7 +686,7 @@ class PairPanel:
                 continue
         out = []
         for p in self.files:
-            key = os.path.normcase(str(p.resolve()))
+            key = self.key(p)
             out.append((mine[key] or None) if key in mine else known.get(key))
         return out
 

@@ -12,7 +12,7 @@ from .guides import GuideView
 from .panels import Session
 from . import theme
 from .preview import Preview
-from .core import IMAGE_TYPES, Project, discover, inside_installed, inside_program, open_local, open_problem, project_list, start_tool, user_dir, workspace, write_json
+from .core import IMAGE_TYPES, Project, discover, inside_installed, inside_program, look_for, open_local, open_problem, project_list, seen_now, start_tool, still_there, user_dir, workspace, write_json
 from . import panels
 from . import case_results
 
@@ -29,7 +29,8 @@ def gather(project):
     originals often sit in a network/document-system folder where every existence check can take long."""
     inputs = project.inputs()
     results = project.results()
-    present = [p.is_file() for p in inputs]
+    present = [look_for(p) for p in inputs]
+    seen_now(p for p, ok in zip(inputs, present) if ok)     # all of them count from the end of the look
     return list(inputs), present, list(results)
 
 
@@ -99,6 +100,7 @@ class Hub:
         self._widgets()
         self.reload_tools()
         self.reload_projects()
+        self.adding=None        # the case whose files are being added in the background
         self.looking=False      # look_for_changes() is under way
         self.look_again=False   # … and was asked for once more meanwhile
         self.look_timer=None
@@ -432,12 +434,45 @@ class Hub:
     def add_files(self):
         files=filedialog.askopenfilenames(title='분석에 사용할 원본 파일',parent=self.root)
         if files:
-            self.add_paths(files)
+            self.add_in_background(lambda:files)
 
     def add_folder(self):
         directory=filedialog.askdirectory(title='이미지 폴더 선택 (하위 폴더 포함)',parent=self.root)
         if directory:
-            self.add_paths(p for p in Path(directory).rglob('*') if p.suffix.lower() in IMAGE_TYPES)
+            self.add_in_background(lambda:[p for p in Path(directory).rglob('*') if p.suffix.lower() in IMAGE_TYPES])
+
+    def add_in_background(self,find):
+        """Files chosen in a dialog: found and registered off the window's thread (작업방 #315) — a folder of 24 pictures in a
+        slow place froze the window for 5 s."""
+        if self.adding:
+            self.status.set('앞서 고른 파일을 추가하는 중입니다. 끝난 뒤 다시 누르세요.')
+            return
+        project,result=self.project,[]
+        self.adding=project
+        self.status.set('원본 파일을 추가하는 중…')
+        def work():             # files and the case's database only: no Tk here
+            try:
+                result.append(project.add_inputs(find()))
+            except Exception as exc:
+                result.append(exc)
+        def done():
+            if thread.is_alive():
+                self.add_timer=self.root.after(30,done)
+                return
+            self.adding=self.add_timer=None
+            if isinstance(result[0],Exception):
+                self.guard(lambda:self.raise_(result[0]))
+            elif self.project is project:
+                if self.active is None:
+                    self.refresh_soon()
+                self.status.set(f'원본 파일 {result[0]}개 추가 · 같은 경로는 한 번만 등록됩니다.')
+        thread=threading.Thread(target=work,name='case-add',daemon=True)
+        thread.start()
+        self.add_timer=self.root.after(30,done)
+
+    @staticmethod
+    def raise_(exc):
+        raise exc
 
     def add_paths(self,paths):
         count=self.project.add_inputs(paths)
@@ -460,7 +495,7 @@ class Hub:
             return
         known=dict(zip(*self.last_view[:2]))
         inputs=self.project.inputs()
-        self.refresh((inputs,[known[p] if p in known else p.is_file() for p in inputs],self.project.results()))
+        self.refresh((inputs,[known[p] if p in known else still_there(p) for p in inputs],self.project.results()))
         self.look_for_changes()
 
     def refresh(self,view=None):
@@ -552,6 +587,8 @@ class Hub:
             names=[s.tool.title for s in sessions if s.busy()]
             names.extend(title for (case,_),(child,_,title,_) in self.running.items()
                          if case==project.id and child.poll() is None)
+            if self.adding is project:
+                names.append('원본 파일 추가')
             return names
         names=busy_names()
         if names:
@@ -710,7 +747,7 @@ class Hub:
             self.root.after(150,self.finish_close)
             return
         self.root.after_cancel(self.poll_timer)
-        for timer in (getattr(self,'warmup_timer',None),getattr(self,'prepare_timer',None),self.look_timer,self.beat_timer):
+        for timer in (getattr(self,'warmup_timer',None),getattr(self,'prepare_timer',None),self.look_timer,self.beat_timer,getattr(self,'add_timer',None)):
             if timer:
                 self.root.after_cancel(timer)
         self.drop_prepared()

@@ -21,7 +21,7 @@ from contextvars import ContextVar
 from datetime import datetime
 from pathlib import Path
 
-from .core import BASE, IMAGE_TYPES
+from .core import BASE, IMAGE_TYPES, settled, still_there
 from .safe_output import check_output
 
 STEPS = [
@@ -390,6 +390,8 @@ def _read_sha256(path):
 def image_key(path):
     """One image of the case: the file itself (resolved), never its name alone."""
     import os
+    if _screen.get() is not None:           # shown only: an original of the case is stored resolved
+        return os.path.normcase(str(settled(path)))
     return os.path.normcase(os.path.realpath(str(path)))
 
 
@@ -856,9 +858,11 @@ def didov_records(project):
 
 # ----------------------------------------------------------------------- status
 def image_inputs(project):
-    known = (_screen.get() or {}).get("present")
+    screen = _screen.get()
+    known = (screen or {}).get("present")
+    there = Path.is_file if screen is None else still_there
     return [p for p in project.inputs() if p.suffix.lower() in IMAGE_TYPES
-            and (p.is_file() if known is None else p in known)]
+            and (there(p) if known is None else p in known)]
 
 
 def _fmt(v, digits=3):

@@ -8,6 +8,7 @@ import sqlite3
 import subprocess
 import sys
 import tempfile
+import time
 import uuid
 from contextlib import contextmanager
 from dataclasses import dataclass
@@ -17,6 +18,44 @@ from pathlib import Path
 BASE = Path(__file__).resolve().parent.parent
 ID = re.compile(r'[a-z][a-z0-9_-]{0,47}\Z')
 IMAGE_TYPES = {'.tif', '.tiff', '.png', '.jpg', '.jpeg', '.jfif', '.bmp', '.gif', '.webp', '.dib', '.ppm', '.pgm', '.pbm', '.ico', '.avif', '.heic', '.heif', '.svg', '.svgz', '.dng'}
+
+
+# 작업방 #315: opening a tool looked for every original again, several times over, right after the main screen had.
+# In a slow folder (network, security program) 48 pictures took 10 s to open the two-image comparison.
+SEEN_FOR = 10       # seconds an original just found counts as there, for what the screens list
+_seen = {}          # str(path) -> when it was found
+
+
+def still_there(path):
+    """Is this original there?  For the screens' lists only: one found a moment ago is not looked for again.  Opening,
+    reading and saving go to the file itself as before."""
+    key, now = str(path), time.monotonic()
+    if now - _seen.get(key, -SEEN_FOR) < SEEN_FOR:
+        return True
+    return look_for(path)
+
+
+def look_for(path):
+    """Really looks, and remembers the answer for still_there()."""
+    if Path(path).is_file():
+        _seen[str(path)] = time.monotonic()
+        return True
+    _seen.pop(str(path), None)
+    return False
+
+
+_settled = set()    # str of the originals as the cases store them: resolved when they were added
+
+
+def settled(path):
+    """path resolved — at once for an original of a case, which is stored resolved (Project.add_inputs)."""
+    return Path(path) if str(path) in _settled else Path(path).expanduser().resolve()
+
+
+def seen_now(paths):
+    now = time.monotonic()
+    for path in paths:
+        _seen[str(path)] = now
 
 
 def user_dir():
@@ -207,18 +246,20 @@ class Project:
         return cls(target)
 
     def add_inputs(self, paths):
+        # the files first, the database after: it is not held while a slow folder answers (작업방 #315)
+        found = [path for path in (Path(p).expanduser().resolve() for p in paths) if look_for(path)]
         with self.connect() as conn:
             count = 0
-            for p in paths:
-                path = Path(p).expanduser().resolve()
-                if path.is_file():
-                    cursor = conn.execute('INSERT OR IGNORE INTO inputs VALUES(?,?)',(os.path.normcase(str(path)),str(path)))
-                    count += cursor.rowcount
+            for path in found:
+                cursor = conn.execute('INSERT OR IGNORE INTO inputs VALUES(?,?)',(os.path.normcase(str(path)),str(path)))
+                count += cursor.rowcount
             return count
 
     def inputs(self):
         with self.connect() as conn:
-            return [Path(row[0]) for row in conn.execute('SELECT path FROM inputs ORDER BY rowid')]
+            paths = [Path(row[0]) for row in conn.execute('SELECT path FROM inputs ORDER BY rowid')]
+        _settled.update(map(str, paths))
+        return paths
 
     def remove_inputs(self, paths):
         with self.connect() as conn:
@@ -315,9 +356,10 @@ class Project:
         sessions = self.folder/'.analysis'/'sessions'
         path = sessions/(uuid.uuid4().hex+'.json')
         inputs = self.inputs()
+        there = [still_there(p) for p in inputs]
         context = dict(schema=1,project_id=self.id,name=self.name,project_dir=str(self.folder),tool_id=tool.id,
-                       output_dir=str(output),inputs=[str(p) for p in inputs if p.is_file()],
-                       missing_inputs=[str(p) for p in inputs if not p.is_file()],
+                       output_dir=str(output),inputs=[str(p) for p, ok in zip(inputs, there) if ok],
+                       missing_inputs=[str(p) for p, ok in zip(inputs, there) if not ok],
                        ready_file=str(path.with_suffix('.ready.json')))
         write_json(path,context)
         return path

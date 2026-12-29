@@ -263,6 +263,13 @@ def extract_group(filename_or_stem: str) -> str:
     return split_group_and_sequence(filename_or_stem)[0]
 
 
+def settled(value):
+    """The resolved path.  Inside the suite an original of the case is stored resolved and is not resolved again: that
+    asked a slow folder several times per picture whenever this screen opened (작업방 #315)."""
+    core = sys.modules.get("suite.core")
+    return core.settled(value) if core else Path(value).expanduser().resolve()
+
+
 def organize_paths(
     paths: Iterable[str | os.PathLike[str]],
     manual_order: Sequence[str | os.PathLike[str]] | None = None,
@@ -276,7 +283,7 @@ def organize_paths(
 
     unique: dict[str, Path] = {}
     for value in paths:
-        path = Path(value).expanduser().resolve()
+        path = settled(value)
         identity = os.path.normcase(str(path))
         unique.setdefault(identity, path)
 
@@ -1633,11 +1640,12 @@ class ImageOrganizerApp:
         self._add_paths(values)
 
     def _add_paths(self, values: Iterable[str | os.PathLike[str]]) -> None:
-        existing = {os.path.normcase(str(path.resolve())) for path in self.selected_paths}
+        existing = {os.path.normcase(str(settled(path))) for path in self.selected_paths}
         added = 0
         for value in values:
-            path = Path(value).expanduser().resolve()
-            if not path.is_file():
+            path = settled(value)
+            core = sys.modules.get("suite.core")
+            if not (core.still_there(path) if core else path.is_file()):
                 continue
             identity = os.path.normcase(str(path))
             if identity not in existing:

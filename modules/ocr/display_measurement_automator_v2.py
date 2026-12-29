@@ -13,6 +13,7 @@ from pathlib import Path
 from tkinter import filedialog, messagebox, ttk
 
 from measurement_ocr_v2 import (
+    settled,
     APP_VERSION,
     SUPPORTED_SUFFIXES,
     Box,
@@ -1398,9 +1399,9 @@ class MeasurementAutomatorApp:
         return width, height
 
     def _add_paths(self, paths: list[Path]) -> None:
-        known = {os.path.normcase(str(path.resolve())) for path in self.paths}
+        known = {os.path.normcase(str(settled(path))) for path in self.paths}
         for path in paths:
-            resolved = path.resolve()
+            resolved = settled(path)
             key = os.path.normcase(str(resolved))
             if resolved.suffix.lower() in SUPPORTED_SUFFIXES and key not in known:
                 self.paths.append(resolved)
