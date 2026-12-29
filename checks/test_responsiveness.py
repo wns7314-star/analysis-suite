@@ -158,7 +158,12 @@ class Responsiveness306(unittest.TestCase):
         b = Project.create(self.dir / "store", "건 B")
         b.add_inputs(self.paths[:2])
         root, hub = self.hub(a)
+        while hub.looking:                   # the look from opening the case is over: the next one is A's alone
+            root.update()
+            time.sleep(0.01)
         with self.slow_network(0.2), mock.patch.object(hub.root, "focus_displayof", return_value=root):
+            self.paths[9].unlink()           # so that A's look has something new to show
+            root.after_cancel(hub.poll_timer)
             hub._poll()                      # a check of case A starts (takes ~2 s on the slow folder)
             hub.reload_projects(b.id)
             seen = set()

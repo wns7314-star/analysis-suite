@@ -429,6 +429,21 @@ class ScaleBarTyped236(PairScreen):
         t=record['measurements'][0]
         self.assertAlmostEqual(t['a_value'],80000);self.assertAlmostEqual(t['difference'],8000);self.assertEqual(t['unit_a'],'nm')
 
+    def test_each_side_types_its_scale_bar_from_the_left_edge_of_its_own_picture(self):
+        """작업방 #312: B 스케일바 입력·적용이 B 이미지 위 왼쪽에서 시작 (A와 같은 자리), 잘리는 칸 없음."""
+        p=self.p
+        for size in ('1320x850','1600x1000'):
+            self.size(size)
+            at={}
+            for side in 'ab':
+                left=p.views[side].canvas.winfo_rootx()
+                entry,apply=p.bar_entries[side],p.bar_entries[side].master.winfo_children()[-1]
+                self.assertEqual(apply.cget('text'),'적용')
+                self.assertAlmostEqual(p.bar_names[side].winfo_rootx(),left,delta=3,msg=(size,side))
+                self.assertLessEqual(apply.winfo_rootx()+apply.winfo_width(),left+p.views[side].canvas.winfo_width()+2,(size,side))
+                at[side]=(entry.winfo_rootx()-left,apply.winfo_rootx()-left,entry.winfo_rooty(),apply.winfo_rooty())
+            for a,b in zip(at['a'],at['b']):self.assertAlmostEqual(a,b,delta=3,msg=size)
+
     def test_each_unit(self):
         for value,unit,shown in (('100','nm','40 nm'),('0.5','µm','200 nm'),('2','mm','800 µm')):
             if not self.p.rows:self.measure_both()
