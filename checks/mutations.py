@@ -905,6 +905,9 @@ MUTATIONS = [
     ("이미지를 바꿀 때마다 스케일바를 다시 읽음 (이슈 #62)", "modules/comparison/pair_panel.py",
      "        known = self.footers.get(picture.digest)", "        known = None",
      ["test_comparison.ImageChangeSpeed62.test_the_scale_bar_of_an_image_is_read_once"]),
+    ("작업 중에도 미리 불러오기를 계속함 (이슈 #62)", "suite/ui.py",
+     "        quiet=self.idle()>=self.WARMUP_IDLE\n", "        quiet=True\n",
+     ["test_user_flow.BackgroundGivesWay62.test_nothing_new_is_loaded_while_the_user_works_and_it_goes_on_afterwards"]),
 ]
 
 

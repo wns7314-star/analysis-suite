@@ -83,6 +83,10 @@ class Hub:
         self.reload_tools()
         self.reload_projects()
         self.poll_timer=root.after(1500,self._poll)
+        self.last_input=time.monotonic()
+        self.warmup_deadline=0
+        for event in ('<ButtonPress>','<KeyPress>','<MouseWheel>'):
+            root.bind_all(event,self.user_input,add='+')
         self.warmup_timer=root.after(600,self.start_warmup)  # load the tools' libraries while the main screen is shown
         root.protocol("WM_DELETE_WINDOW",self.request_close)
         panels.NAVIGATOR=self.open_in_tool
@@ -683,19 +687,42 @@ class Hub:
             panels.NAVIGATOR=None
         self.root.destroy()
 
+    # Preparing in the background gives way to the user (이슈 #62): on the first start of the single EXE every library and
+    # program is scanned by the PC's security program, and the user's own clicks waited behind that.
+    WARMUP_IDLE=3       # seconds without a click or key before libraries are loaded (again)
+    PREPARE_IDLE=10     # … before EDS is started hidden
+
+    def idle(self):
+        """Seconds since the user last did something — in the whole PC on Windows (file windows are not Tk's)."""
+        quiet=time.monotonic()-self.last_input
+        if os.name=='nt':
+            import ctypes
+            class LastInput(ctypes.Structure):
+                _fields_=[('size',ctypes.c_uint),('tick',ctypes.c_uint)]
+            last=LastInput(ctypes.sizeof(LastInput),0)
+            if ctypes.windll.user32.GetLastInputInfo(ctypes.byref(last)):
+                quiet=min(quiet,((ctypes.windll.kernel32.GetTickCount()-last.tick)&0xffffffff)/1000)
+        return quiet
+
+    def user_input(self,event=None):
+        self.last_input=time.monotonic()
+        from . import warmup
+        warmup.pause()
+
     def start_warmup(self):
         from . import warmup
-        warmup.start()
-        self.warmup_deadline=time.monotonic()+120
-        self.finish_warmup()
-
-    def finish_warmup(self):
-        from . import warmup
         self.warmup_timer=None
+        quiet=self.idle()>=self.WARMUP_IDLE
         if not warmup.finish(force=time.monotonic()>self.warmup_deadline):
-            self.warmup_timer=self.root.after(200,self.finish_warmup)
-        else:
+            if not quiet:
+                warmup.pause()
+        elif warmup.state['finished']:
             self.schedule_prepare()
+            return
+        elif quiet:
+            self.warmup_deadline=time.monotonic()+120
+            warmup.start()
+        self.warmup_timer=self.root.after(200,self.start_warmup)
 
     # EDS draws its screen with a separate process and browser engine.  Its first start
     # reads ~200 MB of engine files (scanned by the security program on company PCs), so
@@ -706,11 +733,19 @@ class Hub:
     def schedule_prepare(self,delay=1500):
         if getattr(self,'prepare_timer',None):
             self.root.after_cancel(self.prepare_timer)
-        self.prepare_timer=self.root.after(delay,self.prepare_tools)
+        self.prepare_timer=self.root.after(delay,self.prepare_when_quiet)
+
+    def prepare_when_quiet(self):
+        """One thing after the other: the libraries first, then EDS, and neither while the user is working."""
+        from . import warmup
+        self.prepare_timer=None
+        if warmup.state['finished'] and self.idle()>=self.PREPARE_IDLE:
+            self.prepare_tools()
+        else:
+            self.schedule_prepare(1000)
 
     def prepare_tools(self):
         self.prepare_timer=None
-        # EDS is the slowest tool to open, so it is started first, without waiting for the library warm-up.
         if os.environ.get('ANALYSIS_PRELAUNCH','1')=='0' or not self.project:
             return
         for tool in self.tools:
