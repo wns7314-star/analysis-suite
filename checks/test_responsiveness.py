@@ -13,6 +13,7 @@ from __future__ import annotations
 import os
 os.environ.setdefault('ANALYSIS_PRELAUNCH', '0')  # hubs in checks start EDS only when a check asks for it
 
+import gc
 import pathlib
 import sys
 import tempfile
@@ -32,6 +33,9 @@ from suite.core import Project  # noqa: E402
 class SlowFolder(unittest.TestCase):
 
     def setUp(self):
+        # Windows closed by earlier checks go now, on this thread: a Tk variable freed on a thread that looks for files
+        # waits up to 10 s for the window's thread (Windows CI 52462990307)
+        gc.collect()
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
         self.dir = Path(tmp.name).resolve()     # as the case stores it: TEMP is a short 8.3 path on some PCs
