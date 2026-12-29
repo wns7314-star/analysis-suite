@@ -71,7 +71,7 @@ KEEP = 2000                 # entries, then it starts over
 
 @contextmanager
 def for_screen():
-    """Inside: a file whose size and times are as before is not read again.  Only for what is shown on the screen —
+    """Inside: a file whose size and time are as before is not read again.  Only for what is shown on the screen —
     everything that is saved or reported (Excel, slides, the photo ledger) reads and checks the originals in full."""
     token = _screen.set({})
     try:
@@ -81,12 +81,12 @@ def for_screen():
 
 
 def _unless_changed(what, path, read):
-    """read(path), or its earlier result when for_screen() is on and the file is the same by size and times."""
+    """read(path), or its earlier result when for_screen() is on and the file is the same by size and time."""
     if _screen.get() is None:
         return read(path)
     def stamp():
         now = os.stat(path)
-        return now.st_size, now.st_mtime_ns, now.st_ctime_ns
+        return now.st_size, now.st_mtime_ns
     before, key = stamp(), (what, os.path.normcase(str(path)))
     if key in _kept and _kept[key][0] == before:
         return _kept[key][1]
