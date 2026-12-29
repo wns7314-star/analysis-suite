@@ -7,13 +7,17 @@ or everything.
 """
 from __future__ import annotations
 
+import copy
 import importlib.util
 import io
 import json
 import os
 import re
 import sys
+import time
 from collections import OrderedDict
+from contextlib import contextmanager
+from contextvars import ContextVar
 from datetime import datetime
 from pathlib import Path
 
@@ -58,6 +62,54 @@ def _module(name, folder):
     return module
 
 
+# 이슈 #62: the screens ask for the progress after every added file and every opened tool.  Reading every original again
+# for its SHA-256 each time froze the window (24 pictures: 0.5 s on a fast PC without a virus scanner).
+_screen = ContextVar("case_results_screen", default=None)      # None, or what this one pass has already looked up
+_kept = {}                  # (what, path) -> (file stamp, result): only used inside for_screen()
+KEEP = 2000                 # entries, then it starts over
+
+
+@contextmanager
+def for_screen(present=None):
+    """Inside: a file whose size and time are as before is not read again.  Only for what is shown on the screen —
+    everything that is saved or reported (Excel, slides, the photo ledger) reads and checks the originals in full.
+    present: the originals the screen already knows to be there, so they are not looked for again one by one."""
+    token = _screen.set({"present": None if present is None else set(present)})
+    try:
+        yield
+    finally:
+        _screen.reset(token)
+
+
+def _unless_changed(what, path, read):
+    """read(path), or its earlier result when for_screen() is on and the file is the same by size and time."""
+    if _screen.get() is None:
+        return read(path)
+    def stamp():
+        now = os.stat(path)
+        return now.st_size, now.st_mtime_ns
+    before, key = stamp(), (what, os.path.normcase(str(path)))
+    if key in _kept and _kept[key][0] == before:
+        return _kept[key][1]
+    result = read(path)
+    # a file written just now could be written again within the same clock tick: not kept yet
+    if stamp() == before and time.time_ns() - before[1] > 2_000_000_000:
+        if len(_kept) >= KEEP:
+            _kept.clear()
+        _kept[key] = before, result
+    return result
+
+
+def _results(project):
+    """project.results(), looked up once per screen pass (it opens the case's database and walks its folders)."""
+    seen = _screen.get()
+    if seen is None:
+        return project.results()
+    if project.folder not in seen:
+        seen[project.folder] = project.results()
+    return seen[project.folder]
+
+
 def organizer():
     return _module("excel_image_organizer_final_ux", "image")
 
@@ -76,7 +128,7 @@ def _files(project, tool, pattern):
         found = [p for p in folder.glob(pattern)
                  if p.is_file() and not any(part.startswith((".", "~$")) for part in p.relative_to(folder).parts)]
     seen = {os.path.normcase(str(p.resolve())) for p in found}
-    for path, owner, _ in project.results():
+    for path, owner, _ in _results(project):
         if owner != tool or not path.is_file() or path.name.startswith((".", "~$")) or not path.match(pattern):
             continue
         key = os.path.normcase(str(path.resolve()))
@@ -297,7 +349,7 @@ def latest_ocr(project, images=None):
     they are now: the one verified reading list the photo ledger, the OCR sheet and the slides all use."""
     for path in reversed(_files(project, "ocr", "*.xlsx")):
         try:
-            headers, rows = read_ocr_table(path)
+            headers, rows = copy.deepcopy(_unless_changed("ocr", path, read_ocr_table))    # the check below marks the rows
         except Exception:
             continue
         if rows:
@@ -323,6 +375,10 @@ def _metrology_label(row, index):
 
 
 def file_sha256(path):
+    return _unless_changed("sha256", path, _read_sha256)
+
+
+def _read_sha256(path):
     import hashlib
     digest = hashlib.sha256()
     with open(path, "rb") as f:
@@ -800,7 +856,9 @@ def didov_records(project):
 
 # ----------------------------------------------------------------------- status
 def image_inputs(project):
-    return [p for p in project.inputs() if p.suffix.lower() in IMAGE_TYPES and p.is_file()]
+    known = (_screen.get() or {}).get("present")
+    return [p for p in project.inputs() if p.suffix.lower() in IMAGE_TYPES
+            and (p.is_file() if known is None else p in known)]
 
 
 def _fmt(v, digits=3):

@@ -548,6 +548,58 @@ class ReadingStates(unittest.TestCase):
             self.assertNotIn("456.7", slides)
             self.assertIn("510", slides)
 
+    def test_62_the_screen_reads_an_unchanged_original_once(self):
+        """이슈 #62: every added file and opened tool read all the originals again.  On the screen only new or changed
+        ones are read; a changed original is still seen there."""
+        import os
+        from unittest.mock import patch
+        with tempfile.TemporaryDirectory() as d:
+            case, a, b, out = self.saved_case(Path(d))
+            for p in (a, b, out):
+                os.utime(p, (1_700_000_000, 1_700_000_000))
+            read, real = [], cr._read_sha256
+            tables, real_table = [], cr.read_ocr_table
+
+            def screen():
+                read.clear()
+                tables.clear()
+                with cr.for_screen():
+                    status = cr.case_status(case)
+                    _, values = cr.measurement_map(case)
+                return status, values
+            with patch.object(cr, "_read_sha256", lambda p: (read.append(Path(p).name), real(p))[1]), \
+                    patch.object(cr, "read_ocr_table", lambda p: (tables.append(p), real_table(p))[1]):
+                status, values = screen()
+                self.assertEqual((sorted(read), len(tables)), (["A.png", "B.png"], 1))
+                self.assertEqual(len(values), 2)
+                case.add_inputs([picture(Path(d) / "C.png", 120)])
+                again, values = screen()
+                self.assertEqual((read, tables), ([], []))
+                self.assertEqual((again, len(values)), (status, 2))
+                picture(a, 200)
+                _, values = screen()
+                self.assertEqual(read.count("B.png"), 0)
+                self.assertIn("A.png", read)
+                self.assertEqual([Path(k).name for k in values], [Path(cr.image_key(b)).name])
+                again, values = screen()                 # what one pass marks on the rows is not left for the next
+                self.assertEqual([Path(k).name for k in values], [Path(cr.image_key(b)).name])
+
+    def test_62_reports_still_read_every_original(self):
+        """A picture replaced with the same size and time: the screen cannot know, everything that is saved must."""
+        import os
+        with tempfile.TemporaryDirectory() as d:
+            case, a, b, out = self.saved_case(Path(d))
+            old = a.read_bytes()
+            os.utime(a, (1_700_000_000, 1_700_000_000))
+            with cr.for_screen():
+                self.assertEqual(len(cr.measurement_map(case)[1]), 2)
+            a.write_bytes(old[:-1] + bytes([old[-1] ^ 1]))       # still opens: the last byte is after the picture's data
+            os.utime(a, (1_700_000_000, 1_700_000_000))
+            (photo, photo_avg), (ocr, ocr_avg), slides = self.three_places(case)
+            self.assertAlmostEqual(photo_avg, 510)
+            self.assertAlmostEqual(ocr_avg, 510)
+            self.assertNotIn("456.7", slides)
+
     def test_reordered_rows_keep_their_own_originals(self):
         from openpyxl import load_workbook
         with tempfile.TemporaryDirectory() as d:

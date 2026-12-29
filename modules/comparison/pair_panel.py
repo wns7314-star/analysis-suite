@@ -47,6 +47,8 @@ def old_group_entries(project):
 
 
 TABLE_ROWS = 3      # the table asks for this many rows and grows with the window
+READ_SCALE = '자동으로 읽음 (사진과 다르면 고치세요)'
+NO_SCALE = '스케일바를 읽지 못해 값이 px입니다 — [양 끝 찍기] 후 바 길이를 넣으세요.'
 NEED_TWO = '나란히'  # the view where A and B can be clicked apart
 
 
@@ -104,7 +106,8 @@ class PairPanel:
         self.files = []
         self.a = self.b = None
         self.ratio, self.offset, self.score = 1.0, (0.0, 0.0), None
-        self.aligned = self.mask = None
+        self.warped = None              # (B on A's grid, where B covers A) once a view needs it — see aligned
+        self.footers = {}               # {image digest: (footer, scale)} read on this screen: the OCR runs once per image
         self.rows: list[pc.PairRow] = []
         self.pending = {'a': [], 'b': []}
         self.tf = {g: {'zoom': 1.0, 'origin': (0.0, 0.0), 'fit': True, 'moved': False} for g in GROUPS}
@@ -261,6 +264,23 @@ class PairPanel:
         self.table.bind('<<TreeviewSelect>>', lambda _e: self.row_picked())
         self.mode_changed()
         self.panel_shown()
+
+    def warp(self):
+        """B drawn on A's pixels.  Worked out when a view first needs it (이슈 #62): ‘나란히’ shows both pictures as they
+        are, and this was half the wait of every image change there."""
+        if not (self.a and self.b):
+            return None, None
+        if self.warped is None:
+            self.warped = pc.warp_b(self.a, self.b, self.ratio, self.offset)
+        return self.warped
+
+    @property
+    def aligned(self):
+        return self.warp()[0]
+
+    @property
+    def mask(self):
+        return self.warp()[1]
 
     @staticmethod
     def wrapped(label):
@@ -676,14 +696,22 @@ class PairPanel:
         if picture.digest in self.typed:        # the length typed for this image earlier on this screen
             picture.scale, picture.scale_source = self.typed[picture.digest]
             picture.manual = True
+        known = self.footers.get(picture.digest)
+        if known and not picture.scale:         # read earlier on this screen: the same answer without the OCR
+            picture.footer, picture.read_scale = dict(known[0]), known[1]
+            picture.scale = known[1]
+            picture.scale_source = READ_SCALE if known[1] else NO_SCALE
         setattr(self, side, picture)
+        self.warped = None
         self.fill_bar(side)
+        if known and not picture.scale and picture.footer.get('green_points'):
+            self.bars[side].points = [tuple(map(float, p)) for p in picture.footer['green_points']]
         for r in self.rows:  # lines on the replaced image no longer apply
             setattr(r, side, None)
         self.rows = [r for r in self.rows if r.a or r.b]
         self.pending = {'a': [], 'b': []}
         self.cache.clear()
-        if not picture.scale:
+        if not picture.scale and not known:
             self.read_footer(side, picture)
         self.fit_later(*GROUPS)         # a new picture starts whole and in the middle, A and B alike
         if align and self.a and self.b:
@@ -694,13 +722,14 @@ class PairPanel:
     def read_footer(self, side, picture):
         """Read the scale bar in the background; the values switch to nm when found."""
         picture.scale_source = '스케일바 읽는 중… (값은 우선 px)'
-        box = []
+        box, failed = [], []
 
         def work():
             try:
                 box.append(pc.footer_scale(picture.image, picture.footer))
             except Exception:
                 box.append(None)
+                failed.append(True)
         worker = threading.Thread(target=work, daemon=True)
         worker.start()
         self.workers = [w for w in getattr(self, 'workers', []) if w.is_alive()] + [worker]
@@ -709,6 +738,8 @@ class PairPanel:
             if worker.is_alive():
                 self.frame.after(150, wait)
             elif self.frame.winfo_exists():
+                if not failed:          # an error is not an answer: tried again next time
+                    self.footers[picture.digest] = dict(picture.footer), box[0]
                 self.footer_done(side, picture, box[0] if box else None)
         self.frame.after(150, wait)
 
@@ -723,7 +754,7 @@ class PairPanel:
             return
         bar = self.bars[side]
         if not scale:
-            picture.scale_source = '스케일바를 읽지 못해 값이 px입니다 — [양 끝 찍기] 후 바 길이를 넣으세요.'
+            picture.scale_source = NO_SCALE
             if picture.footer.get('green_points') and not bar.dirty:
                 bar.points = [tuple(map(float, p)) for p in picture.footer['green_points']]
             self.refresh()
@@ -733,7 +764,7 @@ class PairPanel:
             self.refresh()
             return
         picture.scale = scale
-        picture.scale_source = '자동으로 읽음 (사진과 다르면 고치세요)'
+        picture.scale_source = READ_SCALE
         self.fill_bar(side)
         self.scale_changed()
 
@@ -757,12 +788,10 @@ class PairPanel:
 
     def update_alignment(self):
         self.cache.clear()
+        self.warped = None
         if self.a and self.b:
-            self.aligned, self.mask = pc.warp_b(self.a, self.b, self.ratio, self.offset)
             # Lines paired by place are paired again for the new position (pairs made by the user stay).
             self.rows = pc.repair(self.rows, self.a, self.b, self.ratio, self.offset)
-        else:
-            self.aligned = self.mask = None
         self.changed = None
         self.region_data = None
         self.refresh()

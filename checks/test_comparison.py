@@ -569,6 +569,57 @@ class ScaleBarTyped236(PairScreen):
         self.assertLessEqual(max(max(s) for s in sizes),6400)
 
 
+class ImageChangeSpeed62(PairScreen):
+    """이슈 #62: changing an image does only the work the view needs."""
+
+    def test_side_by_side_does_not_draw_the_overlay_and_overlay_is_never_an_old_one(self):
+        import numpy as np
+        import pair_compare as pc
+        p=self.p;calls=[];real=pc.warp_b
+        with patch.object(pc,'warp_b',lambda *a:(calls.append(1),real(*a))[1]):
+            p.load('b',self.b_path);p.load('a',self.a_path);self.settle()
+            self.assertEqual(calls,[])
+            p.mode.set('겹쳐 보기');p.mode_changed();self.settle()
+            self.assertEqual(len(calls),1)
+            p.nudge(7,-4);self.settle()
+            self.assertEqual(len(calls),2)
+            p.load('b',self.a_path);self.settle()
+            for got,want in zip((p.aligned,p.mask),real(p.a,p.b,p.ratio,p.offset)):
+                self.assertTrue(np.array_equal(np.asarray(got),np.asarray(want)))
+
+    def test_the_scale_bar_of_an_image_is_read_once(self):
+        import pair_compare as pc
+        p=self.p;read=[]
+        answers={p.a.digest:(None,[(620,454),(820,454)]),p.b.digest:(Scale.make('bar',[(620,454),(820,454)],200,'nm'),None)}
+        by_size={}
+
+        def reader(image,found):
+            digest=next(q.digest for q in by_size.values() if q.image is image)
+            read.append(digest);scale,green=answers[digest]
+            found.update(hfw_nm=None,green_points=green)
+            return scale
+
+        def load(side,path):
+            real=pc.open_picture
+
+            def opened(*a):
+                q=real(*a);by_size[side]=q
+                return q
+            with patch.object(pc,'open_picture',opened):p.load(side,path)
+            until(lambda:'읽는 중' not in getattr(p,side).scale_source,self.root)
+        p.footers.clear()
+        with patch.object(pc,'footer_scale',reader):
+            load('b',self.a_path);load('b',self.b_path)
+            first=(p.b.scale,p.b.scale_source,p.bars['b'].value.get(),p.bars['b'].unit.get())
+            self.assertEqual(len(read),2)
+            load('b',self.a_path)
+            self.assertIsNone(p.b.scale);self.assertIn('px',p.b.scale_source);self.assertEqual(len(p.bars['b'].points),2)
+            load('b',self.b_path)
+            self.assertEqual(len(read),2)
+            self.assertEqual((p.b.scale,p.b.scale_source,p.bars['b'].value.get(),p.bars['b'].unit.get()),first)
+            self.assertEqual(first[2:],('200','nm'))
+
+
 class ResultTableFits236(PairScreen):
     """#236-3 (피클 #157에 이어): 허브 기본 창 1320×850에서 결과 표가 잘리지 않음."""
 

@@ -304,6 +304,110 @@ class HubFlow(unittest.TestCase):
                     hub.request_close()
 
 
+class BackgroundGivesWay62(unittest.TestCase):
+    """이슈 #62: 첫 실행 직후 미리 불러오기·EDS 준비가 파일 추가·이미지 변경과 겹쳐 느려지지 않음."""
+
+    def test_nothing_new_is_loaded_while_the_user_works_and_it_goes_on_afterwards(self):
+        import gc
+        import tkinter as tk
+        from types import SimpleNamespace
+        from suite import warmup
+        from suite.ui import Hub
+        loaded = []
+
+        def slow(name):
+            loaded.append(name)
+            time.sleep(.1)
+            return SimpleNamespace()
+        had = getattr(warmup.start, "thread", None)
+        if had is not None:
+            had.join(120)
+        with tempfile.TemporaryDirectory() as d, \
+                patch.object(warmup, "LIBRARIES", tuple(f"lib{n}" for n in range(12))), \
+                patch.object(warmup, "state", dict(done=[], failed=[], finished=False)), \
+                patch.object(warmup, "importlib", SimpleNamespace(import_module=slow)), \
+                patch.object(Hub, "WARMUP_IDLE", .5), patch.object(Hub, "PREPARE_IDLE", 1), \
+                patch.object(Hub, "prepare_tools", autospec=True) as eds:
+            root = tk.Tk()
+            hub = Hub(root, Path(d))
+            case = Project.create(Path(d), "시료")
+            hub.reload_projects(case.id)
+
+            def pump(seconds, press=False):
+                end = time.monotonic() + seconds
+                while time.monotonic() < end:
+                    if press:
+                        root.event_generate("<ButtonPress-1>", x=5, y=5)
+                    root.update()
+                    time.sleep(.02)
+            try:
+                end = time.monotonic() + 20
+                while len(loaded) < 2 and time.monotonic() < end:
+                    pump(.02)
+                self.assertGreaterEqual(len(loaded), 2)
+                pump(.4, press=True)                    # the library being loaded is let finish
+                before = len(loaded)
+                self.assertLess(before, 12)
+                pump(1.5, press=True)
+                self.assertEqual(len(loaded), before)
+                self.assertTrue(gc.isenabled())         # not left off while it waits
+                eds.assert_not_called()
+                end = time.monotonic() + 30
+                while not eds.called and time.monotonic() < end:
+                    pump(.05)
+                self.assertEqual(loaded, [f"lib{n}" for n in range(12)])      # each once, in order
+                self.assertTrue(eds.called and gc.isenabled())
+            finally:
+                hub.request_close()
+
+
+class SlowFiles62(unittest.TestCase):
+    """이슈 #62: 원본이 네트워크에 있거나 보안 프로그램이 끼어 파일 확인이 느려도 화면이 되풀이해 멈추지 않음."""
+
+    def test_the_regular_look_never_stops_the_window_and_still_sees_a_lost_file(self):
+        import threading
+        import tkinter as tk
+        from suite.ui import Hub
+        with tempfile.TemporaryDirectory() as d:
+            d = Path(d)
+            (d / "사진").mkdir()
+            files = [d / "사진" / f"{n}.png" for n in range(5)]
+            for f in files:
+                Image.new("L", (40, 30), 9).save(f)
+            root = tk.Tk()
+            hub = Hub(root, d / "work")
+            case = Project.create(d / "work", "시료")
+            try:
+                hub.reload_projects(case.id)
+                hub.add_paths(files)
+                root.update()
+                real, looks = Path.is_file, []
+
+                def slow(path, *a, **k):
+                    if path.parent.name == "사진":
+                        looks.append(threading.current_thread() is threading.main_thread())
+                        time.sleep(.05)
+                    return real(path, *a, **k)
+
+                def wait(check):
+                    end = time.monotonic() + 20
+                    while not check() and time.monotonic() < end:
+                        root.update()
+                        time.sleep(.01)
+                    self.assertTrue(check())
+                with patch.object(Path, "is_file", slow), patch.object(root, "focus_displayof", lambda: root):
+                    root.after_cancel(hub.poll_timer)
+                    hub._poll()
+                    wait(lambda: len(looks) == 5 and not hub.looking)
+                    self.assertFalse(any(looks))            # nothing changed: the window's thread looked at no file
+                    files[2].unlink()
+                    root.after_cancel(hub.poll_timer)
+                    hub._poll()
+                    wait(lambda: hub.input_tree.item("2", "values")[1] == "경로 확인")
+            finally:
+                hub.request_close()
+
+
 if __name__ == "__main__":
     unittest.main(verbosity=2)
 

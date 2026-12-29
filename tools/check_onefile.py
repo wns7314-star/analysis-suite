@@ -36,6 +36,13 @@ def processes(folder):
     return {int(pid): path for pid, path in pairs if Path(path).is_relative_to(folder)}
 
 
+def priorities(pids):
+    """The priority class of each of these processes."""
+    return subprocess.run(["powershell", "-NoProfile", "-Command",
+                           f"Get-Process -Id {','.join(map(str, pids))} | ForEach-Object {{ $_.PriorityClass }}"],
+                          capture_output=True, encoding="utf-8", check=True).stdout.split()
+
+
 def windows(pids):
     """Titles of the visible windows of these processes."""
     import ctypes
@@ -69,9 +76,11 @@ def main(exe, product, work, runner=()):
         view.mkdir(parents=True, exist_ok=True)
         return Path(shutil.copy2(exe, view / f"{name}.exe"))
 
-    def run(file, *args, env=env):
+    def run(file, *args, env=env, low=False):
         begin = time.monotonic()
-        code = subprocess.run([*runner, str(file), *map(str, args)], env=env, cwd=file.parent, timeout=600).returncode
+        flags = subprocess.BELOW_NORMAL_PRIORITY_CLASS if low and os.name == "nt" else 0
+        code = subprocess.run([*runner, str(file), *map(str, args)], env=env, cwd=file.parent, timeout=600,
+                              creationflags=flags).returncode
         return code, time.monotonic() - begin
 
     def program():
@@ -107,7 +116,7 @@ def main(exe, product, work, runner=()):
     saved = with_work / "work" / "시료 1" / "측정.xlsx"
     saved.parent.mkdir(parents=True)
     saved.write_bytes(b"measured")
-    code, seconds = run(place())
+    code, seconds = run(place(), low=True)       # what opens the file at the company may run at a low priority (이슈 #62)
     need(code == 0, f"다시 실행 ({seconds:.1f}초 뒤 EXE는 끝나고 프로그램만 남음)")
     need([o.exists() for o in old] == [False, False, True], "이전 버전은 바로 앞 하나만 남김")
     need(not used_only.exists(), "실제로 쓴 이전 버전도 작업이 없으면 정리함")
@@ -125,6 +134,8 @@ def main(exe, product, work, runner=()):
             titles = windows(running)
             need(running and titles, f"EXE가 지워진 뒤에도 창이 떠 있음: {titles}")
             need(WARNING_TITLE not in titles, "폴더 경고 없음")
+            levels = priorities(running)
+            need(levels and set(levels) == {"Normal"}, f"낮은 우선순위로 실행해도 프로그램은 보통 우선순위: {levels}")
         finally:
             for pid in processes(folder):       # only what was started from this check's own folder
                 subprocess.run(["taskkill", "/F", "/PID", str(pid)], capture_output=True)
