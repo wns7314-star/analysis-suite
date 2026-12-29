@@ -908,6 +908,9 @@ MUTATIONS = [
     ("작업 중에도 미리 불러오기를 계속함 (이슈 #62)", "suite/ui.py",
      "        quiet=self.idle()>=self.WARMUP_IDLE\n", "        quiet=True\n",
      ["test_user_flow.BackgroundGivesWay62.test_nothing_new_is_loaded_while_the_user_works_and_it_goes_on_afterwards"]),
+    ("정기 확인을 화면 스레드에서 함 (이슈 #62)", "suite/ui.py",
+     "                self.look_for_changes()\n", "                self.refresh()\n",
+     ["test_user_flow.SlowFiles62.test_the_regular_look_never_stops_the_window_and_still_sees_a_lost_file"]),
 ]
 
 

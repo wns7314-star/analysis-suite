@@ -2,6 +2,7 @@ from __future__ import annotations
 import json
 import os
 import sqlite3
+import threading
 import time
 import tkinter as tk
 from datetime import datetime
@@ -82,6 +83,8 @@ class Hub:
         self._widgets()
         self.reload_tools()
         self.reload_projects()
+        self.looking=False      # look_for_changes() is under way
+        self.look_timer=None
         self.poll_timer=root.after(1500,self._poll)
         self.last_input=time.monotonic()
         self.warmup_deadline=0
@@ -676,7 +679,7 @@ class Hub:
             self.root.after(150,self.finish_close)
             return
         self.root.after_cancel(self.poll_timer)
-        for timer in (getattr(self,'warmup_timer',None),getattr(self,'prepare_timer',None)):
+        for timer in (getattr(self,'warmup_timer',None),getattr(self,'prepare_timer',None),self.look_timer):
             if timer:
                 self.root.after_cancel(timer)
         self.drop_prepared()
@@ -771,6 +774,35 @@ class Hub:
         for key in [k for k in self.prepared if k[0]!=keep_folder]:
             self.prepared.pop(key).close(remember=False)
 
+    def look_for_changes(self):
+        """Has a file of the case come, gone or changed?  Asked every few seconds, so never on the window's thread (이슈 #62):
+        with originals on a network drive or a security program in between, each look at 24 files froze the window for
+        most of a second, again and again.  The lists are drawn again only when something is different."""
+        if self.looking:
+            return
+        project,shown,found=self.project,self.last_view,[]
+        def look():             # files and the case's own database only: no Tk here
+            try:
+                inputs=project.inputs()
+                found.append((inputs,[p.is_file() for p in inputs],project.results()))
+            except (OSError,sqlite3.Error) as exc:
+                found.append(exc)
+        def done():
+            if thread.is_alive():
+                self.look_timer=self.root.after(50,done)
+                return
+            self.looking=False
+            if self.project is not project or self.active is not None or self.last_view is not shown or not found:
+                return          # the user went on meanwhile: that already drew the newer state
+            if isinstance(found[0],Exception):
+                self.status.set(str(found[0]))
+            elif found[0]!=shown:
+                self.guard(self.refresh)
+        self.looking=True
+        thread=threading.Thread(target=look,name='case-look',daemon=True)
+        thread.start()
+        self.look_timer=self.root.after(50,done)
+
     def _poll(self):
         for key, (child,context,title,name) in list(self.running.items()):
             code=child.poll()
@@ -787,7 +819,7 @@ class Hub:
             # Only the main screen shows the case lists; while a tool is open, do no file checks.
             if self.project and self.active is None and self.overview.winfo_ismapped() \
                     and self.root.focus_displayof() is not None:
-                self.refresh()
+                self.look_for_changes()
         except (OSError,sqlite3.Error) as exc:
             self.status.set(str(exc))
         finally:

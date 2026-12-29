@@ -361,6 +361,53 @@ class BackgroundGivesWay62(unittest.TestCase):
                 hub.request_close()
 
 
+class SlowFiles62(unittest.TestCase):
+    """이슈 #62: 원본이 네트워크에 있거나 보안 프로그램이 끼어 파일 확인이 느려도 화면이 되풀이해 멈추지 않음."""
+
+    def test_the_regular_look_never_stops_the_window_and_still_sees_a_lost_file(self):
+        import threading
+        import tkinter as tk
+        from suite.ui import Hub
+        with tempfile.TemporaryDirectory() as d:
+            d = Path(d)
+            (d / "사진").mkdir()
+            files = [d / "사진" / f"{n}.png" for n in range(5)]
+            for f in files:
+                Image.new("L", (40, 30), 9).save(f)
+            root = tk.Tk()
+            hub = Hub(root, d / "work")
+            case = Project.create(d / "work", "시료")
+            try:
+                hub.reload_projects(case.id)
+                hub.add_paths(files)
+                root.update()
+                real, looks = Path.is_file, []
+
+                def slow(path, *a, **k):
+                    if path.parent.name == "사진":
+                        looks.append(threading.current_thread() is threading.main_thread())
+                        time.sleep(.05)
+                    return real(path, *a, **k)
+
+                def wait(check):
+                    end = time.monotonic() + 20
+                    while not check() and time.monotonic() < end:
+                        root.update()
+                        time.sleep(.01)
+                    self.assertTrue(check())
+                with patch.object(Path, "is_file", slow), patch.object(root, "focus_displayof", lambda: root):
+                    root.after_cancel(hub.poll_timer)
+                    hub._poll()
+                    wait(lambda: len(looks) == 5 and not hub.looking)
+                    self.assertFalse(any(looks))            # nothing changed: the window's thread looked at no file
+                    files[2].unlink()
+                    root.after_cancel(hub.poll_timer)
+                    hub._poll()
+                    wait(lambda: hub.input_tree.item("2", "values")[1] == "경로 확인")
+            finally:
+                hub.request_close()
+
+
 if __name__ == "__main__":
     unittest.main(verbosity=2)
 

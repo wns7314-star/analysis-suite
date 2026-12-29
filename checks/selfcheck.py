@@ -1298,7 +1298,7 @@ class Acceptance(unittest.TestCase):
             self.assertEqual(post('history'),[])
 
 
-from test_comparison import ComparisonMath, OverlayComparison, OverlayPairRules, MeasureOnTheLeft236, PicturesFillTheScreen277, ScaleBarTyped236, ResultTableFits236
+from test_comparison import ComparisonMath, OverlayComparison, OverlayPairRules, MeasureOnTheLeft236, PicturesFillTheScreen277, ScaleBarTyped236, ResultTableFits236, ImageChangeSpeed62
 from test_metrology import MetrologyGeometry, MetrologyWorkflow, GreenMarkerCalibration, SourceProtection
 from test_data_accuracy import (SameNameImages, EDSColumnsAndReports, SixteenBitImages,
                                 OutputsKeepEarlierFiles, StandaloneOCRExcel,
@@ -1311,7 +1311,7 @@ from test_tool_restructure import MenuRestructure, TagRules, ReviewScreenTags, T
     ComparisonTable, ComparisonScreen, ReviewListFits, ReviewPreviewZoom, \
     CriteriaJudgement, CriteriaMemory, CriteriaScreen, ComparisonExcel, ComparisonRecord, RecordFollowsTheExcel, HubComparisonTable, OnePageSummary, OnePageMemos, OnePageButton, ReportTableSection, RegionRules, RegionEdge, RegionScreen, RegionGuide, SideBySideFont, CleanupStage8
 # Run · TAT 현황은 별도 프로그램(RunTAT): 검사 checks/test_runtat.py는 그 설치본에서 실행
-from test_user_flow import CaseResults, HubFlow, NoReferenceCycles, Warmup
+from test_user_flow import CaseResults, HubFlow, NoReferenceCycles, Warmup, BackgroundGivesWay62, SlowFiles62
 
 if __name__=='__main__':
     import faulthandler
