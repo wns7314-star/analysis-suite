@@ -17,6 +17,7 @@ report the problem itself when it is opened.
 """
 from __future__ import annotations
 
+import atexit
 import gc
 import importlib
 import os
@@ -68,6 +69,15 @@ def start():
     start.thread = threading.Thread(target=_load, name="tool-warmup", daemon=True)
     start.thread.start()
     return start.thread
+
+
+@atexit.register
+def stop():
+    """The program ends: let the library being loaded finish.  Ending in the middle of one aborted the process."""
+    _pause.set()
+    thread = getattr(start, "thread", None)
+    if thread is not None and thread.is_alive():
+        thread.join(10)
 
 
 def pause():
