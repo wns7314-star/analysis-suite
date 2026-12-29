@@ -344,8 +344,8 @@ class Responsiveness306(SlowFolder):
         self.assertIn("멈춤 1.0초", log.read_text("utf-8"))
 
 
-class AddingInTheBackground326(SlowFolder):
-    """작업방 #326 (Dot): 원본을 추가하는 동안 도구를 열거나 프로그램을 닫아도 추가한 원본을 잃지 않음."""
+class AddingInTheBackground327(SlowFolder):
+    """작업방 #327 (Dot): 원본을 추가하는 동안 도구를 열거나 프로그램을 닫아도 추가한 원본을 잃지 않음."""
 
     def start_adding(self, name="추가 중", n=12):
         case = Project.create(self.dir / "store", name)

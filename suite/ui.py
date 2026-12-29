@@ -477,7 +477,7 @@ class Hub:
         return bool(self.adding and self.project and self.adding.folder==self.project.folder)
 
     def added(self,project,here,result):
-        """The files are registered, or could not be: say so, then do what waited for it (작업방 #326)."""
+        """The files are registered, or could not be: say so, then do what waited for it (작업방 #327)."""
         if self.closing:
             return
         waiting=self.waiting
@@ -737,7 +737,7 @@ class Hub:
             return
         self.hide_guide()
         if tool.panel_entry and self.adding_here():
-            # 작업방 #326: opened now, it would show the list without the files still being added
+            # 작업방 #327: opened now, it would show the list without the files still being added
             if self.active:
                 self.active.hide()
                 self.active=None
@@ -823,7 +823,7 @@ class Hub:
 
     def wait_to_close(self):
         """Files are still being added: the program closes when they are registered, or without them if the user says so
-        (작업방 #326: closing at once lost them without a word)."""
+        (작업방 #327: closing at once lost them without a word)."""
         if self.root.state()=='iconic':
             self.root.deiconify()       # closed from the taskbar: the question would stay hidden with the main window
         self.close_wait=win=tk.Toplevel(self.root)
