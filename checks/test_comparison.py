@@ -461,6 +461,16 @@ class ScaleBarOverItsPicture312(PairScreen):
         self.check()
 
 
+class UnitOfAShownNumber(unittest.TestCase):
+
+    def test_the_unit_follows_the_number_as_it_is_shown(self):
+        """클릭 좌표의 계산 오차로 999.9999999999989 nm가 되어도 '1000 nm'가 아니라 '1 µm' (이슈 #65)."""
+        import pair_compare as pc
+        for value,shown in ((999.9999999999989,'1 µm'),(1000.0,'1 µm'),(-999.9999999999989,'-1 µm'),(999.4,'999.4 nm'),(1234.0,'1.234 µm')):
+            with self.subTest(value=value):self.assertEqual(pc.fmt(value,'nm'),shown)
+        self.assertEqual(pc.fmt(1000.0,'px'),'1000 px')
+
+
 class ScaleBarTyped236(PairScreen):
     """쥬드님 #236: 스케일바 길이를 넣으면 px 대신 실제 단위로 — 직접 측정 도구와 같은 방법·같은 계산."""
     ENDS=[(620,454),(820,454)]

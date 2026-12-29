@@ -10,6 +10,7 @@ import sys
 import tempfile
 import time
 import uuid
+from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager
 from dataclasses import dataclass
 from datetime import datetime
@@ -33,6 +34,16 @@ def still_there(path):
     if now - _seen.get(key, -SEEN_FOR) < SEEN_FOR:
         return True
     return look_for(path)
+
+
+def really_there(paths):
+    """Looks for every one of them now, several at a time: what a tool is handed to work on must be true at that moment,
+    and a slow folder answers many questions at once in about the time of one."""
+    paths = list(paths)
+    if not paths:
+        return []
+    with ThreadPoolExecutor(max_workers=min(16, len(paths)), thread_name_prefix='originals') as pool:
+        return list(pool.map(look_for, paths))
 
 
 def look_for(path):
@@ -356,7 +367,7 @@ class Project:
         sessions = self.folder/'.analysis'/'sessions'
         path = sessions/(uuid.uuid4().hex+'.json')
         inputs = self.inputs()
-        there = [still_there(p) for p in inputs]
+        there = really_there(inputs)      # not still_there(): a file deleted seconds ago must not reach the tool
         context = dict(schema=1,project_id=self.id,name=self.name,project_dir=str(self.folder),tool_id=tool.id,
                        output_dir=str(output),inputs=[str(p) for p, ok in zip(inputs, there) if ok],
                        missing_inputs=[str(p) for p, ok in zip(inputs, there) if not ok],

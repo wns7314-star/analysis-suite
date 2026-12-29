@@ -267,7 +267,8 @@ def axis_text(axis_a, axis_b):
 def fmt(value, unit):
     if value is None:
         return '-'
-    if unit == 'nm' and abs(value) >= 1000:
+    # the unit follows the number as it is shown: 999.9999999999989 (a clicked point's rounding) is 1 µm, not 1000 nm
+    if unit == 'nm' and float(f'{abs(value):.4g}') >= 1000:
         return f'{value / 1000:.4g} µm'
     return f'{value:.4g} {unit}'
 

@@ -216,6 +216,21 @@ class Responsiveness306(unittest.TestCase):
             self.assertFalse(core.still_there(p))
         self.assertFalse(core.still_there(p))
 
+    def test_a_tool_is_never_handed_an_original_that_was_just_deleted(self):
+        """방금 있던 원본이라도 도구에 넘길 때는 실제로 확인: 지워진 파일은 ‘없음’으로 (이슈 #65). 느린 폴더에서도 오래 걸리지 않음."""
+        import json
+        import types
+        case = Project.create(self.dir / "store", "방금 지움")
+        case.add_inputs(self.paths)
+        self.paths[3].unlink()
+        with self.slow_network():
+            start = time.perf_counter()
+            context = json.loads(case.context(types.SimpleNamespace(id="ocr")).read_text("utf-8"))
+            took = time.perf_counter() - start
+        self.assertEqual(context["missing_inputs"], [str(self.paths[3].resolve())])
+        self.assertEqual(len(context["inputs"]), 9)
+        self.assertLess(took, 0.6)                     # one after the other: 1 s
+
     def test_adding_a_folder_does_not_freeze_the_window(self):
         """작업방 #315: 폴더 첨부 중에도 창이 답하고, 끝나면 모두 목록에 있음."""
         case = Project.create(self.dir / "store", "폴더 첨부")
@@ -301,7 +316,7 @@ class Responsiveness306(unittest.TestCase):
         case = Project.create(self.dir / "store", "반응 기록")
         root, hub = self.hub(case)
         log = self.local / "반응기록.log"
-        root.after(10, lambda: time.sleep(0.6))
+        root.after(10, lambda: time.sleep(0.8))      # well over STALL: Windows counts in 16 ms steps and a beat takes 0.1 s
         end = time.monotonic() + 3
         while time.monotonic() < end:
             root.update()
