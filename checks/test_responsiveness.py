@@ -68,14 +68,18 @@ class Responsiveness306(unittest.TestCase):
             pass
 
     def slow_network(self, delay=0.1):
-        real = pathlib.Path.is_file
+        """Every existence check of a file in the 'network' folder takes `delay` s; self.checks counts them."""
+        cls = type(self.paths[0])                # WindowsPath / PosixPath: patched where the method is looked up
+        real = cls.is_file
         net = str(self.net)
+        self.checks = 0
 
         def is_file(path, *a, **k):
             if str(path).startswith(net):
+                self.checks += 1
                 time.sleep(delay)
             return real(path, *a, **k)
-        return mock.patch.object(pathlib.Path, "is_file", is_file)
+        return mock.patch.object(cls, "is_file", is_file)
 
     def heartbeat(self, root, seconds):
         gaps, state = [], {"last": time.perf_counter()}
@@ -100,6 +104,7 @@ class Responsiveness306(unittest.TestCase):
         root, hub = self.hub(case)
         with self.slow_network(), mock.patch.object(hub.root, "focus_displayof", return_value=root):
             gaps = self.heartbeat(root, 7)
+        self.assertGreaterEqual(self.checks, 20, "목록 확인이 실제로 돌지 않았음")   # at least two rounds of 10
         self.assertLess(max(gaps), 0.3, f"최대 {max(gaps):.2f}초 멈춤")
 
     def test_the_lists_still_follow_changes_on_disk(self):
