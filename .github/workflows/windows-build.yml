@@ -25,25 +25,31 @@ jobs:
           $exe = "$T\one\AnalysisSuite_Windows_x64.exe"
           python -c "import sys,struct,io;f=open(sys.argv[1],'rb');f.seek(-64,2);s,l=struct.unpack('<qq',f.read(16));f.seek(s);open(sys.argv[2],'wb').write(f.read(l))" $exe "$T\p.zip"
           python -c "import zipfile,sys;zipfile.ZipFile(sys.argv[1]).extractall(sys.argv[2])" "$T\p.zip" "$T\plain"
-          $env:LOCALAPPDATA = "$T\onefile"
-          $p = Start-Process $exe -ArgumentList "--prepare-only" -Wait -PassThru; "prepare $($p.ExitCode)"
-          $prog = (Get-ChildItem "$T\onefile\AnalysisSuite\program")[0].FullName
+          Copy-Item -Recurse "$T\plain" "$T\fixed"
+          $new = "$T\fixed\AnalysisSuite"
+          foreach ($f in "suite/case_results.py","suite/ui.py","modules/image/adapter.py","modules/comparison/pair_panel.py") { Copy-Item $f "$new\$f" -Force }
+          & "$new\runtime\python.exe" -m compileall -q -f --invalidation-mode unchecked-hash "$new\suite" "$new\modules"
           foreach ($n in 1,2) {
-            & "$T\plain\AnalysisSuite\runtime\python.exe" -X utf8 tools/probe/bench.py "$T\plain\AnalysisSuite" "폴더 $n"
-            & "$prog\runtime\python.exe" -X utf8 tools/probe/bench.py $prog "EXE설치 $n"
+            & "$T\plain\AnalysisSuite\runtime\python.exe" -X utf8 tools/probe/bench.py "$T\plain\AnalysisSuite" "전 $n"
+            & "$new\runtime\python.exe" -X utf8 tools/probe/bench.py $new "후 $n"
           }
-          "--- process attributes: plain folder start"
-          Start-Process "$T\plain\AnalysisSuite\AnalysisSuite.exe"; Start-Sleep 25
-          python tools/probe/attrs.py
-          Get-Process pythonw,AnalysisSuite -ErrorAction SilentlyContinue | Stop-Process -Force
-          "--- EXE start, with three older versions to clear away"
-          foreach ($n in 1,2,3) { $o = "$T\onefile\AnalysisSuite\program\00000000000$n"; Copy-Item -Recurse $prog $o; (Get-Item "$o\.ready").LastWriteTimeUtc = [datetime]"2024-01-0$n" }
-          $t = [Diagnostics.Stopwatch]::StartNew()
-          $x = Start-Process $exe -PassThru
-          while (-not (Get-Process pythonw -ErrorAction SilentlyContinue)) { Start-Sleep -Milliseconds 100 }
-          "program started after $($t.Elapsed.TotalSeconds) s"
-          & "$prog\runtime\python.exe" -X utf8 tools/probe/bench.py $prog "정리 중"
-          python tools/probe/attrs.py
-          $x.WaitForExit(); "EXE ended after $($t.Elapsed.TotalSeconds) s"
-          Get-Process pythonw,AnalysisSuite -ErrorAction SilentlyContinue | Stop-Process -Force
-          & "$prog\runtime\python.exe" -X utf8 tools/probe/bench.py $prog "프로파일" p
+          python -c "import sys;sys.path.insert(0,'tools');import build_windows as b;from pathlib import Path;b.make_onefile(Path(sys.argv[1]),Path(sys.argv[2]),b.SUITE)" "$T\p.zip" "$T\new.exe"
+          foreach ($k in "old","new") {
+            $env:LOCALAPPDATA = "$T\user_$k"
+            $x1 = if ($k -eq "old") { $exe } else { "$T\new.exe" }
+            Start-Process $x1 -ArgumentList "--prepare-only" -Wait
+            $prog = (Get-ChildItem "$T\user_$k\AnalysisSuite\program")[0].FullName
+            foreach ($n in 1,2,3) { $o = "$T\user_$k\AnalysisSuite\program\00000000000$n"; Copy-Item -Recurse $prog $o; (Get-Item "$o\.ready").LastWriteTimeUtc = [datetime]"2024-01-0$n" }
+            $t = [Diagnostics.Stopwatch]::StartNew()
+            $x = Start-Process $x1 -PassThru
+            while (-not (Get-Process pythonw -ErrorAction SilentlyContinue)) { Start-Sleep -Milliseconds 100 }
+            "TIME $k | program started after $($t.Elapsed.TotalSeconds) s"
+            python tools/probe/attrs.py
+            $u = [Diagnostics.Stopwatch]::StartNew()
+            Start-Process $x1 -ArgumentList "--prepare-only" -Wait
+            "TIME $k | second start during the clean-up took $($u.Elapsed.TotalSeconds) s"
+            $x.WaitForExit(); "TIME $k | EXE ended after $($t.Elapsed.TotalSeconds) s; folders left: $((Get-ChildItem "$T\user_$k\AnalysisSuite\program").Name -join ' ')"
+            Get-Process pythonw,AnalysisSuite -ErrorAction SilentlyContinue | Stop-Process -Force
+          }
+          $env:ANALYSIS_PRELAUNCH = "1"
+          & "$new\runtime\python.exe" -X utf8 tools/probe/bench.py $new "EDS예열"

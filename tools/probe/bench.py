@@ -50,21 +50,21 @@ do('파일 추가 24장 (시작 직후)',lambda:hub.add_paths(files),1)
 do('대기(예열 끝)',lambda:None,0)
 e=time.time()+90
 while hub.warmup_timer and time.time()<e: root.update(); time.sleep(.01)
-print('예열 끝')
-do('두 장 비교 처음 열기',lambda:tool('comparison'),3)
+do('예열 뒤 8초',lambda:None,8 if os.environ['ANALYSIS_PRELAUNCH']=='1' else 0)
+do('두 장 비교 처음 열기',lambda:tool('comparison'),2)
 pair=hub.active.app.pair
 def pick(s,i):
     pair.pickers[s].current(i); pair.choose(s)
-do('B 이미지 변경',lambda:pick('b',3),3)
-do('B 이미지 변경 2',lambda:pick('b',4),3)
-do('A 이미지 변경',lambda:pick('a',5),3)
-do('B 되돌리기(같은 사진)',lambda:pick('b',3),3)
+do('B 이미지 변경',lambda:pick('b',3),2)
+do('B 이미지 변경 2',lambda:pick('b',4),2)
+do('A 이미지 변경',lambda:pick('a',5),2)
+do('B 되돌리기(같은 사진)',lambda:pick('b',3),2)
 do('휠 확대',lambda:pair.zoom_at(1.1,200,200,'a'))
 pair.mode.set('겹쳐 보기'); do('겹쳐 보기',pair.mode_changed)
 do('측정값 읽기 열기',lambda:tool('ocr'),1)
 do('이미지 정리 열기',lambda:tool('image'),1)
-do('직접 측정 열기',lambda:tool('metrology'),3)
-do('현황 화면으로',hub.show_overview,3)
+do('직접 측정 열기',lambda:tool('metrology'),2)
+do('현황 화면으로',hub.show_overview,2)
 # saved results: 3 readings of 24 pictures
 from measurement_ocr_v2 import MeasurementDetection,ImageScanResult,Box,file_sha256,export_excel
 res=[]
@@ -78,7 +78,7 @@ hub.last_view=None
 do('결과 있을 때 현황 갱신',hub.refresh)
 more=pics/'extra.tif'; files[0].replace(more) if 0 else __import__('shutil').copy(files[0],more)
 do('결과 있을 때 파일 1장 추가',lambda:hub.add_paths([more]))
-do('도구로',lambda:tool('comparison'),3)
+do('도구로',lambda:tool('comparison'),2)
 do('현황으로',hub.show_overview)
 do('이미지 정리로',lambda:tool('image'))
 do('목록 갱신(2.5초마다)',hub.refresh)

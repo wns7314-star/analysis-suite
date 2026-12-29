@@ -260,7 +260,8 @@ class Hub:
                 state.configure(text='',fg=theme.MUTED)
             return
         try:
-            status=case_results.case_status(self.project)
+            with case_results.for_screen():
+                status=case_results.case_status(self.project)
         except Exception as exc:
             self.status.set(f'진행 현황을 읽지 못했습니다 · {exc}')
             return

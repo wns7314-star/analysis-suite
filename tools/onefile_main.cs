@@ -17,6 +17,7 @@ using System.Drawing;
 using System.IO;
 using System.IO.Compression;
 using System.Reflection;
+using System.Runtime.InteropServices;
 using System.Security.Cryptography;
 using System.Text;
 using System.Text.RegularExpressions;
@@ -96,6 +97,7 @@ static class Program
         bool quiet = args.Length > 0;           // --prepare-only, --check…: no windows, the exit code says it
         try
         {
+            Normal();
             string folder = null;
             using (Mutex one = Lock())
             {
@@ -105,7 +107,11 @@ static class Program
             }
             if (args.Length == 1 && args[0] == "--prepare-only") return 0;
             int code = Start(folder, args);
-            if (!quiet) RemoveOld(folder);
+            if (!quiet)
+            {
+                StepBack();
+                RemoveOld(folder);
+            }
             return code;
         }
         catch (Exception error)
@@ -121,6 +127,28 @@ static class Program
             if (!quiet) MessageBox.Show(text, Product.Title, MessageBoxButtons.OK, MessageBoxIcon.Warning);
             return 1;
         }
+    }
+
+    /// <summary>What starts this EXE may run at a low priority, and Windows hands that on to the program (이슈 #62).</summary>
+    static void Normal()
+    {
+        try
+        {
+            using (Process me = Process.GetCurrentProcess())
+                if (me.PriorityClass == ProcessPriorityClass.Idle || me.PriorityClass == ProcessPriorityClass.BelowNormal)
+                    me.PriorityClass = ProcessPriorityClass.Normal;
+        }
+        catch (Exception) { }
+    }
+
+    [DllImport("kernel32.dll")] static extern IntPtr GetCurrentProcess();
+    [DllImport("kernel32.dll")] static extern bool SetPriorityClass(IntPtr process, uint mode);
+
+    /// <summary>The program is open now.  Looking through old versions reads about 1 GB each: only with the processor and
+    /// disk time nobody else wants (PROCESS_MODE_BACKGROUND_BEGIN), or the first minute of work is slow (이슈 #62).</summary>
+    static void StepBack()
+    {
+        try { SetPriorityClass(GetCurrentProcess(), 0x00100000); } catch (Exception) { }
     }
 
     static Mutex Lock() { return new Mutex(false, @"Local\" + Product.Name + "-onefile"); }
@@ -373,9 +401,10 @@ static class Program
     {
         try
         {
-            using (Mutex one = Lock())
+            // not the lock of the start: a second double-click must not wait until the old versions are looked through (이슈 #62)
+            using (Mutex one = new Mutex(false, @"Local\" + Product.Name + "-onefile-old"))
             {
-                if (!Take(one, 0)) return;      // another start is copying: next time
+                if (!Take(one, 0)) return;      // another start is already doing this
                 try
                 {
                     List<DirectoryInfo> others = new List<DirectoryInfo>();
@@ -399,9 +428,20 @@ static class Program
     static void Remove(string folder, bool half)
     {
         List<string> files = new List<string>(), folders = new List<string>();
+        DateTime used = Used(new DirectoryInfo(folder));
         if (!OnlyProgram(folder, files, folders)) return;
         string old = half ? folder : folder + ".old";
-        if (!half) Directory.Move(folder, old);         // refused while a file in it is in use
+        if (!half)
+            using (Mutex one = Lock())
+            {
+                if (!Take(one, 0)) return;              // a start is preparing its program, maybe this one: next time
+                try
+                {
+                    if (Used(new DirectoryInfo(folder)) != used) return;       // started again while it was looked through
+                    Directory.Move(folder, old);        // refused while a file in it is in use
+                }
+                finally { one.ReleaseMutex(); }
+            }
         // one by one, only what was looked at: a file that came since then keeps its folder
         foreach (string file in files) File.Delete(old + file);
         foreach (string name in new string[] { "/checks/release_files.json", "/" + Files, "/" + Ready }) File.Delete(old + name);
