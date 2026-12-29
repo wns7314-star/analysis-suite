@@ -890,6 +890,22 @@ MUTATIONS = [
      "\\n주의: 프로그램 폴더 안(이전 버전 포함)",
      "\\n⚠ 프로그램 폴더 안(이전 버전 포함)",
      ["test_pc_bugfixes.WorkFolder149.test_the_whole_warning_is_readable_at_every_window_width"]),
+    ("시작 화면 목록 확인이 다시 창 스레드에서 (작업방 #306)", "suite/ui.py",
+     "                self.poll_job=self.poll_pool.submit(gather,self.project)",
+     "                self.refresh()",
+     ["test_responsiveness.Responsiveness306.test_main_screen_checks_do_not_freeze_the_window_on_a_slow_folder"]),
+    ("뒤에서 읽은 이전 분석 건 목록을 새 건 화면에 표시 (작업방 #306)", "suite/ui.py",
+     "                if self.project and self.project.folder==folder and self.active is None:",
+     "                if self.project and self.active is None:",
+     ["test_responsiveness.Responsiveness306.test_a_check_started_for_one_case_is_not_shown_in_another"]),
+    ("EDS가 다시 저절로 숨은 채 시작 (작업방 #306)", "suite/ui.py",
+     "        if os.environ.get('ANALYSIS_PRELAUNCH','0')!='1' or not self.project:",
+     "        if os.environ.get('ANALYSIS_PRELAUNCH','1')=='0' or not self.project:",
+     ["test_responsiveness.Responsiveness306.test_eds_is_not_started_hidden_on_its_own"]),
+    ("창 멈춤이 반응기록에 남지 않음 (작업방 #306)", "suite/ui.py",
+     "        if late>=STALL:\n            self.note_stall(late)",
+     "        if late>=STALL*10:\n            self.note_stall(late)",
+     ["test_responsiveness.Responsiveness306.test_a_blocked_window_is_written_to_the_local_response_log"]),
 ]
 
 

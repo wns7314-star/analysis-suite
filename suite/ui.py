@@ -4,6 +4,7 @@ import os
 import sqlite3
 import time
 import tkinter as tk
+from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime
 from pathlib import Path
 from tkinter import filedialog, messagebox, simpledialog, ttk
@@ -14,6 +15,22 @@ from .preview import Preview
 from .core import IMAGE_TYPES, Project, discover, inside_installed, inside_program, open_local, open_problem, project_list, start_tool, user_dir, workspace, write_json
 from . import panels
 from . import case_results
+
+# 작업방 #306: moments when the window thread was blocked (no click or key could be handled) are written here, on
+# this PC only — time, how long, which screen was shown.  No file names or paths.
+RESPONSE_LOG = '반응기록.log'
+RESPONSE_LOG_LIMIT = 64_000      # bytes; older lines are dropped
+STALL = 0.5                      # seconds without the window answering that count as a stall
+BEAT = 0.1
+
+
+def gather(project):
+    """The main screen's lists, read without touching the window (runs in the background — #306): on company PCs the
+    originals often sit in a network/document-system folder where every existence check can take long."""
+    inputs = project.inputs()
+    results = project.results()
+    present = [p.is_file() for p in inputs]
+    return project.folder, (list(inputs), present, list(results))
 
 
 REPORT_FORMATS=[('Excel',['xlsx']),('PPT (회사 보고서 양식)',['pptx']),('Excel + PPT',['xlsx','pptx'])]
@@ -82,7 +99,11 @@ class Hub:
         self._widgets()
         self.reload_tools()
         self.reload_projects()
+        self.poll_pool=ThreadPoolExecutor(max_workers=1,thread_name_prefix='case-lists')
+        self.poll_job=None
         self.poll_timer=root.after(1500,self._poll)
+        self.beat_last=time.monotonic()
+        self.beat_timer=root.after(int(BEAT*1000),self._beat)
         self.warmup_timer=root.after(600,self.start_warmup)  # load the tools' libraries while the main screen is shown
         root.protocol("WM_DELETE_WINDOW",self.request_close)
         panels.NAVIGATOR=self.open_in_tool
@@ -423,12 +444,11 @@ class Hub:
             self.refresh()
             self.status.set(f'분석 건에서 {len(paths)}개 제외 · 원본 파일은 해당 위치에 보관되어 있습니다.')
 
-    def refresh(self):
+    def refresh(self,view=None):
         selected=[self.input_rows[int(i)] for i in self.input_tree.selection() if int(i)<len(self.input_rows)] if self.last_view else []
-        self.input_rows=self.project.inputs() if self.project else []
-        self.result_rows=self.project.results() if self.project else []
-        present=[p.is_file() for p in self.input_rows]
-        view=(list(self.input_rows),present,list(self.result_rows))
+        if view is None:
+            view=gather(self.project)[1] if self.project else ([],[],[])
+        self.input_rows,present,self.result_rows=list(view[0]),list(view[1]),list(view[2])
         if view==self.last_view:
             self.show_selection()
             return
@@ -671,7 +691,8 @@ class Hub:
             self.root.after(150,self.finish_close)
             return
         self.root.after_cancel(self.poll_timer)
-        for timer in (getattr(self,'warmup_timer',None),getattr(self,'prepare_timer',None)):
+        self.poll_pool.shutdown(wait=False,cancel_futures=True)
+        for timer in (getattr(self,'warmup_timer',None),getattr(self,'prepare_timer',None),getattr(self,'beat_timer',None)):
             if timer:
                 self.root.after_cancel(timer)
         self.drop_prepared()
@@ -710,7 +731,9 @@ class Hub:
     def prepare_tools(self):
         self.prepare_timer=None
         # EDS is the slowest tool to open, so it is started first, without waiting for the library warm-up.
-        if os.environ.get('ANALYSIS_PRELAUNCH','1')=='0' or not self.project:
+        # 작업방 #306: EDS (a separate browser-engine process whose window is put inside ours) starts when it is
+        # opened, not hidden on its own any more — ANALYSIS_PRELAUNCH=1 keeps the earlier start-ahead
+        if os.environ.get('ANALYSIS_PRELAUNCH','0')!='1' or not self.project:
             return
         for tool in self.tools:
             key=(self.project.folder,tool.id)
@@ -747,12 +770,47 @@ class Hub:
                         self.guard(lambda:open_local(log))
                 else:
                     self.status.set(f'{name} · {title} 종료')
+        # Only the main screen shows the case lists; while a tool is open, do no file checks.  The checks run in the
+        # background (#306) and the window only shows their result — if it is still for the case on screen.
+        job,self.poll_job=self.poll_job,None
         try:
-            # Only the main screen shows the case lists; while a tool is open, do no file checks.
-            if self.project and self.active is None and self.overview.winfo_ismapped() \
+            if job is not None and not job.done():
+                self.poll_job=job
+            elif job is not None:
+                folder,view=job.result()
+                if self.project and self.project.folder==folder and self.active is None:
+                    self.refresh(view)
+            elif self.project and self.active is None and self.overview.winfo_ismapped() \
                     and self.root.focus_displayof() is not None:
-                self.refresh()
+                self.poll_job=self.poll_pool.submit(gather,self.project)
         except (OSError,sqlite3.Error) as exc:
             self.status.set(str(exc))
+        except RuntimeError:
+            pass  # the background reader was shut down while closing
         finally:
-            self.poll_timer=self.root.after(2500,self._poll)
+            self.poll_timer=self.root.after(250 if self.poll_job else 2500,self._poll)
+
+    def _beat(self):
+        now=time.monotonic()
+        late=now-self.beat_last-BEAT
+        self.beat_last=now
+        if late>=STALL:
+            self.note_stall(late)
+        self.beat_timer=self.root.after(int(BEAT*1000),self._beat)
+
+    def note_stall(self,seconds):
+        """One line in 반응기록.log (this PC only): when, how long, which screen — no file names or paths."""
+        from . import warmup
+        screen=self.active.tool.id if self.active else ('사용법' if self.reading_guide else '시작 화면')
+        loading='라이브러리 준비 중' if getattr(warmup.start,'thread',None) is not None and warmup.start.thread.is_alive() else '-'
+        line=(f"{datetime.now():%Y-%m-%d %H:%M:%S} 멈춤 {seconds:.1f}초 화면={screen} 열린 도구={len(self.sessions)} "
+              f"미리 띄운 도구={len(self.prepared)} 목록 확인={'진행 중' if self.poll_job else '-'} 준비={loading}\n")
+        try:
+            log=user_dir()/RESPONSE_LOG
+            log.parent.mkdir(parents=True,exist_ok=True)
+            lines=(log.read_text('utf-8',errors='replace').splitlines(keepends=True) if log.is_file() else [])+[line]
+            while len(lines)>1 and len(''.join(lines).encode('utf-8'))>RESPONSE_LOG_LIMIT:
+                lines.pop(0)          # the oldest go first
+            log.write_text(''.join(lines)[-RESPONSE_LOG_LIMIT:],'utf-8')
+        except OSError:
+            pass
