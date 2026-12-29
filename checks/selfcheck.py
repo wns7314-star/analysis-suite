@@ -34,6 +34,16 @@ from suite.report import write_index
 TOOLS,ISSUES=discover()
 
 
+def unexpected_error_window(title=None,message=None,**_options):
+    """An error window no check asked for waits for a click that never comes: Windows CI 52447425582 stood still until its
+    time ran out, and the reason was not in the log.  Now the check goes on (and fails) and the reason is printed."""
+    raise AssertionError(f'검사 중 예상하지 않은 오류 창: {title} · {message}')
+
+
+from tkinter import messagebox
+messagebox.showerror=unexpected_error_window     # checks about an error message put their own in its place
+
+
 def adapter(tool):
     directory=BASE/'modules'/tool
     sys.path.insert(0,str(directory))
