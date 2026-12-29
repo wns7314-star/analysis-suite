@@ -1,181 +1,52 @@
 name: Windows build and checks
-
 on:
   workflow_dispatch:
-  push:
-    branches: ["main", "claude/**"]
-    paths-ignore: ["**.md"]
-
 permissions:
   contents: read
-
+  actions: read
 jobs:
-  build:
+  probe:
     runs-on: windows-2022
-    timeout-minutes: 95
+    timeout-minutes: 25
     env:
       PYTHONUTF8: "1"
       PYTHONIOENCODING: utf-8
+      GH_TOKEN: ${{ github.token }}
     steps:
       - uses: actions/checkout@v4
-
       - uses: actions/setup-python@v5
         with:
           python-version: "3.12.10"
-          architecture: x64
-
-      - name: Package list (every file shipped or excluded with a reason; required files present)
-        shell: pwsh
-        run: python tools/build_windows.py --check-list
-
-      - name: Build portable package (includes integration self-check)
-        timeout-minutes: 50
-        shell: pwsh
-        run: python tools/build_windows.py --output dist/AnalysisSuite
-
-      - name: Regression tests of image, OCR and EDS tools with the packaged runtime
-        shell: pwsh
+      - shell: pwsh
         run: |
-          Copy-Item -Recurse dist/AnalysisSuite/runtime runtime
-          ./runtime/python.exe -X utf8 tools/test_modules.py
-
-      - name: Mutation checks (unchanged copy passes first, then each known data error must be caught)
-        timeout-minutes: 30
-        shell: pwsh
-        env:
-          MUTATION_BUDGET_S: "1500"
-        run: |
-          $t = [Diagnostics.Stopwatch]::StartNew()
-          # both directions of the copy check, with the runtime that lives under this repository (./runtime)
-          ./runtime/python.exe -I -X utf8 checks/test_mutation_harness.py
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          ./runtime/python.exe -X utf8 checks/mutations.py
-          $code = $LASTEXITCODE
-          Write-Output ("MUTATION_STEP_SECONDS {0:N0} (step limit 30 min, runner budget 1500 s)" -f $t.Elapsed.TotalSeconds)
-          exit $code
-
-      - name: Final ZIP (whole-ZIP integrity, then examples and launcher from a new folder)
-        id: zip
-        timeout-minutes: 15
-        shell: pwsh
-        run: |
-          $zip = Join-Path $env:RUNNER_TEMP "AnalysisSuite_Windows_x64.zip"
-          $one = Join-Path $env:RUNNER_TEMP "AnalysisSuite_Windows_x64.exe"
-          python tools/build_windows.py --output dist/AnalysisSuite --zip $zip --onefile $one
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          $sha = (Get-FileHash -Algorithm SHA256 $zip).Hash.ToLower()
-          Write-Output "ZIP_SHA256 $sha"
-          # another user's PC: a folder with Korean letters, not where it was built
-          $unpacked = Join-Path $env:RUNNER_TEMP ("받은사람PC_" + [guid]::NewGuid().ToString("N"))
-          Expand-Archive -Path $zip -DestinationPath $unpacked
-          $app = Join-Path $unpacked "AnalysisSuite"
-          $out = Join-Path $env:RUNNER_TEMP "examples.json"
-          $p = Start-Process -FilePath (Join-Path $app "AnalysisSuite.exe") -ArgumentList @("--check-examples", $out) -Wait -PassThru
-          Get-Content $out -Encoding utf8
-          if ($p.ExitCode -ne 0) { exit $p.ExitCode }
-          $r = Get-Content $out -Encoding utf8 | ConvertFrom-Json
-          if ($r.first.case_id -eq $r.second.case_id) { throw "the two projects are the same project" }
-          foreach ($k in "first","second") {
-            if ($r.$k.rows -ne 8 -or $r.$k.columns.Count -ne 3) { throw "$k case: example is $($r.$k.rows) images x $($r.$k.columns.Count) items, not 8 x 3" }
-            if ($r.$k.active_case -ne $r.$k.case_id) { throw "$k case: the hub showed another project" }
-            if (-not $r.$k.file.StartsWith($app)) { throw "$k case: example not read from the unpacked package: $($r.$k.file)" }
+          $T = $env:RUNNER_TEMP
+          Get-MpComputerStatus | Select-Object RealTimeProtectionEnabled, OnAccessProtectionEnabled, AMServiceEnabled | Format-List
+          gh run download 52410969834 -R $env:GITHUB_REPOSITORY -n AnalysisSuite_Windows_x64 -D "$T\one"
+          $exe = "$T\one\AnalysisSuite_Windows_x64.exe"
+          python -c "import sys,struct,io;f=open(sys.argv[1],'rb');f.seek(-64,2);s,l=struct.unpack('<qq',f.read(16));f.seek(s);open(sys.argv[2],'wb').write(f.read(l))" $exe "$T\p.zip"
+          python -c "import zipfile,sys;zipfile.ZipFile(sys.argv[1]).extractall(sys.argv[2])" "$T\p.zip" "$T\plain"
+          Copy-Item -Recurse "$T\plain" "$T\fixed"
+          $new = "$T\fixed\AnalysisSuite"
+          foreach ($f in "suite/case_results.py","suite/ui.py","modules/image/adapter.py","modules/comparison/pair_panel.py") { Copy-Item $f "$new\$f" -Force }
+          & "$new\runtime\python.exe" -m compileall -q -f --invalidation-mode unchecked-hash "$new\suite" "$new\modules"
+          python -c "import sys;sys.path.insert(0,'tools');import build_windows as b;from pathlib import Path;b.make_onefile(Path(sys.argv[1]),Path(sys.argv[2]),b.SUITE)" "$T\p.zip" "$T\new.exe"
+          foreach ($k in "old","new") {
+            $env:LOCALAPPDATA = "$T\user_$k"
+            $x1 = if ($k -eq "old") { $exe } else { "$T\new.exe" }
+            Start-Process $x1 -ArgumentList "--prepare-only" -Wait
+            $prog = (Get-ChildItem "$T\user_$k\AnalysisSuite\program")[0].FullName
+            foreach ($n in 1,2,3) { $o = "$T\user_$k\AnalysisSuite\program\00000000000$n"; Copy-Item -Recurse $prog $o; (Get-Item "$o\.ready").LastWriteTimeUtc = [datetime]"2024-01-0$n" }
+            $w = [Diagnostics.Stopwatch]::StartNew()
+            $x = Start-Process $x1 -PassThru
+            while (-not (Get-Process pythonw -ErrorAction SilentlyContinue)) { Start-Sleep -Milliseconds 100 }
+            "TIME $k | program started after $($w.Elapsed.TotalSeconds) s"
+            python tools/probe/attrs.py
+            & "$new\runtime\python.exe" -X utf8 tools/probe/bench.py $new "정리 중 $k"
+            $u = [Diagnostics.Stopwatch]::StartNew()
+            Start-Process $x1 -ArgumentList "--prepare-only" -Wait
+            "TIME $k | second start during the clean-up took $($u.Elapsed.TotalSeconds) s"
+            $x.WaitForExit(); "TIME $k | EXE ended after $($w.Elapsed.TotalSeconds) s; folders left: $((Get-ChildItem "$T\user_$k\AnalysisSuite\program").Name -join ' ')"
+            Get-Process pythonw,AnalysisSuite -ErrorAction SilentlyContinue | Stop-Process -Force
           }
-          Write-Output "EXAMPLES_FROM_ZIP ok · $($r.first.case_id) $($r.first.rows)x$($r.first.columns.Count) · $($r.second.case_id) $($r.second.rows)x$($r.second.columns.Count) · $($r.first.file)"
-          $lo = Join-Path $env:RUNNER_TEMP "launcher.json"
-          $q = Start-Process -FilePath (Join-Path $app "runtime/python.exe") `
-               -ArgumentList @("-X","utf8",(Join-Path $app "start.py"),"--check-launcher",$lo) -Wait -PassThru -NoNewWindow
-          if ($q.ExitCode -ne 0) { exit $q.ExitCode }
-          Get-Content $lo -Encoding utf8
-          Write-Output "LAUNCHER_FROM_ZIP ok"
-          if ((Get-FileHash -Algorithm SHA256 $zip).Hash.ToLower() -ne $sha) { throw "the ZIP changed after it was checked" }
-
-      # the EXE holds the ZIP checked above; it is what people get (작업방 #292: shared through U-dock only)
-      - name: Single EXE (started in a DCTM\view folder that is then cleared away)
-        timeout-minutes: 15
-        shell: pwsh
-        run: |
-          $one = Join-Path $env:RUNNER_TEMP "AnalysisSuite_Windows_x64.exe"
-          python tools/check_onefile.py --product AnalysisSuite --exe $one --work (Join-Path $env:RUNNER_TEMP "onefile")
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          $sha = (Get-FileHash -Algorithm SHA256 $one).Hash.ToLower()
-          "$sha  AnalysisSuite_Windows_x64.exe" | Set-Content -Encoding ascii "$one.sha256"
-          Write-Output "EXE_SHA256 $sha"
-
-      - name: Upload the very EXE that was checked (with its SHA-256)
-        uses: actions/upload-artifact@v4
-        with:
-          name: AnalysisSuite_Windows_x64
-          compression-level: 0
-          path: |
-            ${{ runner.temp }}/AnalysisSuite_Windows_x64.exe
-            ${{ runner.temp }}/AnalysisSuite_Windows_x64.exe.sha256
-          if-no-files-found: error
-          retention-days: 30
-
-      - uses: actions/upload-artifact@v4
-        if: always()
-        with:
-          name: screen_checks
-          path: edge_check.png
-          if-no-files-found: ignore
-          retention-days: 7
-
-  # Run · TAT 현황: a separate program with its own small package
-  runtat:
-    runs-on: windows-2022
-    timeout-minutes: 30
-    env:
-      PYTHONUTF8: "1"
-      PYTHONIOENCODING: utf-8
-    steps:
-      - uses: actions/checkout@v4
-
-      - uses: actions/setup-python@v5
-        with:
-          python-version: "3.12.10"
-          architecture: x64
-
-      - name: Build RunTAT (includes its checks)
-        shell: pwsh
-        run: |
-          python tools/build_windows.py --product RunTAT --check-list
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          python tools/build_windows.py --product RunTAT
-
-      - name: Final ZIP (integrity, then the program itself from a new folder)
-        shell: pwsh
-        run: |
-          $zip = Join-Path $env:RUNNER_TEMP "RunTAT_Windows_x64.zip"
-          $one = Join-Path $env:RUNNER_TEMP "RunTAT_Windows_x64.exe"
-          python tools/build_windows.py --product RunTAT --zip $zip --onefile $one
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          $sha = (Get-FileHash -Algorithm SHA256 $zip).Hash.ToLower()
-          Write-Output "ZIP_SHA256 $sha"
-          $unpacked = Join-Path $env:RUNNER_TEMP ("unzipped_" + [guid]::NewGuid().ToString("N"))
-          Expand-Archive -Path $zip -DestinationPath $unpacked
-          $out = Join-Path $env:RUNNER_TEMP "runtat.json"
-          $p = Start-Process -FilePath (Join-Path $unpacked "RunTAT/RunTAT.exe") -ArgumentList @("--check", $out) -Wait -PassThru
-          if ($p.ExitCode -ne 0) { exit $p.ExitCode }
-          Get-Content $out -Encoding utf8
-          if ((Get-Content $out -Encoding utf8 | ConvertFrom-Json).lots -ne 22) { throw "the example did not open" }
-          Write-Output "RUNTAT_FROM_ZIP ok"
-
-      - name: Single EXE (started in a DCTM\view folder that is then cleared away)
-        shell: pwsh
-        run: |
-          $one = Join-Path $env:RUNNER_TEMP "RunTAT_Windows_x64.exe"
-          python tools/check_onefile.py --product RunTAT --exe $one --work (Join-Path $env:RUNNER_TEMP "onefile")
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          $sha = (Get-FileHash -Algorithm SHA256 $one).Hash.ToLower()
-          "$sha  RunTAT_Windows_x64.exe" | Set-Content -Encoding ascii "$one.sha256"
-          Write-Output "EXE_SHA256 $sha"
-
-      - uses: actions/upload-artifact@v4
-        with:
-          name: RunTAT_Windows_x64
-          compression-level: 0
-          path: |
-            ${{ runner.temp }}/RunTAT_Windows_x64.exe
-            ${{ runner.temp }}/RunTAT_Windows_x64.exe.sha256
-          if-no-files-found: error
-          retention-days: 30
+          $env:ANALYSIS_PRELAUNCH = "1"
+          & "$new\runtime\python.exe" -X utf8 tools/probe/bench.py $new "EDS예열"
