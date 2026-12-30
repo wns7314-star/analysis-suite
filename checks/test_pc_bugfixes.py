@@ -1375,6 +1375,277 @@ class OthersKept336(unittest.TestCase):
             self.assertEqual([excel_columns(results)[(1, j)] for j in (0, 1)], ["높이 1", "높이 2"])
 
 
+class MovedTogether371(unittest.TestCase):
+    """작업방 #371 (쥬드님 결정, 정확성 우선): 치수선이 함께 이동한 이미지의 값은 몇 개가 맞든 위치만으로 승인하지 않음 —
+    제 열에 보이되 ‘확인 필요’, 평균 제외.  빠진 값이 있는 이미지와 정말 이동한 이미지는 위치만으로 구별되지 않음
+    (Dot #364 · #366 · #368 · #370).  사용자가 확인한 열과 움직이지 않은 이미지는 그대로 정상."""
+
+    WAIT = "값 확인 필요"
+    # what the pictures show: image -> [(값, x, y)].  The hundreds digit of a value is its real place.
+    WHOLE = dict(A=[(100, 500, 200), (200, 500, 400), (300, 500, 650)],
+                 B=[(110, 570, 245), (210, 570, 445), (310, 570, 695)],
+                 C=[(120, 500, 200), (220, 500, 400), (320, 500, 650)])
+    DOT364 = dict(A=[(100, 500, 392), (200, 500, 520), (300, 500, 707)],
+                  B=[(110, 600, 326), (210, 600, 506), (310, 600, 680)])
+    DOT366 = dict(A=[(100, 500, 200), (200, 500, 400)],                      # A lacks the third, B the first, C none
+                  B=[(210, 570, 445), (310, 570, 645)],
+                  C=[(120, 500, 200), (220, 500, 400), (320, 500, 600)])
+    DOT368 = dict(A=[(200, 500, 525), (300, 500, 656)],                      # one of three missing in every image
+                  B=[(110, 539, 475), (210, 539, 614)],
+                  C=[(220, 470, 557), (320, 470, 668)])
+    DOT370 = dict(A=[(200, 500, 350), (300, 500, 500), (400, 500, 650)],     # one of four missing in every image
+                  B=[(110, 570, 245), (210, 570, 395), (310, 570, 545)],
+                  C=[(220, 500, 350), (320, 500, 500), (420, 500, 650)])
+
+    saved, approved = OthersKept336.saved, OthersKept336.approved
+
+    def images(self, d, shown, order=None):
+        return [result(picture(d / f"{n}.png", 40 + 20 * "ABC".index(n)), [(v, "nm", x, y) for v, x, y in shown[n]])
+                for n in order or shown]
+
+    @staticmethod
+    def states(results, i, template=None):
+        from measurement_ocr_v2 import excel_states
+        return [s for (n, _j), s in sorted(excel_states(results, template).items()) if n == i]
+
+    @staticmethod
+    def choose(results, i, columns):
+        """The user gives image i's values these columns on the review screen."""
+        from measurement_ocr_v2 import column_choices
+        for j in reversed(range(len(columns))):
+            choices, _ = column_choices(results, None, i, j)
+            results[i].detections[j].user_column = next(key for key, label in choices if label == columns[j])
+
+    def through_the_app(self, results, switch, out):
+        """The real tool: [후보·값 검토] → each (image, value) of switch: [값 사용 전환] → [검토 완료] → [Excel 저장] →
+        the review opened again.  Returns what the list shows per image {value: (Excel 열, 상태)} after each switch,
+        at the end and opened again, the question before the save ('' when none) and the reviewed results."""
+        import tkinter as tk
+        from tkinter import ttk
+        from unittest import mock
+        import display_measurement_automator_v2 as ui
+
+        def press(widget, text):
+            for child in widget.winfo_children():
+                if isinstance(child, ttk.Button) and child["text"] == text:
+                    child.invoke()
+                    return True
+                if press(child, text):
+                    return True
+            return False
+
+        root = tk.Tk()
+        root.geometry("1320x850")
+        try:
+            page = tk.Frame(root)
+            page.grid(sticky="nsew")
+            app = ui.MeasurementAutomatorApp(page, output_dir=out.parent)
+            app.results = results
+
+            def listed():
+                review, seen = app.review_page, []
+                for i, r in enumerate(review.results):
+                    review.image_tree.selection_set(str(i))
+                    root.update()
+                    seen.append({x.value_text: (review.detection_tree.set(str(n), "excel"),
+                                                review.detection_tree.set(str(n), "status"))
+                                 for n, x in enumerate(r.detections) if x.included})
+                return seen
+
+            app._review()
+            root.update()
+            steps = [listed()]
+            for i, value in switch:
+                review = app.review_page
+                review.image_tree.selection_set(str(i))
+                root.update()
+                review.detection_tree.selection_set(
+                    str(next(n for n, x in enumerate(review.results[i].detections) if x.value_text == value)))
+                root.update()
+                self.assertTrue(press(review.window, "값 사용 전환"))
+                steps.append(listed())
+            self.assertTrue(press(app.review_page.window, "검토 완료"))
+            with mock.patch.object(ui.messagebox, "askyesno", side_effect=lambda title, *_a, **_k: title != "저장 완료") as ask, \
+                    mock.patch.object(ui.filedialog, "asksaveasfilename", return_value=str(out)):
+                app.export_button.configure(state="normal")
+                app.export_button.invoke()
+            asked = next((c.args[1] for c in ask.call_args_list if c.args[0] == "확인 필요 값 존재"), "")
+            app._review()
+            root.update()
+            self.assertEqual(listed(), steps[-1])          # opened again after the save: the same columns and states
+            return steps, asked, app.results
+        finally:
+            root.destroy()
+
+    @staticmethod
+    def saved_file(out):
+        """What the Excel written by the tool's own button says: (rows, states)."""
+        _, rows, states = sheet_rows(out)
+        return ([{k: v for k, v in r.items() if str(k).startswith("높이 ")} for r in rows.values()],
+                [(s["수치"], s["상태"]) for s in states])
+
+    def test_a_move_is_asked_however_many_values_fit(self):
+        """세 값·다섯 값이 모두 한 번에 맞는 이동도 제 열에 보이되 확인 필요, 평균 제외.  기준 순서(템플릿)도 근거가 아님."""
+        from measurement_ocr_v2 import create_template_from_result
+        five = [(100 * k, 500, y) for k, y in enumerate((100, 210, 370, 560, 800), 1)]
+        with tempfile.TemporaryDirectory() as d:
+            d = Path(d)
+            for shown in (self.WHOLE, dict(A=five, B=[(v + 10, x + 70, y + 45) for v, x, y in five])):
+                results = self.images(d, shown)
+                expected = [(f"높이 {k}", "확인 필요") for k in range(1, len(shown["B"]) + 1)]
+                self.assertEqual(self.states(results, 1), expected)
+                self.assertEqual(self.states(results, 1, create_template_from_result(results[0])), expected)
+                _, average, approved = self.saved(results, d / f"측정{len(expected)}.xlsx")
+                self.assertEqual(set(average.values()), {self.WAIT})
+                self.assertEqual(approved, {str(v) for n in shown if n != "B" for v, _x, _y in shown[n]})
+                self.assertTrue(all("함께 이동" in x.note and "확인 필요" in x.note for x in results[1].detections))
+
+    def test_missing_values_never_mix_places_through_the_app(self):
+        """Dot #364 · #366 · #368 · #370의 좌표 그대로: 검토 → 검토 완료 → Excel 저장 → 다시 열기.  이동한 B는 확인 필요·평균
+        제외이고 저장 전에 물음 (수정 전 #370: 9값 모두 정상, 물음 없이 평균 176.7 · 276.7 · 376.7).  원본은 그대로."""
+        from measurement_ocr_v2 import file_sha256
+        w = self.WAIT
+        for name, shown, average in (
+                ("364, 310 never read", dict(self.DOT364, B=self.DOT364["B"][:2]), [100, w, w]),
+                ("366", self.DOT366, [w, w, 320]), ("368", self.DOT368, [w, w]), ("370", self.DOT370, [w, w, w])):
+            with self.subTest(name), tempfile.TemporaryDirectory() as d:
+                d = Path(d)
+                images = self.images(d, shown)
+                before = [file_sha256(r.path) for r in images]
+                steps, asked, done = self.through_the_app(images, [], d / "측정.xlsx")
+                seen = [{s for _c, s in image.values()} for image in steps[0]]
+                self.assertEqual(seen, [{"확인 필요"} if n == "B" else {"정상"} for n in shown])
+                self.assertIn(f"확인 필요 값이 {len(shown['B'])}개", asked)
+                _, got, approved = self.saved(done, d / "측정2.xlsx")
+                self.assertEqual(list(got.values()), average)
+                self.assertEqual(approved, {str(v) for n in shown if n != "B" for v, _x, _y in shown[n]})
+                self.assertEqual(self.saved_file(d / "측정.xlsx"), self.saved_file(d / "측정2.xlsx"))
+                self.assertEqual([file_sha256(r.path) for r in images], before)
+
+    def test_no_order_approves_two_places_in_one_column(self):
+        """어느 순서로 넣어도 서로 다른 자리의 값이 한 열에 함께 승인되지 않음."""
+        from itertools import permutations
+        from measurement_ocr_v2 import excel_states
+        with tempfile.TemporaryDirectory() as d:
+            for name in ("DOT366", "DOT368", "DOT370"):
+                for order in permutations("ABC"):
+                    with self.subTest(name, order=order):
+                        images, together = self.images(Path(d), getattr(self, name), order), {}
+                        for (i, j), (column, state) in excel_states(images).items():
+                            if state == "정상":
+                                together.setdefault(column, set()).add(images[i].detections[j].value_text[0])
+                        self.assertTrue(all(len(places) == 1 for places in together.values()), together)
+
+    def test_switching_a_value_off_and_on_approves_nothing(self):
+        """Dot #364: B의 310을 껐다 켜도 이동한 B는 계속 확인 필요 (끔: 평균 100만, 켬: 세 열 모두 값 확인 필요)."""
+        w = self.WAIT
+        with tempfile.TemporaryDirectory() as d:
+            d = Path(d)
+            for switch, average in (([(1, "310")], [100, w, w]), ([(1, "310"), (1, "310")], [w, w, w])):
+                steps, asked, done = self.through_the_app(self.images(d, self.DOT364), switch, d / f"측정{len(switch)}.xlsx")
+                self.assertEqual({s for step in steps for _c, s in step[1].values()}, {"확인 필요"}, steps)
+                self.assertIn("확인 필요 값이", asked)
+                self.assertEqual(list(self.saved(done, d / f"다시{len(switch)}.xlsx")[1].values()), average)
+
+    def test_columns_the_user_confirmed_and_unmoved_images_stay_normal(self):
+        """대조: 사용자가 열을 확인한 이동은 정상으로 평균에 들어가고, 움직이지 않은 이미지는 묻지 않음."""
+        with tempfile.TemporaryDirectory() as d:
+            d = Path(d)
+            for name, columns, average in (("WHOLE", ("높이 1", "높이 2", "높이 3"), [110, 210, 310]),
+                                           ("DOT366", ("높이 2", "높이 3"), [110, 210, 315])):
+                with self.subTest(name):
+                    images = self.images(d, getattr(self, name))
+                    self.choose(images, 1, columns)
+                    self.assertEqual(self.states(images, 1), [(c, "정상") for c in columns])
+                    self.assertEqual(list(self.saved(images, d / f"{name}.xlsx")[1].values()), average)
+            still = self.images(d, self.WHOLE, "AC")
+            self.assertEqual({s for _c, s in self.states(still, 1)}, {"정상"})
+            self.assertEqual(list(self.saved(still, d / "그대로.xlsx")[1].values()), [110, 210, 310])
+
+
+class CutReadings354(unittest.TestCase):
+    """작업방 #354 (쥬드님): 신뢰도 1.00·0.99인 값이 ‘확인 필요’.  원인: 큰 사진을 나눠 읽는 타일의 경계에 앞이 잘린 조각(‘228.65’의
+    ‘8.65’)이 온전한 판독과 다른 값으로 비교됨.  잘린 조각만 비교에서 빼고, 실제로 다른 판독은 그대로 확인 필요."""
+
+    WHOLE = (470, 80, "228.65 nm")      # x, width, text — over the edge (x = 512) of the tile that reads the piece
+
+    def merged(self, *readings):
+        """readings: (x, width, text, cut at a tile's left edge) in one line → [(value, unit, state, note)]."""
+        from measurement_ocr_v2 import (Box, ImageScanResult, OCRAttempt, _merge_full_image_attempts,
+                                        drop_cut_readings, parse_measurement_items)
+        items = []
+        for x, width, text, cut in readings:
+            for p in parse_measurement_items(text):
+                items.append((Box(x, 300, width, 20), OCRAttempt(
+                    text, .99, "contrast", p.value_text, p.unit, p.point_name, p.item_index, p.label, cut_left=cut)))
+        out = ImageScanResult(Path("x.png"), "1", 1, 1280, 960)
+        _merge_full_image_attempts(out, drop_cut_readings(items))
+        return [(d.value_text, d.unit, d.status, d.note) for d in out.detections]
+
+    def states(self, *readings):
+        return [row[:3] for row in self.merged(*readings)]
+
+    def test_a_piece_cut_by_a_tile_is_no_second_opinion(self):
+        whole, right = (*self.WHOLE, False), [("228.65", "nm", "정상")]
+        for piece in ("8.65 nm", "3.65 nm", ".65 nm"):        # cut between two digits, or through one (8 read as 3)
+            for order in ((whole, whole, (512, 38, piece, True)), ((512, 38, piece, True), whole, whole)):
+                with self.subTest(piece=piece, first=order[0][2]):
+                    self.assertEqual(self.states(*order), right)
+
+    def test_a_reading_that_really_differs_is_still_asked(self):
+        whole, piece = (*self.WHOLE, False), (512, 38, "8.65 nm", True)
+        cases = {
+            "not cut by a tile (a line read as a digit)": (whole, whole, (512, 38, "8.65 nm", False)),
+            "the piece shows another digit": (whole, whole, (512, 38, "8.85 nm", True)),
+            "the whole number was read only once": (whole, piece),
+            "a whole reading without that digit as well": (whole, whole, piece, (478, 72, "28.65 nm", False)),
+        }
+        for name, readings in cases.items():
+            with self.subTest(name):
+                rows = self.states(*readings)
+                self.assertEqual(rows[0][2], "확인 필요", rows)
+
+    def test_another_number_beside_it_is_never_dropped(self):
+        """잘리지 않은 이웃 값(같은 줄의 H2)과 다른 줄의 값은 버리지 않음."""
+        from measurement_ocr_v2 import Box, OCRAttempt, drop_cut_readings
+        line = "H1 = 123.4 nm  H2 = 23.4 nm"
+        whole = [(Box(300, 300, 270, 20), OCRAttempt(line, .99, m, "123.4", "nm", "H1", 0, "H1")) for m in ("raw", "nolines")]
+        beside = (Box(512, 300, 58, 20), OCRAttempt("23.4 nm", .99, "contrast", "23.4", "nm", "", 0, "", cut_left=True))
+        self.assertIn(beside, drop_cut_readings([*whole, beside]))
+        far = (Box(512, 400, 58, 20), OCRAttempt("3.4 nm", .99, "contrast", "3.4", "nm", "", 0, "", cut_left=True))
+        self.assertIn(far, drop_cut_readings([*whole, far]))
+
+    def test_real_ocr_values_over_a_tile_edge_are_normal(self):
+        """실제 OCR: 1280×960 사진에서 타일 경계(x = 512)에 걸친 값 — 수정 전 신뢰도 1.00에 ‘앞자리 불일치 — 확인 필요’."""
+        from PIL import ImageDraw
+        from benchmark_regressions import test_font
+        from measurement_ocr_v2 import ImageIdentity, RapidOCREngine, scan_image
+        with tempfile.TemporaryDirectory() as d:
+            path = Path(d) / "edge.png"
+            image = Image.new("RGB", (1280, 960), (105, 105, 105))
+            draw, color = ImageDraw.Draw(image), (255, 230, 20)
+            wanted = {"246.47": 180, "331.04": 600}
+            for value, y in wanted.items():
+                draw.line((420, y, 680, y), fill=color, width=2)
+                for x in (420, 680):
+                    draw.line((x, y - 12, x, y + 12), fill=color, width=2)
+                draw.text((480, y - 30), value + " nm", font=test_font(22), fill=color)
+            image.save(path)
+            engine, cut = RapidOCREngine(), []
+            read = engine.detect_full_image
+
+            def watched(*a, **k):
+                items = read(*a, **k)
+                cut.extend(x.text for _box, x in items if x.cut_left)
+                return items
+
+            engine.detect_full_image = watched
+            done = scan_image(ImageIdentity(path, "1", 1), engine)
+        self.assertTrue(cut, "the fixture: a tile cut a value")
+        self.assertEqual({x.value_text: x.status for x in done.included_detections}, dict.fromkeys(wanted, "정상"),
+                         [(x.value_text, x.confidence, x.note) for x in done.detections])
+
+
 class SharedCopy286(unittest.TestCase):
     """쥬드님 #286: 공유받은 사람이 두 장 겹쳐 비교를 열 때 ‘[Errno 2] No such file or directory’. 배포 파일만 다른 폴더에
     복사한 프로그램을 따로 띄워, 정상일 때 열리는지와 프로그램 파일이 없어졌을 때 무엇을 하라고 알려 주는지 확인."""

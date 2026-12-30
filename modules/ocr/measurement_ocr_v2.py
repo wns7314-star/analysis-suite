@@ -127,6 +127,7 @@ class OCRAttempt:
     item_index: int = 0
     label: str | None = None  # this number's own label from parsing (None: not parsed from text)
     trace: str = ""           # see ParsedMeasurement.trace
+    cut_left: bool = False    # the text starts at the inner left edge of a search tile: its front may be cut off
 
     @property
     def valid(self) -> bool:
@@ -1346,6 +1347,7 @@ class RapidOCREngine:
                 mapped = Box(x1, y1, x2 - x1, y2 - y1).clipped(width, height)
                 if mapped.w and mapped.h:
                     attempt.mode = mode + (":metadata" if "metadata" in attempt.mode else "")
+                    attempt.cut_left = region.x > 0 and x1 <= region.x + TILE_EDGE
                     detections.append((mapped, attempt))
         return detections
 
@@ -1601,6 +1603,37 @@ def same_item(detection: "MeasurementDetection", attempt: OCRAttempt, box: Box |
             all(len(parse_measurement_items(t)) == 1 for t in (attempt.text, detection.raw_text)):
         return True                                  # one unlabelled number in each text, at the same place
     return None
+
+
+TILE_EDGE = 4              # px: a text box this near its tile's inner edge was cut there (the detector pads its boxes)
+
+
+def drop_cut_readings(items: list[tuple[Box, OCRAttempt]]) -> list[tuple[Box, OCRAttempt]]:
+    """The readings without the pieces of numbers a search tile cut: ‘8.65 nm’ of ‘228.65 nm’ is no second opinion
+    on the value (work room #354: values read at 1.00 were sent for a check because of such pieces).
+
+    A piece is left out only when the whole number was read uncut, the same text at least twice, over the same line
+    and past the tile's edge, and everything in the piece but its first (half cut) character is the end of that text.
+    A piece that shows another digit, or has no such whole reading, stays and is compared as before."""
+    whole = [(box, _compact(a.text), a) for box, a in items if not a.cut_left and a.item_index == 0]
+
+    def piece(box: Box, attempt: OCRAttempt) -> bool:
+        text = _compact(attempt.text)
+        if not attempt.cut_left or attempt.item_index or not re.match(r"[\d.,]", text):
+            return False
+        same_line = [(b, t, a) for b, t, a in whole
+                     if len(t) > len(text) and t.endswith(text[1:]) and abs(b.cy - box.cy) <= 0.5 * min(b.h, box.h)
+                     and b.x < box.x - 0.25 * box.h and abs(b.x2 - box.x2) <= 0.75 * box.h]
+        for _b, t, a in same_line:
+            if sum(other == t for _b2, other, _a in same_line) < 2:
+                continue
+            full, part = parse_measurement_items(a.text), parse_measurement_items(attempt.text)
+            if len(full) >= len(part) and (full[-len(part)].value_text, full[-len(part)].unit) != (
+                    attempt.value_text, attempt.unit):
+                return True          # that very number, without its front (not a whole number beside another one)
+        return False
+
+    return [(box, a) for box, a in items if not piece(box, a)]
 
 
 def _merge_full_image_attempts(
@@ -1875,7 +1908,7 @@ def scan_image(
 
         full_items = engine.detect_full_image(rgb, deep_verify=deep_verify, cancelled=cancelled, line_mask=line_mask)
         result.used_full_fallback = True
-        _merge_full_image_attempts(result, full_items)
+        _merge_full_image_attempts(result, drop_cut_readings(full_items))
         for item in result.detections:
             attempt = OCRAttempt(item.raw_text, item.confidence, item.source_mode,
                                  item.value_text, item.unit, item.point_name)
