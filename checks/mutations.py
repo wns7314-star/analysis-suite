@@ -579,8 +579,8 @@ MUTATIONS = [
      "            if False:\n",
      ["test_pc_bugfixes.ExcelColumns.test_t1_heights_never_slide_to_new_columns"]),
     ("검토 화면 Excel 열에 미배정 표시 없음", "modules/ocr/measurement_ocr_v2.py",
-     "            else:\n                out[(i, j)] = UNASSIGNED\n",
-     "            else:\n                out[(i, j)] = \"\"\n",
+     "            else:\n                out[(i, j)] = UNASSIGNED, detection.status\n",
+     "            else:\n                out[(i, j)] = \"\", detection.status\n",
      ["test_pc_bugfixes.ExcelColumns.test_review_screen_shows_the_excel_column"]),
     ("소수점 흔적 판독을 버림", "modules/ocr/measurement_ocr_v2.py",
      "        if split and re.fullmatch(r\"\\d+\", match.group(\"value\")):",
@@ -989,6 +989,14 @@ MUTATIONS = [
     ("프로그램이 지킨 열을 사용자 확정으로 침 (Dot #338)", "modules/ocr/display_measurement_automator_v2.py",
      "            elif asked and not why:\n", "            elif False:\n",
      ["test_pc_bugfixes.OthersKept336.test_dot338_a_kept_column_is_not_a_confirmation"]),
+    ("저장 때 붙는 확인 필요를 검토 화면이 정상으로 표시 (작업방 #349)", "modules/ocr/display_measurement_automator_v2.py",
+     '        return self._states.get((self.current_result_index, index), ("", detection.status))[1]',
+     '        return detection.status',
+     ["test_pc_bugfixes.OthersKept336.test_349_the_screen_shows_the_check_the_save_asks_for"]),
+    ("저장 전 물음이 저장 때 붙는 확인 필요를 세지 않음 (작업방 #349)", "modules/ocr/display_measurement_automator_v2.py",
+     '    return sum(status != "정상" and (column != UNASSIGNED or results[i].detections[j].status != "정상")',
+     '    return sum(results[i].detections[j].status != "정상"',
+     ["test_pc_bugfixes.OthersKept336.test_349_counts_and_the_question_before_saving_include_it"]),
 ]
 
 

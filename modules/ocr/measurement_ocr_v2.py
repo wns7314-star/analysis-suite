@@ -2757,17 +2757,24 @@ def unassigned_counts(results: Sequence[ImageScanResult], template: MeasurementT
 def excel_columns(results: Sequence[ImageScanResult], template: MeasurementTemplate | None = None) -> dict:
     """Where each reading will go in the Excel, by the export's own rule (worked on copies, nothing changes):
     {(image index, detection index): column label · UNASSIGNED · '' (not exported)} — for the review screen."""
+    return {key: column for key, (column, _status) in excel_states(results, template).items()}
+
+
+def excel_states(results: Sequence[ImageScanResult], template: MeasurementTemplate | None = None) -> dict:
+    """excel_columns with the state each reading will have in the Excel: {(i, j): (column, status)}.  The column rule
+    asks for a check of its own (an image whose places moved together), which holds the column's average — the review
+    screen shows it before the save, not only after it (work room #349)."""
     copies = copy.deepcopy(list(results))
     labels = {column.key: column.label for column in assign_export_columns(copies, template)}
     out = {}
     for i, result in enumerate(copies):
         for j, detection in enumerate(result.detections):
             if not result.selected or result.error or not detection.included:
-                out[(i, j)] = ""
+                out[(i, j)] = "", detection.status
             elif detection.column_key:
-                out[(i, j)] = labels.get(detection.column_key, "")
+                out[(i, j)] = labels.get(detection.column_key, ""), detection.status
             else:
-                out[(i, j)] = UNASSIGNED
+                out[(i, j)] = UNASSIGNED, detection.status
     return out
 
 
