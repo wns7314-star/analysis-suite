@@ -1089,6 +1089,7 @@ class ColumnKept284(unittest.TestCase):
                     if seen[1][value][0] != column:
                         self.assertNotEqual(seen[1][value][1], "정상", value)
                         self.assertNotIn(value, approved)
+                        self.assertIn("열 확인 필요", next(x.note for x in done[1].detections if x.value_text == value))
 
     def test_dot291_left_out_of_the_comparison_average(self):
         """넘겨준 값(202)은 정상·불량 비교의 평균에도 들어가지 않음."""
@@ -1281,6 +1282,86 @@ class OthersKept336(unittest.TestCase):
             done, seen, _ = self.real_window(results, [*steps, (1, "301", None, False)])
             self.assertEqual(seen[1]["301"], ("높이 1", "정상"))
             self.assertIn("301", self.approved(done, d / "측정2.xlsx"))
+
+    def moved_pair(self, d, unit="nm"):
+        """B's three places sit 100 px lower than A's (moved together): the column rule asks for a check of all of B."""
+        return [result(picture(d / "A.png", 40), [(100, "nm", 500, 200), (200, "nm", 500, 400), (300, "nm", 500, 600)]),
+                result(picture(d / "B.png", 60), [(110, "nm", 500, 300), (210, "nm", 500, 500, True),
+                                                  (310, unit, 500, 700)])]
+
+    def test_349_the_screen_shows_the_check_the_save_asks_for(self):
+        """작업방 #349 (쥬드님 실PC): ‘확인 필요’를 모두 정상으로 바꿔 저장했는데 평균이 ‘값 확인 필요’, 다시 열면 일부가 다시
+        ‘확인 필요’.  원인: 치수가 함께 이동한 값에 저장 때 붙는 확인 필요를 화면이 ‘정상’으로 보여 줌.  화면에 보인 상태 =
+        저장·다시 연 뒤 상태, 화면의 ‘확인 필요’를 모두 확인하면 평균이 숫자."""
+        with tempfile.TemporaryDirectory() as d:
+            d = Path(d)
+            wait = "확인 필요"
+            done, seen, _ = self.real_window(self.moved_pair(d), [(1, "210", None, False)])
+            self.assertEqual(seen[1], {"110": ("높이 1", wait), "210": ("높이 2", "정상"), "310": ("높이 3", wait)})
+            _, average, _ = self.saved(done, d / "일부.xlsx")
+            self.assertEqual(average, {"높이 1": "값 확인 필요", "높이 2": 205, "높이 3": "값 확인 필요"})
+            self.assertEqual(self.real_window(done, [])[1], seen)          # opened again after the save: nothing changed
+
+            steps = [(1, value, None, False) for value in ("110", "210", "310")]
+            done, seen, _ = self.real_window(self.moved_pair(d), steps)
+            self.assertEqual({state for r in seen for _column, state in r.values()}, {"정상"})
+            _, average, _ = self.saved(done, d / "전부.xlsx")
+            self.assertEqual(average, {"높이 1": 105, "높이 2": 205, "높이 3": 305})
+            self.assertEqual(self.real_window(done, [])[1], seen)
+
+    def test_349_counts_and_the_question_before_saving_include_it(self):
+        """이미지 목록·요약·저장 전 물음의 ‘확인 필요’ 개수도 저장될 상태와 같음 (수정 전: 정상 · 0개 · 묻지 않음)."""
+        import tkinter as tk
+        import display_measurement_automator_v2 as ui
+        from unittest import mock
+        with tempfile.TemporaryDirectory() as d:
+            results = self.moved_pair(Path(d))
+            results[1].detections[1].review_required = False
+            root = tk.Tk()
+            try:
+                page = tk.Frame(root)
+                page.grid()
+                app = ui.ReviewDialog(page, results, None, on_accept=lambda _r: None)
+                self.assertEqual([app._image_state(i) for i in (0, 1)], ["정상", "확인 필요"])
+                self.assertIn("확인 필요 3개", app.summary_var.get())
+            finally:
+                root.destroy()
+            app = ui.MeasurementAutomatorApp.__new__(ui.MeasurementAutomatorApp)
+            app.results, app.template, app.root, app.output_dir = results, None, None, d
+            app.excel_image_cell, app._review = (lambda: None), (lambda: None)
+            with mock.patch.object(ui.messagebox, "askyesno", return_value=False) as ask, \
+                    mock.patch.object(ui.filedialog, "asksaveasfilename", return_value=""):
+                app._export()
+            self.assertEqual(ask.call_count, 1)
+            self.assertIn("확인 필요 값이 3개", ask.call_args[0][1])
+
+    def test_349_an_applied_value_that_still_waits_says_why(self):
+        """단위를 고쳐 적용한 값이 새 열을 얻어 아직 ‘확인 필요’면 할 일을 알려 줌 — 한 번 더 적용하면 정상."""
+        import tkinter as tk
+        import display_measurement_automator_v2 as ui
+        from unittest import mock
+
+        class Dialog:
+            def __init__(self, parent, **kw):
+                self.result, self.column = (kw["point_name"], kw["value"], "nm"), kw["column"]
+
+        with tempfile.TemporaryDirectory() as d:
+            root = tk.Tk()
+            try:
+                page = tk.Frame(root)
+                page.grid()
+                app = ui.ReviewDialog(page, self.moved_pair(Path(d), unit=""), None, on_accept=lambda _r: None)
+                app._show_result(1)
+                for state, said in (("확인 필요", True), ("정상", False)):
+                    app.current_detection_index = next(
+                        n for n, x in enumerate(app.results[1].detections) if x.value_text == "310")
+                    app.hint_var.set("")
+                    with mock.patch.object(ui, "MeasurementEditDialog", Dialog):
+                        app._edit_detection()
+                    self.assertEqual(app._status(app.current_detection_index), state)
+                    self.assertEqual("확인 필요" in app.hint_var.get(), said, app.hint_var.get())
+            finally:
+                root.destroy()
 
     def test_the_save_rule_places_the_rest_beside_a_chosen_value(self):
         """#284의 저장 규칙 자체(화면이 열을 지켜 주는 것과 별개): 함께 이동한 이미지에서 한 값의 열을 정하면 나머지도 제 열."""

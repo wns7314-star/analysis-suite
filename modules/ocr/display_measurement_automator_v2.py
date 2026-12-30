@@ -25,6 +25,7 @@ from measurement_ocr_v2 import (
     create_template_from_result,
     derive_group_order,
     excel_columns,
+    excel_states,
     undo_export_marks,
     column_choices,
     apply_column_like,
@@ -207,7 +208,15 @@ WHEEL = 1.1                 # one notch of the wheel in the review preview, as i
 MAX_PREVIEW_SCALE = 12.0    # screen pixels per image pixel
 
 
+def waiting_for_check(results, template) -> int:
+    """How many values the saved Excel will ask to check — those that only have no column are counted apart."""
+    return sum(status != "정상" and (column != UNASSIGNED or results[i].detections[j].status != "정상")
+               for (i, j), (column, status) in excel_states(results, template).items() if column)
+
+
 class ReviewDialog:
+    _states: dict = {}      # {(image, value): (Excel column, state)} as a save would have it now (_look_ahead)
+
     def __init__(
         self,
         parent: tk.Misc,
@@ -475,16 +484,32 @@ class ReviewDialog:
             unplaced = unassigned_counts(self.results, self.template)
         result = self.results[index]
         n = unplaced.get(index, 0) if result.selected else 0
+        if not n and any(i == index and column and status != "정상"
+                         for (i, _j), (column, status) in self._states.items()):
+            return "확인 필요"
         return f"{UNASSIGNED[:-2]} {n}개" if n else result.status
+
+    def _look_ahead(self) -> dict:
+        """The export's own rule, now: the check it will ask for is shown here, not found in the Excel (#349)."""
+        try:
+            self._states = excel_states(self.results, self.template)
+        except Exception:
+            self._states = {}
+        return self._states
+
+    def _status(self, index: int) -> str:
+        """The state of the current image's value `index`, as the saved Excel will have it."""
+        detection = self._current_result().detections[index]
+        return self._states.get((self.current_result_index, index), ("", detection.status))[1]
 
     def _refresh_image_tree(self) -> None:
         selected_iids = self.image_tree.selection()
         for item in self.image_tree.get_children():
             self.image_tree.delete(item)
-        try:
-            unplaced = unassigned_counts(self.results, self.template)
-        except Exception:
-            unplaced = {}
+        unplaced = {}
+        for (i, _j), (column, _status) in self._look_ahead().items():
+            if column == UNASSIGNED:
+                unplaced[i] = unplaced.get(i, 0) + 1
         for index, result in enumerate(self.results):
             tag = getattr(result, "tag", "")
             self.image_tree.insert(
@@ -516,10 +541,7 @@ class ReviewDialog:
         if result is None:
             return
         # where each value goes in the Excel (the export's own rule) — a value in no column says so
-        try:
-            where = excel_columns(self.results, self.template)
-        except Exception:
-            where = {}
+        where = self._look_ahead()
         for index, detection in enumerate(result.detections):
             self.detection_tree.insert(
                 "",
@@ -533,8 +555,8 @@ class ReviewDialog:
                     detection.value_text,
                     detection.unit,
                     f"{detection.confidence:.2f}",
-                    detection.status,
-                    where.get((self.current_result_index, index), ""),
+                    self._status(index),
+                    where.get((self.current_result_index, index), ("",))[0],
                     detection.raw_text,
                 ),
             )
@@ -757,7 +779,7 @@ class ReviewDialog:
             x2 = offset_x + detection.box.x2 * scale
             y2 = offset_y + detection.box.y2 * scale
             selected = index == self.current_detection_index
-            color = "#2D8CFF" if selected else "#9B9B9B" if not detection.included else "#FF9D00" if detection.status != "정상" else "#27C26A"
+            color = "#2D8CFF" if selected else "#9B9B9B" if not detection.included else "#FF9D00" if self._status(index) != "정상" else "#27C26A"
             width = 3 if selected else 2
             self.canvas.create_rectangle(x1, y1, x2, y2, outline=color, width=width)
             self.canvas.create_text(
@@ -926,6 +948,12 @@ class ReviewDialog:
             said = self.hint_var.get() + " " if told else ""
             self.hint_var.set(f"{said}다른 값 {len(moved)}개도 Excel 열이 바뀌어 ‘확인 필요’로 두었습니다.")
         self._refresh_detection_tree()
+        if value and not told and not moved and self._status(self.current_detection_index) != "정상":
+            column = self._states.get((self.current_result_index, self.current_detection_index), (UNASSIGNED,))[0]
+            self.hint_var.set("값은 적용했지만 Excel 열이 없어 ‘확인 필요’입니다. [값 수정]에서 ‘Excel 열’을 골라 주세요."
+                              if column == UNASSIGNED else
+                              f"값은 적용했지만 새로 정해진 Excel 열(‘{column}’)은 ‘확인 필요’입니다. "
+                              "맞으면 [값 수정] → [적용]을 한 번 더 눌러 주세요.")
         self._refresh_image_tree()
         self._draw_preview()
         self._update_summary()
@@ -1232,15 +1260,10 @@ class ReviewDialog:
     def _update_summary(self) -> None:
         selected = [result for result in self.results if result.selected]
         values = [d for result in selected for d in result.detections if d.included]
-        try:
-            where = excel_columns(self.results, self.template)
-        except Exception:
-            where = {}
-        placed_nowhere = [(i, j) for (i, j), w in where.items() if w == UNASSIGNED]
-        unplaced = len(placed_nowhere)
-        # a value in no Excel column waits for a check as well (not counted twice when it is unsure anyway)
-        unresolved = sum(d.status != "정상" for d in values) + sum(
-            1 for i, j in placed_nowhere if self.results[i].detections[j].status == "정상")
+        # as the Excel will say it: a value in no column waits for a check as well
+        states = [state for state in self._look_ahead().values() if state[0]]
+        unplaced = sum(column == UNASSIGNED for column, _status in states)
+        unresolved = sum(status != "정상" for _column, status in states)
         group_text = " → ".join(
             measurement_group_label(key) for key in self.group_order
         )
@@ -1638,12 +1661,7 @@ class MeasurementAutomatorApp:
         self.template = dialog.template
         if self.template:
             self.save_template_button.configure(state="normal")
-        unresolved = sum(
-            detection.status != "정상"
-            for result in self.results
-            if result.selected
-            for detection in result.included_detections
-        )
+        unresolved = waiting_for_check(self.results, self.template)
         unplaced = sum(unassigned_counts(self.results, self.template).values())
         saved = ""
         try:
@@ -1787,12 +1805,7 @@ class MeasurementAutomatorApp:
         except ValueError as exc:
             messagebox.showerror("Excel 저장 설정", str(exc), parent=self.root)
             return
-        unresolved = sum(
-            detection.status != "정상"
-            for result in self.results
-            if result.selected
-            for detection in result.included_detections
-        )
+        unresolved = waiting_for_check(self.results, self.template)
         unplaced = sum(unassigned_counts(self.results, self.template).values())
         if unresolved or unplaced:
             proceed = messagebox.askyesno(
