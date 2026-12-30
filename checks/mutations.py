@@ -973,6 +973,14 @@ MUTATIONS = [
      "        if late>=STALL:\n            self.note_stall(late)",
      "        if late>=STALL*10:\n            self.note_stall(late)",
      ["test_responsiveness.Responsiveness306.test_a_blocked_window_is_written_to_the_local_response_log"]),
+    ("값 수정 뒤 같은 이미지 다른 값의 열을 지키지 않음 (작업방 #336)", "modules/ocr/display_measurement_automator_v2.py",
+     "        self._keep_others(detection, columns_before, freed)\n", "",
+     ["test_pc_bugfixes.OthersKept336.test_confirming_one_height_keeps_the_other_heights_columns",
+      "test_pc_bugfixes.OthersKept336.test_fixing_a_value_with_no_unit_keeps_every_other_column"]),
+    ("미배정이던 값이 새 열을 얻어도 확인 없이 승인 (작업방 #336)", "modules/ocr/display_measurement_automator_v2.py",
+     "                self._ask_column(other, UNASSIGNED, f\"Excel 열이 ‘{UNASSIGNED}’에서 바뀜 · 열 확인 필요\")",
+     "                pass",
+     ["test_pc_bugfixes.OthersKept336.test_confirming_one_height_keeps_the_other_heights_columns"]),
 ]
 
 

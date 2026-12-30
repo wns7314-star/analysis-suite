@@ -897,6 +897,7 @@ class ReviewDialog:
             detection.user_column = ""             # its column went by the old name or the old kind of unit
         mark_duplicate_point_names(self._current_result())
         self._apply_group_order(detection)
+        self._keep_others(detection, columns_before, freed)
         moved = self._check_moved(detection, columns_before) if chosen != current else []
         told = self._tell_column(detection, chosen, [d for d in freed if getattr(d, "_column_was", None)])
         if getattr(dialog, "apply_all", False) and chosen != UNASSIGNED:
@@ -917,6 +918,34 @@ class ReviewDialog:
         self._refresh_image_tree()
         self._draw_preview()
         self._update_summary()
+
+    def _keep_others(self, detection: MeasurementDetection, before: dict, freed) -> None:
+        """Work room #336: fixing one value does not take the columns of the other values of its image away.  The
+        image is placed afresh once the fixed value is in, and an image that fits less well then loses every column —
+        so a value of that image that was in a column before and now has none keeps the column it was shown in, if
+        that column is still free.  Other images are left to the rules they already have (Dot #291)."""
+        i = self.current_result_index
+        for _round in range(50):                   # keeping one can move another; it settles in a few rounds
+            now = excel_columns(self.results, self.template)
+            lost = next(((j, other) for j, other in enumerate(self.results[i].detections)
+                         if other is not detection and other.included and not other.user_column
+                         and all(other is not f for f in freed)
+                         and before.get(id(other), "") not in ("", UNASSIGNED)
+                         and now.get((i, j), "") in ("", UNASSIGNED)), None)
+            if lost is None:
+                break
+            j, other = lost
+            was = before[id(other)]
+            choices, _ = column_choices(self.results, self.template, i, j)
+            other.user_column = next((key for key, label in choices if label == was), "")
+            if not other.user_column:              # no such column now: it stays unplaced, as before this fix
+                before = {**before, id(other): ""}
+        now = excel_columns(self.results, self.template)
+        for j, other in enumerate(self.results[i].detections):     # unplaced before, a column now: asked, not approved
+            if (other is not detection and other.included and not other.user_column
+                    and before.get(id(other), "") == UNASSIGNED and now.get((i, j), "") not in ("", UNASSIGNED)
+                    and not getattr(other, "_column_was", None)):
+                self._ask_column(other, UNASSIGNED, f"Excel 열이 ‘{UNASSIGNED}’에서 바뀜 · 열 확인 필요")
 
     def _columns_now(self) -> dict[int, str]:
         """{id(value): the Excel column it is in now} for every image."""
