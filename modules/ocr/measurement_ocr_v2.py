@@ -2237,7 +2237,6 @@ def unique_names(detections: Sequence[MeasurementDetection]) -> tuple[list[Measu
 
 
 PLACE_TOLERANCE = 0.04     # normalized distance a point may differ from its column after the common shift
-SURE_MOVE_POINTS = 3       # two points share one spacing only: any two neighbours of a longer row can fit (Dot #368)
 
 
 @dataclass
@@ -2248,7 +2247,6 @@ class Placement:
     moved: bool = False
     problem: str = ""
     displaced: set = field(default_factory=set)   # left out by the shift, yet sitting on a column where it stands
-    contested: bool = False    # moved, yet a point stands on another column where it is: maybe one place further
 
 
 UNASSIGNED = "열 미배정 값"
@@ -2355,7 +2353,6 @@ def place_unnamed(detections: Sequence[MeasurementDetection], columns: Sequence[
     if out.moved:
         still, _ = try_shift(0.0, 0.0)
         out.displaced = {k for k in still if k not in mapping}
-        out.contested = any(signature.get(k) != c.key for k, c in still.items())
     if not out.moved:
         # Points sitting where they were (no shift) are not made doubtful by a placement that needs a real move —
         # an image with one value fewer always fits one column further down as well.  Two placements that are
@@ -2370,34 +2367,14 @@ def place_unnamed(detections: Sequence[MeasurementDetection], columns: Sequence[
     return out
 
 
-def points_behind_move(plan: Placement, members: Sequence[MeasurementDetection], pool: Sequence[ExportColumn],
-                       off: Sequence[MeasurementDetection], gone: Sequence[ExportColumn]) -> int:
-    """How many points the move rests on.  Dot #364: the values the user set to 사용 안 함 — of this image (off) and of
-    the images before it (gone) — still tell which places the pictures show: they count when they fit the same move,
-    and a move that is another one with them in rests on nothing (0)."""
-    gone = [c for c in gone if all(math.dist((c.x_norm, c.y_norm), (x.x_norm, x.y_norm)) > PLACE_TOLERANCE for x in pool)]
-    if not off and not gone:
-        return len(plan.mapping)
-    full = place_unnamed([*members, *off], [*pool, *gone])
-    same = not full.problem and all(
-        d.detection_id in full.mapping and full.mapping[d.detection_id].key == plan.mapping[d.detection_id].key
-        for d in members if d.detection_id in plan.mapping)
-    return len(full.mapping) if same else 0
-
-
 def assign_export_columns(
     results: Sequence[ImageScanResult],
     template: MeasurementTemplate | None,
     *,
     moved_review: bool = True,
 ) -> list[ExportColumn]:
-    """moved_review: a placement that needed a shift is sent for a check unless it is sure — then it is only noted
-    (work room #357).  Sure: one matching, order kept, two points or more (place_unnamed), no other reading without
-    the shift (contested), and complete: the image has a value for every column of that kind and none besides.  With
-    a value missing or switched off, the ones left can fit the wrong columns better than their own (Dot #364).
-    Complete is judged on all the selected images, whatever their order: a place only a later image shows counts as
-    well (Dot #366).  Every image may lack a value, so equal counts do not prove it: the move must rest on
-    SURE_MOVE_POINTS points (Dot #368).  A template does not replace them: it holds what was read of one image."""
+    """moved_review: a placement that needed a shift is also sent for a check — the rule of every tool (the
+    measurement reader and the comparison tool alike)."""
     selected = [result for result in results if result.selected and not result.error]
     columns: list[ExportColumn] = []
     template_points = (
@@ -2428,17 +2405,12 @@ def assign_export_columns(
     user_checks: list[MeasurementDetection] = []
     kept_numbers: dict[str, int] = {}      # column key -> the number the user chose it by (높이 3 → 3)
     new_last: set[str] = set()             # columns opened by ‘새 열로 보내기’: numbered after the others
-    switched_off: list[ExportColumn] = []  # places of values the user set to 사용 안 함, in the reference frame
-    unsure_kinds: set[str] = set()         # kinds with a column opened by a move that is not sure
-    moves: list[tuple[MeasurementDetection, Placement, set[str]]] = []    # moved value, its move, columns it was judged on
-    outside: set[str] = set()              # kinds where some image has a value that fits none of the columns
     for result in selected:
         detections = result.included_detections
         for detection in detections:
             detection.column_key = ""
             undo_export_marks(detection)   # every save decides afresh (images left out, put back, reordered)
         used_keys: set[str] = set()
-        known = {c.key: c for c in columns + extra_columns}       # the columns before this image
         # 0) a column the user chose on the review screen is kept as it is — no rule moves it again.  The choice is
         #    held by what the column means (template slot, or kind + place in the reference frame) and by the name
         #    the user saw, never by the E-number, which is given out again on every save.
@@ -2513,27 +2485,6 @@ def assign_export_columns(
                 plans[group] = both[group]
                 for d in rest:
                     weak.pop(d.detection_id, None)
-            else:
-                plans[group].contested = True      # the values the user placed do not fit this move
-        for group, plan in plans.items():
-            members = [d for d in unnamed if d.group_key == group]
-            if any(d.detection_id in weak and d.detection_id not in plan.mapping for d in members):
-                outside.add(group)
-            off = [d for d in result.detections if not d.included and d.before_ids is not None and d.group_key == group]
-            if plan.moved:
-                every = {k for k, c in known.items()
-                         if (c.group_key or measurement_group(c.expected_unit)) == group}
-                here = [d for d in result.included_detections if d.group_key == group]
-                has = {d.column_key for d in here} | {c.key for c in plan.mapping.values()}
-                complete = has - {""} == every and len(here) == len(every)
-                points = points_behind_move(
-                    plan, [d for d in here if not point_name_key(d.point_name)],
-                    [c for c in known.values() if c.key in every and not c.point_name], off,
-                    [c for c in switched_off if c.group_key == group])
-                if not complete or group in unsure_kinds or points < SURE_MOVE_POINTS:
-                    plan.contested = True
-                    if any(d.detection_id not in plan.mapping and d.detection_id not in weak for d in members):
-                        unsure_kinds.add(group)
         for detection in unnamed:
             plan = plans[detection.group_key]
             if detection.detection_id in weak:
@@ -2553,27 +2504,8 @@ def assign_export_columns(
             detection.column_key = column.key
             used_keys.add(column.key)
             if plan.moved and detection.detection_id in plan.mapping:
-                moves.append((detection, plan, set(known)))
-
-        for d in result.detections:                # what this image had there counts for the images after it
-            if d.included or d.before_ids is None:
-                continue
-            plan = plans.get(d.group_key)
-            if plan is None or not (plan.problem or plan.contested):
-                dx, dy = plan.shift if plan and plan.moved else (0.0, 0.0)
-                switched_off.append(ExportColumn(
-                    key=f"off{len(switched_off) + 1}", display_order=0, x_norm=d.center_normalized[0] - dx,
-                    y_norm=d.center_normalized[1] - dy, label="", expected_unit=d.unit, point_name="",
-                    group_key=d.group_key, points=[]))
-
-    # Dot #366: a move matched one to one with the columns of the images before it.  When a later image shows a place
-    # that was not among them (a new column, or a value that fits none), the match may be one place off: asked.
-    for detection, plan, judged_on in moves:
-        if detection.group_key in outside or any(c.key not in judged_on for c in extra_columns if same_group(c, detection)):
-            plan.contested = True
-        ask = moved_review and plan.contested
-        mark_for_export(detection, f"치수선 위치가 함께 이동 · 잔차 {plan.residual:.3f} · 순서 "
-                        + ("확인 필요" if ask else "유지 확인"), review=ask)
+                mark_for_export(detection, f"치수선 위치가 함께 이동 · 잔차 {plan.residual:.3f} · 순서 "
+                                + ("확인 필요" if moved_review else "유지 확인"), review=moved_review)
 
     columns.extend(extra_columns)
     if template and template.group_order:
