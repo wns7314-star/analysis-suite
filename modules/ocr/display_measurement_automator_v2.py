@@ -28,8 +28,10 @@ from measurement_ocr_v2 import (
     undo_export_marks,
     column_choices,
     apply_column_like,
+    assign_export_columns,
     matching_unassigned,
     unassigned_counts,
+    user_column_token,
     UNASSIGNED,
     NEW_COLUMN,
     export_excel,
@@ -877,12 +879,13 @@ class ReviewDialog:
         chosen = getattr(dialog, "column", current)
         kind, before = detection.group_key, detection.user_column
         columns_before = self._columns_now()
+        places_before = self._places_now()
         renamed = point_name != detection.point_name and current == detection.point_name
         if chosen != current or not before:        # confirmed as it is: the choice made before stays
             detection.user_column = next((key for key, label in choices if label == chosen), "")
         freed = (self._free_column(detection, chosen, columns_before)
                  if chosen not in (current, NEW_COLUMN, UNASSIGNED) else [])
-        detection._column_was = None               # the user has looked at this value now
+        detection._column_was = detection._column_held = None      # the user has looked at this value now
         detection.point_name = point_name
         detection.value_text = value
         detection.unit = unit if value else ""
@@ -897,6 +900,7 @@ class ReviewDialog:
             detection.user_column = ""             # its column went by the old name or the old kind of unit
         mark_duplicate_point_names(self._current_result())
         self._apply_group_order(detection)
+        self._hold_columns(detection, places_before, freed, everywhere=chosen == current)
         moved = self._check_moved(detection, columns_before) if chosen != current else []
         told = self._tell_column(detection, chosen, [d for d in freed if getattr(d, "_column_was", None)])
         if getattr(dialog, "apply_all", False) and chosen != UNASSIGNED:
@@ -922,6 +926,54 @@ class ReviewDialog:
         """{id(value): the Excel column it is in now} for every image."""
         where = excel_columns(self.results, self.template)
         return {id(self.results[i].detections[j]): label for (i, j), label in where.items()}
+
+    def _places_now(self) -> dict[int, tuple[str, str, str]]:
+        """{id(value): (its column as a user's choice is kept, the column's name, why the export asks for a check)} —
+        every value that is in a column now."""
+        copies = copy.deepcopy(self.results)
+        columns = {c.key: c for c in assign_export_columns(copies, self.template)}
+        out = {}
+        for result, copied in zip(self.results, copies):
+            if not result.selected or result.error:
+                continue
+            for real, d in zip(result.detections, copied.detections):
+                column = columns.get(d.column_key) if d.included else None
+                if column is not None:
+                    marks = getattr(d, "_export_marks", None) or []
+                    why = "; ".join(added.removeprefix("; ") for added, raised in marks if raised)
+                    out[id(real)] = user_column_token(column), column.label, why
+        return out
+
+    def _hold_columns(self, detection: MeasurementDetection, before: dict, freed, everywhere: bool) -> None:
+        """Correcting one value does not take the other values out of their columns (작업방 #336).  The export places an
+        image's values of a kind together, so one corrected value that does not fit left all of them in no column.
+        A value that would lose its column so is kept in it; what asked for a check still does.  In another image it
+        is kept only when just the value was corrected (everywhere) and that very column (place and number) is still
+        there, and asks for a check."""
+        now, held = self._columns_now(), []
+        still = {token for token, _label, _why in self._places_now().values()}
+        for result in self.results:
+            here = result is self._current_result()
+            for other in result.detections:
+                if (other is detection or any(other is f for f in freed) or id(other) not in before
+                        or now.get(id(other)) != UNASSIGNED):
+                    continue
+                token, label, why = before[id(other)]
+                if not here:
+                    if not everywhere:
+                        continue
+                    why = why or f"다른 이미지의 값을 고쳐 ‘{label}’ 자리가 확실하지 않음 · 열 확인 필요"
+                held.append((other, label, why, other.user_column))
+                if here or token in still:             # else: the export may place it beside the ones kept
+                    other.user_column = other._column_held = token
+        if not held:
+            return
+        now = self._columns_now()
+        for other, label, why, chosen in held:
+            if now.get(id(other)) != label:        # another value has that column now
+                other.user_column = chosen
+            if now.get(id(other)) != UNASSIGNED and why and not getattr(other, "_column_was", None):
+                self._ask_column(other, why, why)
 
     def _free_column(self, detection: MeasurementDetection, chosen: str, before: dict) -> list[MeasurementDetection]:
         """The newest choice wins: another value of this image that is in that column — put there by the user or by
@@ -961,7 +1013,8 @@ class ReviewDialog:
             column = now.get(id(other), "")
             marked = getattr(other, "_column_was", None)
             if marked:
-                if other.user_column or column == marked[0]:
+                chosen = other.user_column and other.user_column != getattr(other, "_column_held", None)
+                if chosen or column == marked[0]:
                     self._unask_column(other)
             elif before.get(id(other), "") not in ("", UNASSIGNED, column) and column and not other.user_column:
                 was = before[id(other)]

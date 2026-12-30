@@ -1129,6 +1129,120 @@ class ColumnKept284(unittest.TestCase):
             self.assertEqual(shown, [("CD1", "정상")])
 
 
+class CorrectedValue336(unittest.TestCase):
+    """작업방 #336 (쥬드님 실PC): 확인 필요 값을 [값 수정]에서 고치고 적용하면 다른 높이의 Excel 열이 열 미배정으로 풀림.
+    원인: 고친 값과 나머지를 한꺼번에 다시 맞추다가 하나가 맞지 않으면 그 이미지의 높이가 모두 미배정이 됨."""
+
+    shot, columns, approved = ColumnKept284.shot, ColumnKept284.columns, ColumnKept284.approved
+
+    def unread(self, d, name, ys, bad, unit="", value=""):
+        """Heights 101 · 201 · 301; the one numbered `bad` was not read (no value or unit: 확인 필요)."""
+        r = self.shot(d, name, ys)
+        x = r.detections[bad - 1]
+        x.value_text, x.unit, x.review_required = value, unit, True
+        return r
+
+    def fix(self, results, steps):
+        """steps: (image, height, column | None = as shown): the real screen, 301 typed for height 3, unit nm.  Returns
+        (results, per step {height: (Excel 열, 상태)} of that image)."""
+        import tkinter as tk
+        import display_measurement_automator_v2 as ui
+        from unittest import mock
+        root = tk.Tk()
+        root.geometry("1320x850")
+        seen = []
+        try:
+            page = tk.Frame(root)
+            page.grid(sticky="nsew")
+            app = ui.ReviewDialog(page, results, None, on_accept=lambda _r: None)
+            root.update()
+            for i, n, column in steps:
+                app.image_tree.selection_set(str(i))
+                root.update()
+                dets = app.results[i].detections
+                app.detection_tree.selection_set(
+                    str(next(k for k, x in enumerate(dets) if x.detection_id.endswith(f"-{n}"))))
+                root.update()
+
+                class Dialog:
+                    def __init__(self, parent, **kw):
+                        self.result = (kw["point_name"], str(100 * n + 1), "nm")
+                        self.column = column or kw["column"]
+                        assert self.column in (*kw["columns"], ui.UNASSIGNED), (self.column, kw["columns"])
+
+                with mock.patch.object(ui, "MeasurementEditDialog", Dialog):
+                    app._edit_detection()
+                root.update()
+                seen.append({int(x.detection_id[-1]): (app.detection_tree.set(str(k), "excel"),
+                                                       app.detection_tree.set(str(k), "status"))
+                             for k, x in enumerate(app.results[i].detections)})
+            return app.results, seen
+        finally:
+            root.destroy()
+
+    def test_height_2_stays_when_height_3_is_corrected(self):
+        """증상 1: 높이 1을 높이 3 열로 옮긴 뒤 확인 필요가 된 값을 그대로 적용해도 나머지 값의 열이 그대로 (수정 전: 열 미배정).
+        열을 넘겨 확인 필요가 된 값은 확인 필요 그대로 (Dot #291)."""
+        with tempfile.TemporaryDirectory() as d:
+            d = Path(d)
+            results = [self.shot(d, "A", (150, 330, 570)), self.shot(d, "B", (140, 345, 560))]
+            done, seen = self.fix(results, [(1, 1, "높이 3"), (1, 3, None)])
+            self.assertEqual(seen[0][2], ("높이 1", "확인 필요"))
+            self.assertEqual({n: c for n, (c, _s) in seen[1].items()}, {n: c for n, (c, _s) in seen[0].items()})
+            self.assertEqual(seen[1][2][1], "확인 필요")
+            approved = [x.value_text for x in done[1].detections if x.status == "정상"]
+            self.assertEqual(sorted(approved), ["101", "301"])
+
+    def test_all_heights_stay_and_a_column_given_again_is_saved(self):
+        """증상 2: 못 읽은 높이 3을 입력하면 (자리가 기준과 달라도) 높이 1·2는 그대로, 고친 값에 높이 3을 다시 지정하면
+        그대로 남고 저장한 Excel에도 세 값이 있음 (수정 전: 세 값 모두 열 미배정 → 빈칸)."""
+        from measurement_ocr_v2 import export_excel
+        with tempfile.TemporaryDirectory() as d:
+            d = Path(d)
+            for value, unit in (("", ""), ("301", ""), ("301", "°")):
+                results = [self.shot(d, "A", (161, 323, 558)), self.unread(d, "B", (176, 328, 490), 3, unit, value)]
+                done, seen = self.fix(results, [(1, 3, None), (1, 3, "높이 3"), (1, 3, None)])
+                for step in seen:
+                    self.assertEqual((step[1], step[2]), (("높이 1", "정상"), ("높이 2", "정상")), (value, unit))
+                self.assertEqual((seen[1][3], seen[2][3]), (("높이 3", "정상"),) * 2)
+                out = d / f"{value}{len(unit)}.xlsx"
+                export_excel(done, out)
+                _heads, rows, _states = sheet_rows(out)
+                self.assertEqual([rows["B.png"][f"높이 {n} (nm)"] for n in (1, 2, 3)], [101, 201, 301])
+
+    def test_a_kept_column_is_not_an_approval(self):
+        """치수가 함께 이동해 저장 때 확인 필요가 되는 값은, 열을 지켜 줘도 승인으로 저장되지 않음."""
+        with tempfile.TemporaryDirectory() as d:
+            d = Path(d)
+            results = [self.shot(d, "A", (200, 412, 665)), self.unread(d, "B", (290, 502, 830), 3)]
+            done, seen = self.fix(results, [(1, 3, None)])
+            self.assertEqual((seen[0][1], seen[0][2]), (("높이 1", "확인 필요"), ("높이 2", "확인 필요")))
+            done[0].selected = False
+            self.assertFalse({"101", "201"} & self.approved(done, d / "측정.xlsx"))
+
+    def test_the_save_rule_itself_places_the_rest_beside_a_chosen_value(self):
+        """#284의 저장 규칙은 화면의 열 유지 없이도 그대로: 함께 이동한 이미지에서 한 값의 열을 정하면 나머지도 제 열."""
+        from measurement_ocr_v2 import column_choices
+        with tempfile.TemporaryDirectory() as d:
+            d = Path(d)
+            results = [self.shot(d, "A", (200, 480)), self.shot(d, "B", (300, 580))]
+            choices, current = column_choices(results, None, 1, 0)
+            results[1].detections[0].user_column = next(key for key, label in choices if label == current)
+            self.assertEqual(self.columns(results, 1), ["높이 1", "높이 2"])
+
+    def test_other_images_keep_an_unchanged_column_for_a_check(self):
+        """기준 이미지의 값을 고쳐도 자리·번호가 그대로인 열의 다른 이미지 값은 그 열에 남고 확인 필요."""
+        with tempfile.TemporaryDirectory() as d:
+            d = Path(d)
+            results = [self.unread(d, "A", (708, 744, 858), 2), self.shot(d, "B", (699, 744, 851)),
+                       self.shot(d, "C", (665, 775, 846))]
+            before = self.columns(results, 2)
+            done, _seen = self.fix(results, [(0, 2, None)])
+            self.assertEqual(before, ["높이 1", "높이 3", "높이 2"])
+            self.assertEqual(self.columns(done, 2), before)
+            self.assertTrue(all(x.status == "확인 필요" for x in done[2].detections))
+
+
 class SharedCopy286(unittest.TestCase):
     """쥬드님 #286: 공유받은 사람이 두 장 겹쳐 비교를 열 때 ‘[Errno 2] No such file or directory’. 배포 파일만 다른 폴더에
     복사한 프로그램을 따로 띄워, 정상일 때 열리는지와 프로그램 파일이 없어졌을 때 무엇을 하라고 알려 주는지 확인."""
