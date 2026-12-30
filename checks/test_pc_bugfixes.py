@@ -1659,6 +1659,106 @@ class SureMove357(unittest.TestCase):
             self.assertEqual(average, {"높이 1": 110, "높이 2": 210, "높이 3": 310})
             self.assertTrue(all("함께 이동" in x.note and "유지 확인" in x.note for x in full[1].detections))
 
+    # Dot #368: three places in truth, one missing in every image: A and C lack the first, B (moved) the third
+    A368 = [(200, "nm", 500, 525), (300, "nm", 500, 656)]
+    B368 = [(110, "nm", 539, 475), (210, "nm", 539, 614)]
+    C368 = [(220, "nm", 470, 557), (320, "nm", 470, 668)]
+
+    def test_dot368_one_value_missing_in_every_image(self):
+        """Dot #368: 세 이미지가 모두 두 값이면 개수가 같아도 완전하다는 근거가 아님 (수정 전: 6값 모두 정상, 저장 물음 없이 평균
+        176.7 · 276.7).  이동한 B만 확인 필요·평균 제외.  어느 순서든 다른 자리의 값이 한 열에 함께 승인되지 않음."""
+        from measurement_ocr_v2 import excel_states, file_sha256
+        wait, points = "값 확인 필요", dict(A=self.A368, B=self.B368, C=self.C368)
+        with tempfile.TemporaryDirectory() as d:
+            d = Path(d)
+            images = self.images366(d, **points)
+            before = [file_sha256(r.path) for r in images]
+            steps, asked, done = self.through_the_app(images, [], d / "측정.xlsx")        # opened again: the same
+            self.assertEqual([{s for _c, s in shown.values()} for shown in steps[0]], [{"정상"}, {"확인 필요"}, {"정상"}])
+            self.assertIn("확인 필요 값이 2개", asked)
+            _, average, approved = self.saved(done, d / "측정2.xlsx")
+            self.assertEqual(approved, {"200", "300", "220", "320"})
+            self.assertEqual(average, {"높이 1": wait, "높이 2": wait})
+            self.assertEqual(self.saved_file(d / "측정.xlsx"), self.saved_file(d / "측정2.xlsx"))
+            self.assertEqual([file_sha256(r.path) for r in images], before)
+            place = {"110": 1, "200": 2, "210": 2, "220": 2, "300": 3, "320": 3}
+            for order in ("ABC", "ACB", "BAC", "BCA", "CAB", "CBA"):
+                with self.subTest(order):
+                    images, together = self.images366(d, order, **points), {}
+                    for (i, j), (column, state) in excel_states(images).items():
+                        if state == "정상":
+                            together.setdefault(column, set()).add(place[images[i].detections[j].value_text])
+                    self.assertTrue(all(len(places) == 1 for places in together.values()), together)
+
+    def test_dot368_switching_values_off_and_on(self):
+        """세 값이 다 있을 때는 정상 + 메모, 이미지마다 하나씩 꺼서 둘씩 남으면 B는 확인 필요, 다시 켜면 정상."""
+        with tempfile.TemporaryDirectory() as d:
+            d = Path(d)
+            full = dict(A=[(100, "nm", 500, 400), (200, "nm", 500, 525), (300, "nm", 500, 656)],
+                        B=[(110, "nm", 570, 445), (210, "nm", 570, 570), (310, "nm", 570, 701)],
+                        C=[(120, "nm", 500, 400), (220, "nm", 500, 525), (320, "nm", 500, 656)])
+            off = [(0, "100"), (1, "310"), (2, "120")]
+            steps, asked, _ = self.through_the_app(self.images366(d, **full), off, d / "끔.xlsx")
+            self.assertEqual(steps[0][1], self.SURE)
+            self.assertEqual({s for _c, s in steps[-1][1].values()}, {"확인 필요"}, steps[-1])
+            self.assertIn("확인 필요", asked)
+            steps, asked, done = self.through_the_app(self.images366(d, **full), off + off, d / "켬.xlsx")
+            self.assertEqual((steps[-1][1], asked), (self.SURE, ""))
+            _, average, _ = self.saved(done, d / "켬2.xlsx")
+            self.assertEqual(average, {"높이 1": 110, "높이 2": 210, "높이 3": 310})
+
+    def test_dot368_what_the_user_chose_and_what_did_not_move_stay(self):
+        """대조: 사용자가 정한 열은 두 값이어도 정상·평균에 들어가고, 움직이지 않은 두 값도 정상.  기준 순서(템플릿)는 한 이미지에서
+        읽힌 값일 뿐이므로 두 값의 이동을 확정하는 근거가 아님."""
+        from measurement_ocr_v2 import column_choices, create_template_from_result, excel_states
+        with tempfile.TemporaryDirectory() as d:
+            d = Path(d)
+            images = self.images366(d, A=self.A368, B=self.B368, C=self.C368)
+            for j, wanted in enumerate(("높이 1", "높이 2")):
+                choices, _ = column_choices(images, None, 1, j)
+                images[1].detections[j].user_column = next(key for key, label in choices if label == wanted)
+            self.assertEqual({s for _c, s in excel_states(images).values()}, {"정상"})
+            _, average, _ = self.saved(images, d / "정함.xlsx")
+            self.assertEqual({k: round(v, 3) for k, v in average.items()}, {"높이 1": 176.667, "높이 2": 276.667})
+
+            still = self.images366(d, "AC", A=self.A368, C=self.A368)
+            self.assertEqual({s for _c, s in excel_states(still).values()}, {"정상"})
+
+            images = self.images366(d, A=self.A368, B=self.B368, C=self.C368)
+            states = excel_states(images, create_template_from_result(images[0]))
+            self.assertEqual({states[(1, j)][1] for j in (0, 1)}, {"확인 필요"}, states)
+
+    def test_dot368_three_values_left_of_four(self):
+        """네 자리 중 하나가 빠져 세 값이 맞아도, #364 · #366의 근거(빠진 값 · 꺼 둔 값 · 뒤 이미지의 새 자리)는 그대로 봄."""
+        from measurement_ocr_v2 import column_choices, excel_states, switch_use
+
+        def states(images, i):
+            return {s for (n, _j), (_c, s) in excel_states(images).items() if n == i}
+
+        def row(value, x, y, gone=()):
+            return [(100 * k + value, "nm", x, y + 150 * k) for k in (1, 2, 3, 4) if k not in gone]
+
+        with tempfile.TemporaryDirectory() as d:
+            d = Path(d)
+            a, b, c = row(0, 500, 100, (4,)), row(10, 570, 145, (1,)), row(20, 500, 100)
+            self.assertEqual(states(self.images366(d, A=a, B=b, C=c), 1), {"확인 필요"})                  # a new column
+            self.assertEqual(states(self.images366(d, A=a, B=b, C=row(20, 570, 145)), 1), {"확인 필요"})  # fits none
+            uneven = [(100, "nm", 500, 150), (200, "nm", 500, 300), (300, "nm", 500, 500), (400, "nm", 500, 780)]
+            moved = [(v + 10, u, x + 70, y + 45) for v, u, x, y in uneven]
+            self.assertEqual(states(self.images366(d, "AB", A=uneven, B=moved), 1), {"정상"})
+            self.assertEqual(states(self.images366(d, "AB", A=uneven, B=moved[:3]), 1), {"확인 필요"})     # one missing
+            pair = self.images366(d, "AB", A=row(0, 500, 100), B=row(10, 570, 145))
+            switch_use(pair[0], pair[0].detections[0])
+            switch_use(pair[1], pair[1].detections[3])
+            self.assertEqual({s for (n, j), (_c, s) in excel_states(pair).items()
+                              if n == 1 and pair[1].detections[j].included}, {"확인 필요"})             # switched off
+            pair = self.images366(d, "AB", A=row(0, 500, 100), B=row(10, 570, 145))
+            choices, _ = column_choices(pair, None, 1, 0)
+            pair[1].detections[0].user_column = next(key for key, label in choices if label == "높이 4")
+            shown = excel_states(pair)
+            self.assertEqual(shown[(1, 0)], ("높이 4", "정상"))
+            self.assertEqual({shown[(1, j)][1] for j in (1, 2, 3)}, {"확인 필요"}, shown)                # against the user's
+
 
 class CutReadings354(unittest.TestCase):
     """작업방 #354 (쥬드님): 신뢰도 1.00·0.99인 값이 ‘확인 필요’.  원인: 큰 사진을 나눠 읽는 타일의 경계에 앞이 잘린 조각(‘228.65’의

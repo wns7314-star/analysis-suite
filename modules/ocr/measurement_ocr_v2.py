@@ -2237,6 +2237,7 @@ def unique_names(detections: Sequence[MeasurementDetection]) -> tuple[list[Measu
 
 
 PLACE_TOLERANCE = 0.04     # normalized distance a point may differ from its column after the common shift
+SURE_MOVE_POINTS = 3       # two points share one spacing only: any two neighbours of a longer row can fit (Dot #368)
 
 
 @dataclass
@@ -2369,17 +2370,19 @@ def place_unnamed(detections: Sequence[MeasurementDetection], columns: Sequence[
     return out
 
 
-def switched_off_agree(plan: Placement, members: Sequence[MeasurementDetection], pool: Sequence[ExportColumn],
-                       off: Sequence[MeasurementDetection], gone: Sequence[ExportColumn]) -> bool:
-    """Dot #364: the values the user set to 사용 안 함 — of this image (off) and of the images before it (gone) — still
-    tell which places the pictures show: a move is sure only when it is the same one with them in."""
+def points_behind_move(plan: Placement, members: Sequence[MeasurementDetection], pool: Sequence[ExportColumn],
+                       off: Sequence[MeasurementDetection], gone: Sequence[ExportColumn]) -> int:
+    """How many points the move rests on.  Dot #364: the values the user set to 사용 안 함 — of this image (off) and of
+    the images before it (gone) — still tell which places the pictures show: they count when they fit the same move,
+    and a move that is another one with them in rests on nothing (0)."""
     gone = [c for c in gone if all(math.dist((c.x_norm, c.y_norm), (x.x_norm, x.y_norm)) > PLACE_TOLERANCE for x in pool)]
     if not off and not gone:
-        return True
+        return len(plan.mapping)
     full = place_unnamed([*members, *off], [*pool, *gone])
-    return not full.problem and all(
+    same = not full.problem and all(
         d.detection_id in full.mapping and full.mapping[d.detection_id].key == plan.mapping[d.detection_id].key
         for d in members if d.detection_id in plan.mapping)
+    return len(full.mapping) if same else 0
 
 
 def assign_export_columns(
@@ -2393,7 +2396,8 @@ def assign_export_columns(
     the shift (contested), and complete: the image has a value for every column of that kind and none besides.  With
     a value missing or switched off, the ones left can fit the wrong columns better than their own (Dot #364).
     Complete is judged on all the selected images, whatever their order: a place only a later image shows counts as
-    well (Dot #366)."""
+    well (Dot #366).  Every image may lack a value, so equal counts do not prove it: the move must rest on
+    SURE_MOVE_POINTS points (Dot #368).  A template does not replace them: it holds what was read of one image."""
     selected = [result for result in results if result.selected and not result.error]
     columns: list[ExportColumn] = []
     template_points = (
@@ -2522,10 +2526,11 @@ def assign_export_columns(
                 here = [d for d in result.included_detections if d.group_key == group]
                 has = {d.column_key for d in here} | {c.key for c in plan.mapping.values()}
                 complete = has - {""} == every and len(here) == len(every)
-                if not complete or group in unsure_kinds or not switched_off_agree(
-                        plan, [d for d in here if not point_name_key(d.point_name)],
-                        [c for c in known.values() if c.key in every and not c.point_name], off,
-                        [c for c in switched_off if c.group_key == group]):
+                points = points_behind_move(
+                    plan, [d for d in here if not point_name_key(d.point_name)],
+                    [c for c in known.values() if c.key in every and not c.point_name], off,
+                    [c for c in switched_off if c.group_key == group])
+                if not complete or group in unsure_kinds or points < SURE_MOVE_POINTS:
                     plan.contested = True
                     if any(d.detection_id not in plan.mapping and d.detection_id not in weak for d in members):
                         unsure_kinds.add(group)
