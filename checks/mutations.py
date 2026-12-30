@@ -1009,6 +1009,12 @@ MUTATIONS = [
     ("온전한 판독 한 번만으로 조각을 버림 (작업방 #354)", "modules/ocr/measurement_ocr_v2.py",
      "for _b2, other, _a in same_line) < 2:", "for _b2, other, _a in same_line) < 1:",
      ["test_pc_bugfixes.CutReadings354.test_a_reading_that_really_differs_is_still_asked"]),
+    ("확실한 이동도 모두 확인 필요 (작업방 #357)", "modules/ocr/measurement_ocr_v2.py",
+     "                ask = moved_review and plan.contested\n", "                ask = moved_review\n",
+     ["test_pc_bugfixes.SureMove357.test_a_sure_move_is_normal_with_a_note_and_in_the_average"]),
+    ("모호한 이동을 묻지 않음 (작업방 #357)", "modules/ocr/measurement_ocr_v2.py",
+     "                ask = moved_review and plan.contested\n", "                ask = False\n",
+     ["test_pc_bugfixes.SureMove357.test_an_unsure_move_is_asked"]),
 ]
 
 

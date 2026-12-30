@@ -2247,6 +2247,7 @@ class Placement:
     moved: bool = False
     problem: str = ""
     displaced: set = field(default_factory=set)   # left out by the shift, yet sitting on a column where it stands
+    contested: bool = False    # moved, yet a point stands on another column where it is: maybe one place further
 
 
 UNASSIGNED = "열 미배정 값"
@@ -2353,6 +2354,7 @@ def place_unnamed(detections: Sequence[MeasurementDetection], columns: Sequence[
     if out.moved:
         still, _ = try_shift(0.0, 0.0)
         out.displaced = {k for k in still if k not in mapping}
+        out.contested = any(signature.get(k) != c.key for k, c in still.items())
     if not out.moved:
         # Points sitting where they were (no shift) are not made doubtful by a placement that needs a real move —
         # an image with one value fewer always fits one column further down as well.  Two placements that are
@@ -2373,8 +2375,8 @@ def assign_export_columns(
     *,
     moved_review: bool = True,
 ) -> list[ExportColumn]:
-    """moved_review: a placement that needed a shift is also sent for a check — the rule of every tool (the
-    measurement reader and the comparison tool alike)."""
+    """moved_review: a placement that needed a shift and could also be read without it (contested) is sent for a
+    check; a sure one (place_unnamed: one matching, order kept, two points or more) is only noted (work room #357)."""
     selected = [result for result in results if result.selected and not result.error]
     columns: list[ExportColumn] = []
     template_points = (
@@ -2504,8 +2506,9 @@ def assign_export_columns(
             detection.column_key = column.key
             used_keys.add(column.key)
             if plan.moved and detection.detection_id in plan.mapping:
+                ask = moved_review and plan.contested
                 mark_for_export(detection, f"치수선 위치가 함께 이동 · 잔차 {plan.residual:.3f} · 순서 "
-                                + ("확인 필요" if moved_review else "유지 확인"), review=moved_review)
+                                + ("확인 필요" if ask else "유지 확인"), review=ask)
 
     columns.extend(extra_columns)
     if template and template.group_order:

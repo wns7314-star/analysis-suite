@@ -116,8 +116,8 @@ class ExcelColumns(unittest.TestCase):
             self.assertEqual([rows["A.png"][h] for h in heights], [101, 202, 303, None])
 
     def test_moved_readings_wait_for_a_check_in_the_case_report(self):
-        """함께 이동한 치수(확실한 이동, 근거 2점)는 제 열에 들어가되 ‘확인 필요’ — 통합 보고서는 그 값을 승인값·평균으로
-        쓰지 않고 ‘재확인 필요’로 표시."""
+        """함께 이동했지만 모호한 치수(한 값이 옆 열 자리에 그대로 놓임)는 제 열에 들어가되 ‘확인 필요’ — 통합 보고서는 그 값을
+        승인값·평균으로 쓰지 않고 ‘재확인 필요’로 표시. (확실한 이동은 #357부터 정상 — SureMove357)"""
         from measurement_ocr_v2 import export_excel
         from openpyxl import load_workbook
         from suite import case_results as cr
@@ -129,7 +129,7 @@ class ExcelColumns(unittest.TestCase):
             case.add_inputs(shots)
             rs = [result(shots[0], [(101, "nm", 300, 300), (202, "nm", 600, 300)]),
                   result(shots[1], [(103, "nm", 301, 301), (204, "nm", 601, 299)]),
-                  result(shots[2], [(150, "nm", 500, 500), (250, "nm", 800, 500)])]     # both moved by (+200, +200)
+                  result(shots[2], [(150, "nm", 600, 300), (250, "nm", 900, 300)])]     # both moved by +300: 150 on 202's place
             export_excel(rs, case.output_dir("ocr") / "측정값.xlsx")
             heads, rows, states = sheet_rows(case.output_dir("ocr") / "측정값.xlsx")
             first, second = [h for h in heads if h and h.startswith("높이")]
@@ -972,11 +972,12 @@ class ColumnKept284(unittest.TestCase):
             self.assertEqual([(x.note, x.review_required) for x in b.detections], [("", False)] * 3)
 
     def test_confirming_one_value_of_a_moved_image_keeps_the_others(self):
-        """치수가 함께 이동한 이미지: 하나를 확인해도 나머지 값의 열이 풀리지 않고, 나머지는 여전히 확인 필요."""
+        """치수가 함께 이동한 이미지(모호: 첫 값이 A의 둘째 자리): 하나를 확인해도 나머지 값의 열이 풀리지 않고, 나머지는 여전히
+        확인 필요."""
         from measurement_ocr_v2 import export_excel
         with tempfile.TemporaryDirectory() as d:
             d = Path(d)
-            results = [self.shot(d, "A", (200, 480)), self.shot(d, "B", (300, 580))]
+            results = [self.shot(d, "A", (200, 300)), self.shot(d, "B", (300, 400))]
             self.assertEqual(self.columns(results, 1), self.H123[:2])
             done, _, _ = self.screen(results, [(1, 0, None)])
             self.assertEqual(self.columns(done, 1), self.H123[:2])
@@ -1283,11 +1284,12 @@ class OthersKept336(unittest.TestCase):
             self.assertEqual(seen[1]["301"], ("높이 1", "정상"))
             self.assertIn("301", self.approved(done, d / "측정2.xlsx"))
 
-    def moved_pair(self, d, unit="nm"):
-        """B's three places sit 100 px lower than A's (moved together): the column rule asks for a check of all of B."""
-        return [result(picture(d / "A.png", 40), [(100, "nm", 500, 200), (200, "nm", 500, 400), (300, "nm", 500, 600)]),
-                result(picture(d / "B.png", 60), [(110, "nm", 500, 300), (210, "nm", 500, 500, True),
-                                                  (310, unit, 500, 700)])]
+    def moved_pair(self, d):
+        """B's three places sit 100 px lower than A's (moved together), one line spacing: 110 and 210 stand on A's 높이 2 · 3,
+        so the move is not sure and the column rule asks for a check of all of B."""
+        return [result(picture(d / "A.png", 40), [(100, "nm", 500, 200), (200, "nm", 500, 300), (300, "nm", 500, 400)]),
+                result(picture(d / "B.png", 60), [(110, "nm", 500, 300), (210, "nm", 500, 400, True),
+                                                  (310, "nm", 500, 500)])]
 
     def test_349_the_screen_shows_the_check_the_save_asks_for(self):
         """작업방 #349 (쥬드님 실PC): ‘확인 필요’를 모두 정상으로 바꿔 저장했는데 평균이 ‘값 확인 필요’, 다시 열면 일부가 다시
@@ -1350,7 +1352,12 @@ class OthersKept336(unittest.TestCase):
             try:
                 page = tk.Frame(root)
                 page.grid()
-                app = ui.ReviewDialog(page, self.moved_pair(Path(d), unit=""), None, on_accept=lambda _r: None)
+                # B moved by 250 px, its 210 on A's 높이 3: not a sure move, so the column 310 gets waits for a check
+                results = [result(picture(Path(d) / "A.png", 40), [(100, "nm", 500, 200), (200, "nm", 500, 400),
+                                                                   (300, "nm", 500, 650)]),
+                           result(picture(Path(d) / "B.png", 60), [(110, "nm", 500, 450), (210, "nm", 500, 650, True),
+                                                                   (310, "", 500, 900)])]
+                app = ui.ReviewDialog(page, results, None, on_accept=lambda _r: None)
                 app._show_result(1)
                 for state, said in (("확인 필요", True), ("정상", False)):
                     app.current_detection_index = next(
@@ -1373,6 +1380,55 @@ class OthersKept336(unittest.TestCase):
             choices, current = column_choices(results, None, 1, 0)
             results[1].detections[0].user_column = next(key for key, label in choices if label == current)
             self.assertEqual([excel_columns(results)[(1, j)] for j in (0, 1)], ["높이 1", "높이 2"])
+
+
+class SureMove357(unittest.TestCase):
+    """작업방 #357 (쥬드님 결정 A안): 치수선이 함께 이동했어도 확실하면 정상 + 메모, 모호하면 확인 필요."""
+
+    A = [(100, "nm", 500, 200), (200, "nm", 500, 400), (300, "nm", 500, 650)]
+
+    def placed(self, d, points, first=None):
+        """The second image's values as the review screen and the Excel have them: [(Excel 열, 상태)]."""
+        from measurement_ocr_v2 import excel_states
+        results = [result(picture(d / "A.png", 40), first or self.A), result(picture(d / "B.png", 60), points)]
+        states = excel_states(results)
+        return [states[(1, j)] for j in range(len(points))], results
+
+    def test_a_sure_move_is_normal_with_a_note_and_in_the_average(self):
+        from measurement_ocr_v2 import export_excel
+        from openpyxl import load_workbook
+        with tempfile.TemporaryDirectory() as d:
+            d = Path(d)
+            states, results = self.placed(d, [(110, "nm", 570, 245), (210, "nm", 570, 445), (310, "nm", 570, 695)])
+            self.assertEqual(states, [("높이 1", "정상"), ("높이 2", "정상"), ("높이 3", "정상")])
+            export_excel(results, d / "측정.xlsx")
+            self.assertTrue(all("함께 이동" in x.note and "유지 확인" in x.note for x in results[1].detections))
+            _, rows, saved = sheet_rows(d / "측정.xlsx")
+            self.assertEqual({s["상태"] for s in saved}, {"승인"})
+            average = next(r for r in load_workbook(d / "측정.xlsx", data_only=True)["측정 데이터"].iter_rows(values_only=True)
+                           if r[0] == "평균")
+            self.assertEqual([v for v in average if isinstance(v, (int, float))], [105, 205, 305])
+
+    def test_a_value_that_needs_a_check_itself_still_does(self):
+        with tempfile.TemporaryDirectory() as d:
+            states, _ = self.placed(Path(d), [(110, "nm", 570, 245), (210, "nm", 570, 445, True), (310, "nm", 570, 695)])
+            self.assertEqual([s for _c, s in states], ["정상", "확인 필요", "정상"])
+
+    def test_an_unsure_move_is_asked(self):
+        even = [(100, "nm", 500, 200), (200, "nm", 500, 400), (300, "nm", 500, 600)]
+        cases = {
+            "one place further down fits as well as no move": (even, [(110, "nm", 500, 400), (210, "nm", 500, 600),
+                                                                     (310, "nm", 500, 800)]),
+            "two of three: two matchings": (even, [(110, "nm", 500, 300), (210, "nm", 500, 500)]),
+            "one value is no evidence of a move": (self.A[:1], [(110, "nm", 500, 400)]),
+            "a value left out by the move stands on a column": ([(101, "nm", 500, 280), (102, "nm", 500, 430)], [
+                (301, "nm", 500, 80), (302, "nm", 500, 230), (303, "nm", 500, 280)]),
+        }
+        with tempfile.TemporaryDirectory() as d:
+            for name, (first, points) in cases.items():
+                with self.subTest(name):
+                    states, _ = self.placed(Path(d), points, first)
+                    self.assertEqual({s for _c, s in states}, {"확인 필요"}, states)
 
 
 class CutReadings354(unittest.TestCase):
