@@ -1375,6 +1375,89 @@ class OthersKept336(unittest.TestCase):
             self.assertEqual([excel_columns(results)[(1, j)] for j in (0, 1)], ["높이 1", "높이 2"])
 
 
+class CutReadings354(unittest.TestCase):
+    """작업방 #354 (쥬드님): 신뢰도 1.00·0.99인 값이 ‘확인 필요’.  원인: 큰 사진을 나눠 읽는 타일의 경계에 앞이 잘린 조각(‘228.65’의
+    ‘8.65’)이 온전한 판독과 다른 값으로 비교됨.  잘린 조각만 비교에서 빼고, 실제로 다른 판독은 그대로 확인 필요."""
+
+    WHOLE = (470, 80, "228.65 nm")      # x, width, text — over the edge (x = 512) of the tile that reads the piece
+
+    def merged(self, *readings):
+        """readings: (x, width, text, cut at a tile's left edge) in one line → [(value, unit, state, note)]."""
+        from measurement_ocr_v2 import (Box, ImageScanResult, OCRAttempt, _merge_full_image_attempts,
+                                        drop_cut_readings, parse_measurement_items)
+        items = []
+        for x, width, text, cut in readings:
+            for p in parse_measurement_items(text):
+                items.append((Box(x, 300, width, 20), OCRAttempt(
+                    text, .99, "contrast", p.value_text, p.unit, p.point_name, p.item_index, p.label, cut_left=cut)))
+        out = ImageScanResult(Path("x.png"), "1", 1, 1280, 960)
+        _merge_full_image_attempts(out, drop_cut_readings(items))
+        return [(d.value_text, d.unit, d.status, d.note) for d in out.detections]
+
+    def states(self, *readings):
+        return [row[:3] for row in self.merged(*readings)]
+
+    def test_a_piece_cut_by_a_tile_is_no_second_opinion(self):
+        whole, right = (*self.WHOLE, False), [("228.65", "nm", "정상")]
+        for piece in ("8.65 nm", "3.65 nm", ".65 nm"):        # cut between two digits, or through one (8 read as 3)
+            for order in ((whole, whole, (512, 38, piece, True)), ((512, 38, piece, True), whole, whole)):
+                with self.subTest(piece=piece, first=order[0][2]):
+                    self.assertEqual(self.states(*order), right)
+
+    def test_a_reading_that_really_differs_is_still_asked(self):
+        whole, piece = (*self.WHOLE, False), (512, 38, "8.65 nm", True)
+        cases = {
+            "not cut by a tile (a line read as a digit)": (whole, whole, (512, 38, "8.65 nm", False)),
+            "the piece shows another digit": (whole, whole, (512, 38, "8.85 nm", True)),
+            "the whole number was read only once": (whole, piece),
+            "a whole reading without that digit as well": (whole, whole, piece, (478, 72, "28.65 nm", False)),
+        }
+        for name, readings in cases.items():
+            with self.subTest(name):
+                rows = self.states(*readings)
+                self.assertEqual(rows[0][2], "확인 필요", rows)
+
+    def test_another_number_beside_it_is_never_dropped(self):
+        """잘리지 않은 이웃 값(같은 줄의 H2)과 다른 줄의 값은 버리지 않음."""
+        from measurement_ocr_v2 import Box, OCRAttempt, drop_cut_readings
+        line = "H1 = 123.4 nm  H2 = 23.4 nm"
+        whole = [(Box(300, 300, 270, 20), OCRAttempt(line, .99, m, "123.4", "nm", "H1", 0, "H1")) for m in ("raw", "nolines")]
+        beside = (Box(512, 300, 58, 20), OCRAttempt("23.4 nm", .99, "contrast", "23.4", "nm", "", 0, "", cut_left=True))
+        self.assertIn(beside, drop_cut_readings([*whole, beside]))
+        far = (Box(512, 400, 58, 20), OCRAttempt("3.4 nm", .99, "contrast", "3.4", "nm", "", 0, "", cut_left=True))
+        self.assertIn(far, drop_cut_readings([*whole, far]))
+
+    def test_real_ocr_values_over_a_tile_edge_are_normal(self):
+        """실제 OCR: 1280×960 사진에서 타일 경계(x = 512)에 걸친 값 — 수정 전 신뢰도 1.00에 ‘앞자리 불일치 — 확인 필요’."""
+        from PIL import ImageDraw
+        from benchmark_regressions import test_font
+        from measurement_ocr_v2 import ImageIdentity, RapidOCREngine, scan_image
+        with tempfile.TemporaryDirectory() as d:
+            path = Path(d) / "edge.png"
+            image = Image.new("RGB", (1280, 960), (105, 105, 105))
+            draw, color = ImageDraw.Draw(image), (255, 230, 20)
+            wanted = {"246.47": 180, "331.04": 600}
+            for value, y in wanted.items():
+                draw.line((420, y, 680, y), fill=color, width=2)
+                for x in (420, 680):
+                    draw.line((x, y - 12, x, y + 12), fill=color, width=2)
+                draw.text((480, y - 30), value + " nm", font=test_font(22), fill=color)
+            image.save(path)
+            engine, cut = RapidOCREngine(), []
+            read = engine.detect_full_image
+
+            def watched(*a, **k):
+                items = read(*a, **k)
+                cut.extend(x.text for _box, x in items if x.cut_left)
+                return items
+
+            engine.detect_full_image = watched
+            done = scan_image(ImageIdentity(path, "1", 1), engine)
+        self.assertTrue(cut, "the fixture: a tile cut a value")
+        self.assertEqual({x.value_text: x.status for x in done.included_detections}, dict.fromkeys(wanted, "정상"),
+                         [(x.value_text, x.confidence, x.note) for x in done.detections])
+
+
 class SharedCopy286(unittest.TestCase):
     """쥬드님 #286: 공유받은 사람이 두 장 겹쳐 비교를 열 때 ‘[Errno 2] No such file or directory’. 배포 파일만 다른 폴더에
     복사한 프로그램을 따로 띄워, 정상일 때 열리는지와 프로그램 파일이 없어졌을 때 무엇을 하라고 알려 주는지 확인."""

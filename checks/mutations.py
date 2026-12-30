@@ -997,6 +997,18 @@ MUTATIONS = [
      '    return sum(status != "정상" and (column != UNASSIGNED or results[i].detections[j].status != "정상")',
      '    return sum(results[i].detections[j].status != "정상"',
      ["test_pc_bugfixes.OthersKept336.test_349_counts_and_the_question_before_saving_include_it"]),
+    ("타일 경계에서 잘린 조각을 다른 판독으로 비교 (작업방 #354)", "modules/ocr/measurement_ocr_v2.py",
+     "_merge_full_image_attempts(result, drop_cut_readings(full_items))", "_merge_full_image_attempts(result, full_items)",
+     ["test_pc_bugfixes.CutReadings354.test_real_ocr_values_over_a_tile_edge_are_normal"]),
+    ("잘리지 않은 짧은 판독도 조각으로 버림 (작업방 #354)", "modules/ocr/measurement_ocr_v2.py",
+     "        if not attempt.cut_left or attempt.item_index or", "        if attempt.item_index or",
+     ["test_pc_bugfixes.CutReadings354.test_a_reading_that_really_differs_is_still_asked"]),
+    ("조각의 다른 숫자를 보지 않음 (작업방 #354)", "modules/ocr/measurement_ocr_v2.py",
+     "if len(t) > len(text) and t.endswith(text[1:]) and", "if len(t) > len(text) and",
+     ["test_pc_bugfixes.CutReadings354.test_a_reading_that_really_differs_is_still_asked"]),
+    ("온전한 판독 한 번만으로 조각을 버림 (작업방 #354)", "modules/ocr/measurement_ocr_v2.py",
+     "for _b2, other, _a in same_line) < 2:", "for _b2, other, _a in same_line) < 1:",
+     ["test_pc_bugfixes.CutReadings354.test_a_reading_that_really_differs_is_still_asked"]),
 ]
 
 
