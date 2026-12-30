@@ -1216,6 +1216,83 @@ class OthersKept336(unittest.TestCase):
             self.assertEqual(after, {"110": "높이 1", "210": "높이 2", "310": "높이 3"})
             self.assertNotIn(UNASSIGNED, after.values())
 
+    real_window, approved = ColumnKept284.real_window, ColumnKept284.approved
+
+    def saved(self, done, out):
+        """({image: {'높이 n': value}}, the 평균 row's {'높이 n': value}) of the saved and reopened Excel, and what it approves."""
+        from openpyxl import load_workbook
+        approved = self.approved(done, out)
+        heads, rows, _ = sheet_rows(out)
+        columns = [h for h in heads if h and h.startswith("높이 ")]
+        average = next(r for r in load_workbook(out, data_only=True)["측정 데이터"].iter_rows(min_row=2, values_only=True)
+                       if r[0] == "평균")
+        pick = lambda row: {h.removesuffix(" (nm)"): row[h] for h in columns if row[h] is not None}  # noqa: E731
+        return {n: pick(r) for n, r in rows.items()}, pick(dict(zip(heads, average))), approved
+
+    def test_dot338_a_confirming_as_shown_moves_no_value_of_that_image(self):
+        """Dot #338 재현 A: B의 302를 보이는 높이 2 그대로 적용 → 손대지 않은 301은 높이 1 그대로(높이 3 정상이 되지 않음).
+        미배정이던 303이 열을 얻으면 확인 필요 + 안내, Excel의 승인·평균에 들어가지 않음."""
+        with tempfile.TemporaryDirectory() as d:
+            d = Path(d)
+            results = [result(picture(d / "A.png", 40), [(101, "nm", 500, 280), (102, "nm", 500, 430)]),
+                       result(picture(d / "B.png", 60), [(301, "nm", 500, 80), (302, "nm", 500, 230, True),
+                                                          (303, "nm", 500, 280)])]
+            done, seen, hints = self.real_window(results, [(1, "302", None, False)])
+            self.assertEqual(seen[1]["302"], ("높이 2", "정상"))
+            self.assertEqual(seen[1]["301"][0], "높이 1", seen)
+            self.assertNotEqual(seen[1]["303"][1], "정상", seen)
+            self.assertIn("1개", hints[-1])
+            self.assertEqual(seen[0], {"101": ("높이 1", "정상"), "102": ("높이 2", "정상")})
+            rows, average, approved = self.saved(done, d / "측정.xlsx")
+            self.assertEqual((rows["B.png"]["높이 1"], rows["B.png"]["높이 2"]), (301, 302))
+            self.assertEqual(approved, {"101", "102", "302"})      # 301 waited for a check (moved together): it still does
+            # no number: 301 and 303 wait for a check, and the two 높이 2 sit too far apart (230 · 430)
+            self.assertEqual(average, {"높이 1": "값 확인 필요", "높이 2": "위치 확인 필요", "높이 3": "값 확인 필요"})
+
+    def test_dot338_b_confirming_as_shown_moves_no_value_of_another_image(self):
+        """Dot #338 재현 B: B의 210, 이어서 110을 보이는 열 그대로 적용 → 손대지 않은 A의 100은 높이 1 그대로 승인되고
+        높이 3 평균은 확인한 110뿐."""
+        with tempfile.TemporaryDirectory() as d:
+            d = Path(d)
+            results = [result(picture(d / "A.png", 40), [(100, "nm", 500, 90), (200, "nm", 500, 440)]),
+                       result(picture(d / "B.png", 60), [(110, "nm", 500, 90), (210, "nm", 500, 490, True),
+                                                          (310, "nm", 500, 840)])]
+            done, seen, _ = self.real_window(results, [(1, "210", None, False), (1, "110", None, False)])
+            self.assertEqual(seen[0], {"100": ("높이 1", "정상"), "200": ("높이 2", "정상")})
+            self.assertEqual((seen[1]["110"], seen[1]["310"][0]), (("높이 3", "정상"), "높이 2"))
+            rows, average, approved = self.saved(done, d / "측정.xlsx")
+            self.assertEqual(rows["A.png"], {"높이 1": 100, "높이 2": 200})
+            self.assertEqual(rows["B.png"]["높이 3"], 110)
+            self.assertEqual(average["높이 3"], 110)          # not 105 = (100 + 110) / 2
+            self.assertLessEqual({"100", "200", "110"}, approved)
+
+    def test_dot338_a_kept_column_is_not_a_confirmation(self):
+        """프로그램이 지켜 준 열은 사용자의 확정이 아님: 저장 때 확인 필요가 되던 값(치수가 함께 이동)과 열이 바뀌어 확인 필요가
+        된 값은, 이어서 다른 값의 열을 골라도 확인 필요 그대로 — 그 값을 직접 확인해야 풀림."""
+        with tempfile.TemporaryDirectory() as d:
+            d = Path(d)
+            results = [result(picture(d / "A.png", 40), [(101, "nm", 500, 280), (102, "nm", 500, 430)]),
+                       result(picture(d / "B.png", 60), [(301, "nm", 500, 80), (302, "nm", 500, 230, True),
+                                                          (303, "nm", 500, 280)])]
+            steps = [(1, "302", None, False), (1, "302", "새 열로 보내기", False)]
+            done, seen, _ = self.real_window(results, steps)
+            self.assertEqual((seen[1]["301"], seen[1]["303"][1]), (("높이 1", "확인 필요"), "확인 필요"), seen)
+            self.assertFalse({"301", "303"} & self.approved(done, d / "측정.xlsx"))
+            done, seen, _ = self.real_window(results, [*steps, (1, "301", None, False)])
+            self.assertEqual(seen[1]["301"], ("높이 1", "정상"))
+            self.assertIn("301", self.approved(done, d / "측정2.xlsx"))
+
+    def test_the_save_rule_places_the_rest_beside_a_chosen_value(self):
+        """#284의 저장 규칙 자체(화면이 열을 지켜 주는 것과 별개): 함께 이동한 이미지에서 한 값의 열을 정하면 나머지도 제 열."""
+        from measurement_ocr_v2 import column_choices, excel_columns
+        with tempfile.TemporaryDirectory() as d:
+            d = Path(d)
+            results = [result(picture(d / f"{n}.png", 40), [(101, "nm", 500, y), (201, "nm", 500, y + 280)])
+                       for n, y in (("A", 200), ("B", 300))]
+            choices, current = column_choices(results, None, 1, 0)
+            results[1].detections[0].user_column = next(key for key, label in choices if label == current)
+            self.assertEqual([excel_columns(results)[(1, j)] for j in (0, 1)], ["높이 1", "높이 2"])
+
 
 class SharedCopy286(unittest.TestCase):
     """쥬드님 #286: 공유받은 사람이 두 장 겹쳐 비교를 열 때 ‘[Errno 2] No such file or directory’. 배포 파일만 다른 폴더에
