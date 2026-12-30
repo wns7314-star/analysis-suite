@@ -1015,6 +1015,21 @@ MUTATIONS = [
     ("모호한 이동을 묻지 않음 (작업방 #357)", "modules/ocr/measurement_ocr_v2.py",
      "                ask = moved_review and plan.contested\n", "                ask = False\n",
      ["test_pc_bugfixes.SureMove357.test_an_unsure_move_is_asked"]),
+    ("값을 끈 이미지의 이동을 정상으로 강제 승인 (Dot #364)", "modules/ocr/measurement_ocr_v2.py",
+     "                    plan.contested = True\n", "                    pass\n",
+     ["test_pc_bugfixes.SureMove357.test_dot364_a_value_switched_off_leaves_no_other_value_approved_elsewhere"]),
+    ("처음부터 빠진 값이 있어도 정상 승인 (Dot #364)", "modules/ocr/measurement_ocr_v2.py",
+     "                if not complete or group in unsure_kinds", "                if group in unsure_kinds",
+     ["test_pc_bugfixes.SureMove357.test_dot364_a_value_never_read_is_the_same"]),
+    ("사용 안 함 값의 자리를 보지 않음 (Dot #364)", "modules/ocr/measurement_ocr_v2.py",
+     "    if not off and not gone:\n        return True\n", "    if True:\n        return True\n",
+     ["test_pc_bugfixes.SureMove357.test_dot364_values_missing_in_the_first_image_or_in_both"]),
+    ("사용자가 정한 열과 어긋난 이동도 정상 승인 (Dot #364)", "modules/ocr/measurement_ocr_v2.py",
+     "                plans[group].contested = True      #", "                pass      #",
+     ["test_pc_bugfixes.SureMove357.test_dot364_a_column_the_user_chose_against_the_move"]),
+    ("모호한 이동이 연 열을 뒤 이미지의 근거로 씀 (Dot #364)", "modules/ocr/measurement_ocr_v2.py",
+     "                        unsure_kinds.add(group)\n", "                        pass\n",
+     ["test_pc_bugfixes.SureMove357.test_dot364_values_missing_in_the_first_image_or_in_both"]),
 ]
 
 

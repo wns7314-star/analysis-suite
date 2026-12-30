@@ -1430,6 +1430,170 @@ class SureMove357(unittest.TestCase):
                     states, _ = self.placed(Path(d), points, first)
                     self.assertEqual({s for _c, s in states}, {"확인 필요"}, states)
 
+    # Dot #364: B moved by about (+100, -40); its 110 and 210 alone fit A's 높이 2 · 3 better than their own columns
+    A364 = [(100, "nm", 500, 392), (200, "nm", 500, 520), (300, "nm", 500, 707)]
+    B364 = [(110, "nm", 600, 326), (210, "nm", 600, 506), (310, "nm", 600, 680)]
+    SURE = {"110": ("높이 1", "정상"), "210": ("높이 2", "정상"), "310": ("높이 3", "정상")}
+
+    def pair364(self, d, first=None, second=None):
+        return [result(picture(d / "A.png", 40), first or self.A364), result(picture(d / "B.png", 60), second or self.B364)]
+
+    def through_the_app(self, results, switch, out):
+        """The real tool: [후보·값 검토] → each (image, value) of switch: [값 사용 전환] → [검토 완료] → [Excel 저장] →
+        the review opened again.  Returns what the list shows per image {value: (Excel 열, 상태)} after each switch,
+        at the end and opened again, the question before the save ('' when none) and the reviewed results."""
+        import tkinter as tk
+        from tkinter import ttk
+        from unittest import mock
+        import display_measurement_automator_v2 as ui
+
+        def press(widget, text):
+            for child in widget.winfo_children():
+                if isinstance(child, ttk.Button) and child["text"] == text:
+                    child.invoke()
+                    return True
+                if press(child, text):
+                    return True
+            return False
+
+        root = tk.Tk()
+        root.geometry("1320x850")
+        try:
+            page = tk.Frame(root)
+            page.grid(sticky="nsew")
+            app = ui.MeasurementAutomatorApp(page, output_dir=out.parent)
+            app.results = results
+
+            def listed():
+                review, seen = app.review_page, []
+                for i, r in enumerate(review.results):
+                    review.image_tree.selection_set(str(i))
+                    root.update()
+                    seen.append({x.value_text: (review.detection_tree.set(str(n), "excel"),
+                                                review.detection_tree.set(str(n), "status"))
+                                 for n, x in enumerate(r.detections) if x.included})
+                return seen
+
+            app._review()
+            root.update()
+            steps = [listed()]
+            for i, value in switch:
+                review = app.review_page
+                review.image_tree.selection_set(str(i))
+                root.update()
+                review.detection_tree.selection_set(
+                    str(next(n for n, x in enumerate(review.results[i].detections) if x.value_text == value)))
+                root.update()
+                self.assertTrue(press(review.window, "값 사용 전환"))
+                steps.append(listed())
+            self.assertTrue(press(app.review_page.window, "검토 완료"))
+            with mock.patch.object(ui.messagebox, "askyesno", side_effect=lambda title, *_a, **_k: title != "저장 완료") as ask, \
+                    mock.patch.object(ui.filedialog, "asksaveasfilename", return_value=str(out)):
+                app.export_button.configure(state="normal")
+                app.export_button.invoke()
+            asked = next((c.args[1] for c in ask.call_args_list if c.args[0] == "확인 필요 값 존재"), "")
+            app._review()
+            root.update()
+            self.assertEqual(listed(), steps[-1])          # opened again after the save: the same columns and states
+            return steps, asked, app.results
+        finally:
+            root.destroy()
+
+    saved, approved = OthersKept336.saved, OthersKept336.approved
+
+    def test_dot364_a_value_switched_off_leaves_no_other_value_approved_elsewhere(self):
+        """Dot #364: B의 310만 사용 제외 → 110·210이 높이 2·3에 정상으로 승인되지 않음 (수정 전: 저장 경고 없이 평균 155·255).
+        다시 켜면 모두 제 열에 정상."""
+        from measurement_ocr_v2 import file_sha256
+        with tempfile.TemporaryDirectory() as d:
+            d = Path(d)
+            pair = self.pair364(d)
+            before = [file_sha256(r.path) for r in pair]
+            steps, asked, done = self.through_the_app(pair, [(1, "310")], d / "끔.xlsx")
+            self.assertEqual(steps[0][1], self.SURE)
+            self.assertEqual({s for _c, s in steps[1][1].values()}, {"확인 필요"}, steps[1])
+            self.assertIn("확인 필요 값이 2개", asked)
+            _, average, approved = self.saved(done, d / "끔2.xlsx")
+            self.assertEqual(approved, {"100", "200", "300"})
+            self.assertEqual(average, {"높이 1": 100, "높이 2": "값 확인 필요", "높이 3": "값 확인 필요"})
+            self.assertEqual(self.saved_file(d / "끔.xlsx"), self.saved_file(d / "끔2.xlsx"))
+
+            steps, asked, done = self.through_the_app(self.pair364(d), [(1, "310"), (1, "310")], d / "켬.xlsx")
+            self.assertEqual((steps[2][1], asked), (self.SURE, ""))
+            _, average, _ = self.saved(done, d / "켬2.xlsx")
+            self.assertEqual(average, {"높이 1": 105, "높이 2": 205, "높이 3": 305})
+            self.assertEqual([file_sha256(r.path) for r in pair], before)
+
+    @staticmethod
+    def saved_file(out):
+        """What the Excel written by the tool's own button says: (rows, states)."""
+        _, rows, states = sheet_rows(out)
+        return ([{k: v for k, v in r.items() if str(k).startswith("높이 ")} for r in rows.values()],
+                [(s["수치"], s["상태"]) for s in states])
+
+    def test_dot364_a_value_never_read_is_the_same(self):
+        """처음부터 310이 읽히지 않아 값이 둘뿐인 B도 같음."""
+        with tempfile.TemporaryDirectory() as d:
+            d = Path(d)
+            steps, asked, done = self.through_the_app(self.pair364(d, second=self.B364[:2]), [], d / "누락.xlsx")
+            self.assertEqual({s for _c, s in steps[0][1].values()}, {"확인 필요"}, steps)
+            self.assertIn("확인 필요 값이 2개", asked)
+            _, average, approved = self.saved(done, d / "누락2.xlsx")
+            self.assertEqual(approved, {"100", "200", "300"})
+            self.assertEqual(average, {"높이 1": 100, "높이 2": "값 확인 필요", "높이 3": "값 확인 필요"})
+
+    def test_dot364_values_missing_in_the_first_image_or_in_both(self):
+        """기준 이미지에서 빠졌거나, 두 이미지에서 서로 다른 값을 꺼서 개수만 같아진 경우도 정상으로 승인하지 않음.
+        뒤 이미지도 모호한 이동이 새로 연 열을 근거로 삼지 않음."""
+        from measurement_ocr_v2 import excel_states, switch_use
+        wait = {"확인 필요"}
+
+        def states(results, i):
+            return {s for (n, _j), (c, s) in excel_states(results).items() if n == i and c}
+
+        with tempfile.TemporaryDirectory() as d:
+            d = Path(d)
+            pair = self.pair364(d)
+            switch_use(pair[0], pair[0].detections[0])
+            switch_use(pair[1], pair[1].detections[2])
+            self.assertEqual(states(pair, 1), wait)                       # 200 · 300 against 110 · 210
+            switch_use(pair[1], pair[1].detections[2])
+            switch_use(pair[1], pair[1].detections[0])
+            self.assertEqual(states(pair, 1), {"정상"})                    # the same place switched off in both: sure
+            # the first image has no 300 (of 200 · 400 · 650): the second opens a column, the third fits all three
+            short = self.pair364(d, self.A[1:], [(110, "nm", 570, 245), (210, "nm", 570, 445), (310, "nm", 570, 695)])
+            third = result(picture(d / "C.png", 80), [(120, "nm", 575, 250), (220, "nm", 575, 450), (320, "nm", 575, 700)])
+            shown = excel_states([*short, third])
+            self.assertEqual({s for (i, _j), (c, s) in shown.items() if i and c in ("높이 1", "높이 2")}, wait, shown)
+            self.assertEqual(states([*short, third], 2), wait)
+
+    def test_dot364_a_column_the_user_chose_against_the_move(self):
+        """사용자가 110을 높이 3으로 정하면 남은 210·310은 그 이동과 어긋나므로 높이 1·2에 정상으로 승인되지 않음."""
+        from measurement_ocr_v2 import column_choices, excel_states
+        with tempfile.TemporaryDirectory() as d:
+            pair = self.pair364(Path(d), [(100 * k, "nm", 500, 200 * k) for k in (1, 2, 3)],
+                                [(100 * k + 10, "nm", 570, 200 * k + 45) for k in (1, 2, 3)])
+            self.assertEqual({s for _c, s in excel_states(pair).values()}, {"정상"})
+            choices, _ = column_choices(pair, None, 1, 0)
+            pair[1].detections[0].user_column = next(key for key, label in choices if label == "높이 3")
+            states = excel_states(pair)
+            self.assertEqual(states[(1, 0)], ("높이 3", "정상"))
+            self.assertEqual({states[(1, j)][1] for j in (1, 2)}, {"확인 필요"}, states)
+
+    def test_dot364_a_stray_reading_switched_off_does_not_spoil_a_sure_move(self):
+        """대조: 잘못 읽힌 값을 끄고 나면 완전하고 유일한 이동은 그대로 정상 + 메모."""
+        from measurement_ocr_v2 import excel_states, switch_use
+        moved, stray = [(110, "nm", 570, 245), (210, "nm", 570, 445), (310, "nm", 570, 695)], (999, "nm", 200, 850)
+        with tempfile.TemporaryDirectory() as d:
+            for first, second in ((self.A, [*moved, stray]), ([*self.A, stray], moved), ([*self.A, stray], [*moved, stray])):
+                pair = self.pair364(Path(d), first, second)
+                for r in pair:
+                    for x in r.detections:
+                        if x.value_text == "999":
+                            switch_use(r, x)
+                states = excel_states(pair)
+                self.assertEqual([states[(1, j)] for j in range(3)], list(self.SURE.values()))
+
 
 class CutReadings354(unittest.TestCase):
     """작업방 #354 (쥬드님): 신뢰도 1.00·0.99인 값이 ‘확인 필요’.  원인: 큰 사진을 나눠 읽는 타일의 경계에 앞이 잘린 조각(‘228.65’의
