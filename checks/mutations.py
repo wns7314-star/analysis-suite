@@ -1010,10 +1010,10 @@ MUTATIONS = [
      "for _b2, other, _a in same_line) < 2:", "for _b2, other, _a in same_line) < 1:",
      ["test_pc_bugfixes.CutReadings354.test_a_reading_that_really_differs_is_still_asked"]),
     ("확실한 이동도 모두 확인 필요 (작업방 #357)", "modules/ocr/measurement_ocr_v2.py",
-     "                ask = moved_review and plan.contested\n", "                ask = moved_review\n",
+     "        ask = moved_review and plan.contested\n", "        ask = moved_review\n",
      ["test_pc_bugfixes.SureMove357.test_a_sure_move_is_normal_with_a_note_and_in_the_average"]),
     ("모호한 이동을 묻지 않음 (작업방 #357)", "modules/ocr/measurement_ocr_v2.py",
-     "                ask = moved_review and plan.contested\n", "                ask = False\n",
+     "        ask = moved_review and plan.contested\n", "        ask = False\n",
      ["test_pc_bugfixes.SureMove357.test_an_unsure_move_is_asked"]),
     ("값을 끈 이미지의 이동을 정상으로 강제 승인 (Dot #364)", "modules/ocr/measurement_ocr_v2.py",
      "                    plan.contested = True\n", "                    pass\n",
@@ -1030,6 +1030,15 @@ MUTATIONS = [
     ("모호한 이동이 연 열을 뒤 이미지의 근거로 씀 (Dot #364)", "modules/ocr/measurement_ocr_v2.py",
      "                        unsure_kinds.add(group)\n", "                        pass\n",
      ["test_pc_bugfixes.SureMove357.test_dot364_values_missing_in_the_first_image_or_in_both"]),
+    ("뒤 이미지를 본 뒤 앞 이미지의 이동을 다시 확인하지 않음 (Dot #366)", "modules/ocr/measurement_ocr_v2.py",
+     "            plan.contested = True\n        ask =", "            pass\n        ask =",
+     ["test_pc_bugfixes.SureMove357.test_dot366_a_later_complete_image_reopens_an_earlier_move"]),
+    ("뒤 이미지가 새로 연 열을 보지 않음 (Dot #366)", "modules/ocr/measurement_ocr_v2.py",
+     "or any(c.key not in judged_on for c in extra_columns if same_group(c, detection))", "or False",
+     ["test_pc_bugfixes.SureMove357.test_dot366_a_later_complete_image_reopens_an_earlier_move"]),
+    ("뒤 이미지의 맞는 열이 없는 값을 보지 않음 (Dot #366)", "modules/ocr/measurement_ocr_v2.py",
+     "                outside.add(group)\n", "                pass\n",
+     ["test_pc_bugfixes.SureMove357.test_dot366_a_later_value_that_fits_no_column_counts_too"]),
 ]
 
 

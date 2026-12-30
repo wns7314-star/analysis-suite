@@ -2391,7 +2391,9 @@ def assign_export_columns(
     """moved_review: a placement that needed a shift is sent for a check unless it is sure — then it is only noted
     (work room #357).  Sure: one matching, order kept, two points or more (place_unnamed), no other reading without
     the shift (contested), and complete: the image has a value for every column of that kind and none besides.  With
-    a value missing or switched off, the ones left can fit the wrong columns better than their own (Dot #364)."""
+    a value missing or switched off, the ones left can fit the wrong columns better than their own (Dot #364).
+    Complete is judged on all the selected images, whatever their order: a place only a later image shows counts as
+    well (Dot #366)."""
     selected = [result for result in results if result.selected and not result.error]
     columns: list[ExportColumn] = []
     template_points = (
@@ -2424,6 +2426,8 @@ def assign_export_columns(
     new_last: set[str] = set()             # columns opened by ‘새 열로 보내기’: numbered after the others
     switched_off: list[ExportColumn] = []  # places of values the user set to 사용 안 함, in the reference frame
     unsure_kinds: set[str] = set()         # kinds with a column opened by a move that is not sure
+    moves: list[tuple[MeasurementDetection, Placement, set[str]]] = []    # moved value, its move, columns it was judged on
+    outside: set[str] = set()              # kinds where some image has a value that fits none of the columns
     for result in selected:
         detections = result.included_detections
         for detection in detections:
@@ -2509,6 +2513,8 @@ def assign_export_columns(
                 plans[group].contested = True      # the values the user placed do not fit this move
         for group, plan in plans.items():
             members = [d for d in unnamed if d.group_key == group]
+            if any(d.detection_id in weak and d.detection_id not in plan.mapping for d in members):
+                outside.add(group)
             off = [d for d in result.detections if not d.included and d.before_ids is not None and d.group_key == group]
             if plan.moved:
                 every = {k for k, c in known.items()
@@ -2542,9 +2548,7 @@ def assign_export_columns(
             detection.column_key = column.key
             used_keys.add(column.key)
             if plan.moved and detection.detection_id in plan.mapping:
-                ask = moved_review and plan.contested
-                mark_for_export(detection, f"치수선 위치가 함께 이동 · 잔차 {plan.residual:.3f} · 순서 "
-                                + ("확인 필요" if ask else "유지 확인"), review=ask)
+                moves.append((detection, plan, set(known)))
 
         for d in result.detections:                # what this image had there counts for the images after it
             if d.included or d.before_ids is None:
@@ -2556,6 +2560,15 @@ def assign_export_columns(
                     key=f"off{len(switched_off) + 1}", display_order=0, x_norm=d.center_normalized[0] - dx,
                     y_norm=d.center_normalized[1] - dy, label="", expected_unit=d.unit, point_name="",
                     group_key=d.group_key, points=[]))
+
+    # Dot #366: a move matched one to one with the columns of the images before it.  When a later image shows a place
+    # that was not among them (a new column, or a value that fits none), the match may be one place off: asked.
+    for detection, plan, judged_on in moves:
+        if detection.group_key in outside or any(c.key not in judged_on for c in extra_columns if same_group(c, detection)):
+            plan.contested = True
+        ask = moved_review and plan.contested
+        mark_for_export(detection, f"치수선 위치가 함께 이동 · 잔차 {plan.residual:.3f} · 순서 "
+                        + ("확인 필요" if ask else "유지 확인"), review=ask)
 
     columns.extend(extra_columns)
     if template and template.group_order:
