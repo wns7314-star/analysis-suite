@@ -2247,6 +2247,7 @@ class Placement:
     moved: bool = False
     problem: str = ""
     displaced: set = field(default_factory=set)   # left out by the shift, yet sitting on a column where it stands
+    certain: bool = False      # a move with one explanation only: no check asked for (work room #354)
 
 
 UNASSIGNED = "열 미배정 값"
@@ -2298,7 +2299,10 @@ def place_unnamed(detections: Sequence[MeasurementDetection], columns: Sequence[
       - no other shift places as many points as well with a different matching (uniqueness), and
       - a shift beyond the tolerance rests on at least two placed points.
     Otherwise the points are placed as the best try but marked for a check (problem), so the columns' averages
-    are held."""
+    are held.
+
+    A move is certain (no check asked for) when, beyond that, no other matching at all places as many points and
+    no point stands, without a move, on another column than the one the shift gives it."""
     out = Placement()
     if not detections or not columns:
         return out
@@ -2353,6 +2357,9 @@ def place_unnamed(detections: Sequence[MeasurementDetection], columns: Sequence[
     if out.moved:
         still, _ = try_shift(0.0, 0.0)
         out.displaced = {k for k in still if k not in mapping}
+        others = any(t[0] == n and {k: c.key for k, c in t[3].items()} != signature for t in tried)
+        in_place = any(signature.get(k) != c.key for k, c in still.items())
+        out.certain = n >= 2 and not (others or in_place or order_broken)
     if not out.moved:
         # Points sitting where they were (no shift) are not made doubtful by a placement that needs a real move —
         # an image with one value fewer always fits one column further down as well.  Two placements that are
@@ -2373,8 +2380,9 @@ def assign_export_columns(
     *,
     moved_review: bool = True,
 ) -> list[ExportColumn]:
-    """moved_review: a placement that needed a shift is also sent for a check — the rule of every tool (the
-    measurement reader and the comparison tool alike)."""
+    """moved_review: a placement that needed a shift is also sent for a check unless the shift is certain
+    (Placement.certain; then only a note) — the rule of every tool (the measurement reader and the comparison tool
+    alike)."""
     selected = [result for result in results if result.selected and not result.error]
     columns: list[ExportColumn] = []
     template_points = (
@@ -2504,8 +2512,10 @@ def assign_export_columns(
             detection.column_key = column.key
             used_keys.add(column.key)
             if plan.moved and detection.detection_id in plan.mapping:
-                mark_for_export(detection, f"치수선 위치가 함께 이동 · 잔차 {plan.residual:.3f} · 순서 "
-                                + ("확인 필요" if moved_review else "유지 확인"), review=moved_review)
+                check = moved_review and not plan.certain
+                mark_for_export(detection, ("" if check else "위치 이동(자동 맞춤) · ")
+                                + f"치수선 위치가 함께 이동 · 잔차 {plan.residual:.3f} · 순서 "
+                                + ("확인 필요" if check else "유지 확인"), review=check)
 
     columns.extend(extra_columns)
     if template and template.group_order:
