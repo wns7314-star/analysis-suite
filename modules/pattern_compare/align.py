@@ -1,0 +1,468 @@
+"""현미경 정상·불량 비교 1단계: 위치 맞춤만 한다 (작업방 #398).  차이 검출은 여기에 없다.
+
+광학 현미경 평면 사진, 같은 촬영 조건·같은 배율, 같은 무늬가 반복되는 다른 위치 (작업방 #396).
+정상 A 위에 불량 B를 놓는 변환 하나(이동 + 작은 회전 + 배율 확인)를 구하고, 그 결과를 믿을 수 있는지 따로 확인한다.
+
+  - 사진 전체에 변환 하나만 쓴다.  일부 무늬만 밀린 곳을 따라가 맞추지 않는다: 그것이 찾으려는 차이다.
+  - 한 칸 옆에 맞아도 정상 사진끼리 똑같은 칸이면 같은 자리로 본다.  다른 칸이면 B가 어느 쪽인지
+    다른 부분에서 뚜렷이 갈려야 하고, 갈리지 않으면 '확인 필요'다.
+  - '맞음'은 위치가 맞았다는 뜻일 뿐, 차이가 없다는 뜻이 아니다.
+
+변환 matrix(2×3)는 B의 원본 픽셀 → A의 원본 픽셀.  원본 사진은 읽기만 한다.
+"""
+from __future__ import annotations
+
+import math
+from dataclasses import dataclass, field
+
+import numpy as np
+
+OK, CHECK, FAIL = '맞음', '확인 필요', '비교 못 함'
+
+MAX_ANGLE = 5.0          # 도: '작은 회전'으로 찾는 범위
+SEARCH_SIDE = 1024       # 위치 후보를 찾을 때의 긴 변
+REFINE_SIDE = 2048       # 마지막 맞춤의 긴 변
+MIN_OVERLAP = 0.30       # 후보로 볼 최소 겹침 (B 면적 대비)
+SCALE_LIMIT = 0.01       # 배율이 이보다 다르면 같은 배율이 아님
+ERROR_LIMIT = 0.7        # 원본 px: 서로 다른 부분으로 따로 맞춘 두 결과의 차이
+BAD_TILE = 0.12          # 칸 안 무늬 중 A로 설명되지 않는 비율
+BAD_SHARE = 0.40         # 어긋난 칸이 이보다 많으면 위치(또는 층 전체)를 의심
+LOST_SHARE = 0.75        # 이보다 많으면 같은 무늬가 아님
+EVEN_GAP = 0.012         # 칸들의 가운데값: 사진 전체에 고르게 남는 어긋남 (층 전체 밀림)
+BLUR_RATIO = 0.75        # 잔무늬 세기의 비율이 이보다 작으면 초점이 다름
+TILES = (6, 8)
+
+
+@dataclass
+class Alignment:
+    status: str
+    reasons: list = field(default_factory=list)
+    matrix: np.ndarray | None = None     # B px → A px
+    angle: float | None = None           # 도
+    scale: float | None = None
+    error_px: float | None = None        # 독립된 두 부분이 말하는 위치의 최대 차이
+    coverage: float = 0.0                # B 가운데 A와 비교할 수 있는 면적
+    bad_share: float | None = None
+    typical_gap: float | None = None     # 칸별 설명 안 되는 비율의 가운데값
+    tiles: np.ndarray | None = None      # 칸별 설명 안 되는 비율 (nan = 겹치지 않거나 무늬 없음)
+    sharpness: float | None = None       # B 잔무늬 / A 잔무늬
+    same_places: int = 0                 # 정상 사진에서 똑같은 것으로 확인된 다른 후보 수
+    manual: bool = False
+
+    def hold(self, reason, status=CHECK):
+        self.reasons.append(reason)
+        if status == FAIL or self.status == OK:
+            self.status = status
+
+
+# --------------------------------------------------------------------------- 준비
+def as_array(image):
+    """H×W×C float32.  회색·RGB·PIL 모두 받는다."""
+    a = np.asarray(image)
+    if a.ndim == 2:
+        a = a[..., None]
+    return a[..., :3].astype(np.float32)
+
+
+def _resize(a, k):
+    import cv2
+    if k >= 1:
+        return a.copy()
+    size = (max(16, round(a.shape[1] * k)), max(16, round(a.shape[0] * k)))
+    return _3d(cv2.resize(a, size, interpolation=cv2.INTER_AREA))
+
+
+def _3d(a):
+    return a[..., None] if a.ndim == 2 else a
+
+
+def _valid(shape, exclude, k=1.0):
+    m = np.ones(shape[:2], np.float32)
+    for x0, y0, x1, y1 in exclude or ():
+        m[max(0, math.floor(y0 * k)):math.ceil(y1 * k), max(0, math.floor(x0 * k)):math.ceil(x1 * k)] = 0
+    return m
+
+
+def _flat(a, m, sigma):
+    """조명처럼 천천히 변하는 밝기를 뺀 무늬 (가려진 곳은 계산에 넣지 않는다)."""
+    import cv2
+    q = max(1, int(sigma / 6))               # 넓은 흐림은 줄인 그림에서 해도 같고 훨씬 빠르다
+    size = (max(8, a.shape[1] // q), max(8, a.shape[0] // q))
+
+    def wide(x):
+        small = cv2.GaussianBlur(cv2.resize(x, size, interpolation=cv2.INTER_AREA), (0, 0), sigma / q)
+        return cv2.resize(small, (a.shape[1], a.shape[0]), interpolation=cv2.INTER_LINEAR)
+    low = _3d(wide(a * m[..., None])) / np.maximum(wide(m), 1e-3)[..., None]
+    return (a - low) * m[..., None]
+
+
+def noise_of(a):
+    """화소 잡음의 표준편차 (채널별)."""
+    import cv2
+    k = np.array([[1, -2, 1], [-2, 4, -2], [1, -2, 1]], np.float32) / 6
+    r = _3d(cv2.filter2D(a, -1, k))[1:-1, 1:-1]
+    return np.array([np.median(np.abs(r[..., c])) / 0.6745 for c in range(r.shape[2])], np.float32)
+
+
+def _warp(a, matrix, size, linear=True):
+    """A를 B의 격자에 그린다: 결과(x) = A(matrix·x)."""
+    import cv2
+    return cv2.warpAffine(a, np.asarray(matrix, np.float64)[:2], size,
+                          flags=(cv2.INTER_LINEAR if linear else cv2.INTER_NEAREST) | cv2.WARP_INVERSE_MAP,
+                          borderMode=cv2.BORDER_CONSTANT, borderValue=0)
+
+
+def _rigid(angle, scale=1.0, at=(0, 0), to=(0, 0)):
+    """at을 to로 보내며 angle(도)만큼 돌리는 3×3."""
+    t = math.radians(angle)
+    c, s = scale * math.cos(t), scale * math.sin(t)
+    return np.array([[c, -s, to[0] - c * at[0] + s * at[1]], [s, c, to[1] - s * at[0] - c * at[1]], [0, 0, 1.0]])
+
+
+def _move(dx, dy):
+    return np.array([[1, 0, dx], [0, 1, dy], [0, 0, 1.0]])
+
+
+def _rescale(matrix, k):
+    """축소 배율 k에서 구한 변환을 원본 px로 (화소 중심 기준)."""
+    s = np.array([[k, 0, (k - 1) / 2], [0, k, (k - 1) / 2], [0, 0, 1.0]])
+    return np.linalg.inv(s) @ matrix @ s
+
+
+def _at_scale(matrix, k):
+    return _rescale(matrix, 1 / k)
+
+
+# --------------------------------------------------------------------------- 후보 찾기
+def _spectrum(f):
+    import cv2
+    n = 1024
+    h, w = min(n, f.shape[0]), min(n, f.shape[1])
+    y, x = (f.shape[0] - h) // 2, (f.shape[1] - w) // 2
+    win = np.outer(np.hanning(h), np.hanning(w)).astype(np.float32)[..., None]
+    p = np.sqrt((np.abs(np.fft.fft2(f[y:y + h, x:x + w] * win, (n, n), axes=(0, 1))) ** 2).sum(2))
+    p = np.fft.fftshift(p).astype(np.float32)
+    polar = cv2.warpPolar(np.sqrt(p), (n // 2, 7200), (n / 2, n / 2), n / 2, cv2.INTER_LINEAR)   # 0.05도 간격
+    polar = polar[:3600] + polar[3600:]
+    polar = polar[:, 6:] - cv2.GaussianBlur(polar[:, 6:], (0, 0), 25)
+    return polar / (np.linalg.norm(polar) + 1e-9)
+
+
+def _angles(fa, fb):
+    """B→A 회전 후보: 주파수 무늬는 이동과 상관없으므로 각도만 따로 잰다."""
+    pa, pb = _spectrum(fa), _spectrum(fb)
+    steps = np.arange(-round(MAX_ANGLE / .05), round(MAX_ANGLE / .05) + 1)
+    score = np.array([float((np.roll(pb, s, 0) * pa).sum()) for s in steps])
+    best = int(np.argmax(score))
+    return steps[best] * .05, best in (0, len(steps) - 1)
+
+
+def _ncc(fa, ma, fb, mb):
+    """겹친 부분만으로 계산한 상관: [dy, dx] = B를 (dx, dy)만큼 옮겨 A에 놓았을 때."""
+    from scipy import fft
+    h, w = fa.shape[0] + fb.shape[0], fa.shape[1] + fb.shape[1]
+    size = (fft.next_fast_len(h, True), fft.next_fast_len(w, True))
+
+    def F(x):
+        return fft.rfft2(x, size, workers=4)
+
+    def corr(p, q):
+        return fft.irfft2(p * np.conj(q), size, workers=4)
+    Fma, Fmb = F(ma), F(mb)
+    cross = sum(corr(F(fa[..., c]), F(fb[..., c])) for c in range(fa.shape[2]))
+    ea = corr(F((fa ** 2).sum(2)), Fmb)
+    eb = corr(Fma, F((fb ** 2).sum(2)))
+    n = corr(Fma, Fmb)
+    good = n > MIN_OVERLAP * min(ma.sum(), mb.sum())
+    return np.where(good, cross / np.sqrt(np.maximum(ea * eb, 1e-6)), -1).astype(np.float32), n
+
+
+def _peaks(score, overlap, margin=0.5, limit=600):
+    import cv2
+    top = float(score.max())
+    if top <= 0:
+        return []
+    local = score >= cv2.dilate(score, np.ones((5, 5), np.uint8))
+    ys, xs = np.nonzero(local & (score > max(.1, top - margin)))
+    order = np.argsort(-score[ys, xs])[:limit]
+    H, W = score.shape
+    return [(float(score[ys[i], xs[i]]), int(xs[i] - W if xs[i] > W // 2 else xs[i]),
+             int(ys[i] - H if ys[i] > H // 2 else ys[i]), float(overlap[ys[i], xs[i]])) for i in order]
+
+
+# --------------------------------------------------------------------------- 마지막 맞춤
+def _fit(fa, ma, fb, mb, matrix, sigma, steps=8, part=None, free=4, most=120_000):
+    """강건 가우스–뉴턴: 어긋난 곳(결함·밀린 층)은 무게를 낮춰 맞춤을 끌고 가지 못하게 한다.
+    free=2 이동만, 4 이동·회전·배율.  (matrix, 조건수)"""
+    import cv2
+    h, w = fb.shape[:2]
+    if part is not None:
+        mb = mb * part
+    y, x = np.mgrid[0:h, 0:w].astype(np.float32)
+    r0 = max(h, w) / 2
+    u, v = (x - (w - 1) / 2) / r0, (y - (h - 1) / 2) / r0
+    centre = _move((w - 1) / 2, (h - 1) / 2)
+    cond = math.inf
+    for step in range(steps):
+        aw = _3d(_warp(fa, matrix, (w, h)))
+        m = cv2.erode(((_warp(ma, matrix, (w, h)) > .99) & (mb > .5)).astype(np.uint8), np.ones((3, 3), np.uint8)) > 0
+        if m.sum() < 400:
+            return matrix, math.inf
+        gx = np.stack([cv2.Sobel(aw[..., c], cv2.CV_32F, 1, 0, scale=1 / 8) for c in range(aw.shape[2])], 2)
+        gy = np.stack([cv2.Sobel(aw[..., c], cv2.CV_32F, 0, 1, scale=1 / 8) for c in range(aw.shape[2])], 2)
+        at = np.flatnonzero(m)
+        at = at[::max(1, len(at) // most) | 1]                   # 홀수 간격: 세로줄 하나만 골라지지 않게
+        A, B, X, Y = (z.reshape(-1, z.shape[2])[at] for z in (aw, fb, gx, gy))
+        gain = float((A * B).sum() / max((A * A).sum(), 1e-6))
+        res = B - gain * A
+        spread = max(float(np.median(np.abs(res))) / .6745, sigma)
+        cut = 4 * spread + .25 * gain * np.sqrt(X * X + Y * Y)      # 윤곽에서는 1 px 안쪽 어긋남이 큰 차이로 보인다
+        weight = np.maximum(0, 1 - (res / cut) ** 2) ** 2
+        X, Y = X * gain, Y * gain
+        cols = [X, Y]
+        if free == 4:
+            U, V = u.ravel()[at][:, None], v.ravel()[at][:, None]
+            cols += [(-X * V + Y * U), (X * U + Y * V)]
+        n = len(cols)
+        N = np.array([[float((weight * cols[i] * cols[j]).sum()) for j in range(n)] for i in range(n)])
+        g = np.array([float((weight * c * res).sum()) for c in cols])
+        e = np.linalg.eigvalsh(N[:2, :2])
+        cond = e[1] / max(e[0], 1e-9)
+        d = np.linalg.lstsq(N, g, rcond=1e-5)[0]
+        d[:2] = np.clip(d[:2], -3, 3)
+        if free == 4:
+            d[2:] = np.clip(d[2:], -.02 * r0, .02 * r0)
+            delta = centre @ np.array([[1 + d[3] / r0, -d[2] / r0, d[0]], [d[2] / r0, 1 + d[3] / r0, d[1]], [0, 0, 1]]) \
+                @ np.linalg.inv(centre)
+        else:
+            delta = _move(d[0], d[1])
+        matrix = matrix @ delta
+        if np.abs(d).max() < .01:
+            break
+    return matrix, cond
+
+
+def _corners(size):
+    w, h = size
+    return np.array([[0, 0, 1], [w - 1, 0, 1], [0, h - 1, 1], [w - 1, h - 1, 1]], float).T
+
+
+def apart(m1, m2, size):
+    """두 변환이 B 네 모서리에서 말하는 위치의 최대 차이 (A px)."""
+    return float(np.linalg.norm(((m1 - m2) @ _corners(size))[:2], axis=0).max())
+
+
+def _versus(fa, ma, fb, mb, t0, t1, sigma):
+    """A에서 두 후보 자리가 서로 다른 곳만 골라 B가 어느 쪽인지 본다.
+    'same' 정상끼리 같은 자리 / 'first' / 'second' / 'unclear'"""
+    import cv2
+    h, w = fb.shape[:2]
+    m = (_warp(ma, t0, (w, h)) > .99) & (_warp(ma, t1, (w, h)) > .99) & (mb > .5)
+    m = cv2.erode(m.astype(np.uint8), np.ones((5, 5), np.uint8)) > 0
+    if m.sum() < 400:
+        return 'same'
+    # A(t1)를 A(t0)에 꼭 맞춘 뒤 비교: 1 px 안쪽 반올림 차이는 다른 칸이라는 증거가 아니다
+    a0 = _3d(_warp(fa, t0, (w, h)))
+    t1, _ = _fit(fa, ma, a0, m.astype(np.float32), t1, sigma, 6, free=2)
+    a1 = _3d(_warp(fa, t1, (w, h)))
+
+    def smooth(d):
+        return np.sqrt((_3d(cv2.GaussianBlur(d, (0, 0), 1.0)) ** 2).sum(2))
+    gap = smooth(a0 - a1)
+    contrast = float(np.sqrt((a0[m] ** 2).sum(1).mean()))
+    edge = np.sqrt(sum(cv2.Sobel(a0[..., c], cv2.CV_32F, 1, 0, scale=1 / 8) ** 2
+                       + cv2.Sobel(a0[..., c], cv2.CV_32F, 0, 1, scale=1 / 8) ** 2 for c in range(a0.shape[2])))
+    differ = m & (gap > np.maximum(3 * sigma, .12 * contrast) + .5 * cv2.GaussianBlur(edge, (0, 0), 1))
+    differ = cv2.morphologyEx(differ.astype(np.uint8), cv2.MORPH_OPEN, np.ones((2, 2), np.uint8))
+    if differ.sum() < 6:
+        return 'same'
+    e0, e1 = smooth(fb - a0), smooth(fb - a1)
+    count, label = cv2.connectedComponents(cv2.dilate(differ, np.ones((3, 3), np.uint8)))
+    label = label[differ > 0]
+    s0 = np.bincount(label, e0[differ > 0], count)[1:]
+    s1 = np.bincount(label, e1[differ > 0], count)[1:]
+    size = np.bincount(label, minlength=count)[1:]
+    keep = size >= max(3, .1 * size.max())
+    votes = np.where(s0 < .6 * s1, 1, np.where(s1 < .6 * s0, -1, 0))[keep]
+    first, second, n = int((votes > 0).sum()), int((votes < 0).sum()), len(votes)
+    if first >= .7 * n and first > 3 * second:
+        return 'first'
+    if second >= .7 * n and second > 3 * first:
+        return 'second'
+    return 'unclear'
+
+
+# --------------------------------------------------------------------------- 전체
+def from_points(points_a, points_b):
+    """사용자가 찍은 같은 자리 2~3점 → 이동·회전 (배율은 1로 둔다)."""
+    a, b = np.asarray(points_a, float), np.asarray(points_b, float)
+    if a.shape != b.shape or a.ndim != 2 or a.shape[1] != 2 or len(a) < 2:
+        raise ValueError('정상·불량 사진에서 같은 자리를 2곳 이상 차례로 찍어 주세요.')
+    ca, cb = a.mean(0), b.mean(0)
+    p, q = a - ca, b - cb
+    if min(np.linalg.norm(p, axis=1).max(), np.linalg.norm(q, axis=1).max()) < 5:
+        raise ValueError('찍은 점이 너무 가깝습니다. 서로 떨어진 곳을 찍어 주세요.')
+    angle = math.degrees(math.atan2((q[:, 0] * p[:, 1] - q[:, 1] * p[:, 0]).sum(), (q * p).sum()))
+    return _rigid(angle, 1.0, cb, ca)
+
+
+def align(a, b, exclude_a=(), exclude_b=(), points=None):
+    """정상 A 위에 B를 놓는다.  exclude_*: 스케일바·글자처럼 사진에 찍힌 표시의 (x0, y0, x1, y1).
+    points=(A점들, B점들): 자동으로 못 맞춘 사진에서 사용자가 찍은 같은 자리.  확인 절차는 자동과 같다."""
+    import cv2
+    a, b = as_array(a), as_array(b)
+    if a.shape[2] != b.shape[2]:
+        a, b = a.mean(2, keepdims=True), b.mean(2, keepdims=True)
+    out = Alignment(OK, manual=points is not None)
+    hb, wb = b.shape[:2]
+    if min(a.shape[:2] + b.shape[:2]) < 64:
+        out.hold('사진이 너무 작습니다', FAIL)
+        return out
+    longest = max(a.shape[:2] + b.shape[:2])
+
+    # 1. 작은 그림에서 각도와 위치 후보
+    k = min(1.0, SEARCH_SIDE / longest)
+    sa, sb = _resize(a, k), _resize(b, k)
+    ma, mb = _valid(sa.shape, exclude_a, k), _valid(sb.shape, exclude_b, k)
+    wide = .08 * max(sa.shape[:2])
+    fa, fb = _flat(sa, ma, wide), _flat(sb, mb, wide)
+    na, nb = noise_of(sa), noise_of(sb)
+    sigma = float(max(np.sqrt((na ** 2 + nb ** 2).mean()), .3))
+    for f, m, n, name in ((fa, ma, na, '정상'), (fb, mb, nb, '불량')):
+        smooth = _3d(cv2.GaussianBlur(f, (0, 0), 1.5))[m > 0]
+        if m.mean() < .3 or float(np.sqrt((smooth ** 2).mean())) < max(1.5, 1.0 * float(n.mean())):
+            out.hold(f'{name} 사진에 맞출 무늬가 거의 없습니다', FAIL)
+            return out
+    if points is not None:
+        matrix = _at_scale(from_points(*points), k)
+        matrix, _ = _fit(fa, ma, fb, mb, matrix, sigma)
+    else:
+        angle, border = _angles(fa, fb)
+        if border:
+            out.hold(f'회전이 {MAX_ANGLE:.0f}도보다 크거나 같은 무늬가 아닙니다', FAIL)
+            return out
+        h, w = sb.shape[:2]
+        diag = math.ceil(math.hypot(h, w)) + 2
+        turn = _rigid(angle, 1.0, ((w - 1) / 2, (h - 1) / 2), ((diag - 1) / 2,) * 2)
+        back = np.linalg.inv(turn)
+        rb, rm = _3d(_warp(fb, back, (diag, diag))), (_warp(mb, back, (diag, diag)) > .99).astype(np.float32)
+        score, overlap = _ncc(fa, ma, rb * rm[..., None], rm)
+        peaks = _peaks(score, overlap)
+        if not peaks or peaks[0][0] < .3:
+            out.hold('정상 사진과 같은 무늬를 찾지 못했습니다', FAIL)
+            return out
+        full = float(min(ma.sum(), mb.sum()))
+        # 점수가 비슷하면 많이 겹치는 자리부터: 겹친 만큼만 비교할 수 있다
+        peaks.sort(key=lambda p: -(p[0] + .05 * min(1, p[3] / full)))
+
+        def place(p):
+            return _move(p[1], p[2]) @ turn
+        matrix, _ = _fit(fa, ma, fb, mb, place(peaks[0]), sigma)
+        chosen, unclear, seen = peaks[0], False, set()
+        for _ in range(6):                    # 더 맞는 자리가 나오면 그 자리에서 다시 확인
+            seen.add(chosen[1:3])
+            near = sorted(peaks, key=lambda p: math.hypot(p[1] - chosen[1], p[2] - chosen[2]))
+            rivals = list(dict.fromkeys(p for p in near[1:9] + peaks[:5] if p[1:3] != chosen[1:3]))
+            unclear, better, out.same_places = False, None, 0
+            for p in rivals:
+                rival = _move(p[1] - chosen[1], p[2] - chosen[2]) @ matrix
+                say = _versus(fa, ma, fb, mb, matrix, rival, sigma)
+                out.same_places += say == 'same'
+                unclear |= say == 'unclear'
+                if say == 'second' and p[1:3] not in seen:
+                    better = p
+                    break
+            if better is None:
+                break
+            chosen = better
+            matrix, _ = _fit(fa, ma, fb, mb, place(chosen), sigma)
+        # 정상끼리 똑같은 자리 가운데 가장 많이 겹치는 곳으로 옮긴다.  점수만 따르면 결함을 피해 덜 겹치는 칸을
+        # 고르게 되고, 그 결함은 비교하는 범위 밖으로 빠져 놓치게 된다.
+        for p in sorted((p for p in peaks if p[3] > 1.02 * chosen[3]), key=lambda p: -p[3])[:8]:
+            moved = _move(p[1] - chosen[1], p[2] - chosen[2]) @ matrix
+            if _versus(fa, ma, fb, mb, matrix, moved, sigma) == 'same':
+                matrix, _ = _fit(fa, ma, fb, mb, moved, sigma)
+                break
+        if unclear or better is not None:
+            out.hold('반복 무늬에서 어느 칸과 맞는지 갈리지 않습니다. 같은 자리 2~3곳을 찍어 주세요')
+    matrix = _rescale(matrix, k)
+
+    # 2. 큰 그림에서 마지막 맞춤
+    k = min(1.0, REFINE_SIDE / longest)
+    sa, sb = _resize(a, k), _resize(b, k)
+    ma, mb = _valid(sa.shape, exclude_a, k), _valid(sb.shape, exclude_b, k)
+    wide = .08 * max(sa.shape[:2])
+    fa, fb = _flat(sa, ma, wide), _flat(sb, mb, wide)
+    na, nb = noise_of(sa), noise_of(sb)
+    sigma = float(max(np.sqrt((na ** 2 + nb ** 2).mean()), .3))
+    matrix, _ = _fit(fa, ma, fb, mb, _at_scale(matrix, k), sigma, most=400_000)
+
+    # 3. 믿을 수 있는지: 서로 겹치지 않는 두 부분으로 따로 맞춰 본다
+    h, w = fb.shape[:2]
+    rows, cols = TILES
+    ty, tx = np.minimum(np.arange(h) * rows // h, rows - 1), np.minimum(np.arange(w) * cols // w, cols - 1)
+    board = ((ty[:, None] + tx[None, :]) % 2).astype(np.float32)
+    halves = [_fit(fa, ma, fb, mb, matrix, sigma, 4, part)[0] for part in (board, 1 - board)]
+    out.error_px = apart(halves[0], halves[1], (w, h)) / k
+    out.matrix = _rescale(matrix, k)
+    out.scale = float(math.hypot(out.matrix[0, 0], out.matrix[1, 0]))
+    out.angle = math.degrees(math.atan2(out.matrix[1, 0], out.matrix[0, 0]))
+
+    aw = _3d(_warp(fa, matrix, (w, h)))
+    m = cv2.erode(((_warp(ma, matrix, (w, h)) > .99) & (mb > .5)).astype(np.uint8), np.ones((3, 3), np.uint8)) > 0
+    out.coverage = float(m.mean())
+    if out.coverage < .1:
+        out.hold('겹치는 부분이 거의 없습니다', FAIL)
+        return out
+    tile = ty[:, None] * cols + tx[None, :]
+    count = np.bincount(tile[m], minlength=rows * cols)
+
+    def per_tile(x):
+        return np.bincount(tile[m], x[m], rows * cols)
+    seen = count > 0
+    each = per_tile((aw * fb).sum(2)) / np.maximum(per_tile((aw ** 2).sum(2)), 1e-6)
+    middle = float(np.clip(np.median(each[seen]), .5, 2.0))  # 가운데값: 큰 얼룩 하나에 끌려가지 않게
+    each = np.clip(each, .8 * middle, 1.2 * middle)          # 칸마다 조금씩 다른 조명은 어긋남이 아니다
+    gain = each[tile][..., None].astype(np.float32)
+    blur = [_3d(cv2.GaussianBlur(f, (0, 0), 1.0)) for f in (fb, gain * aw)]
+    left = per_tile(((blur[0] - blur[1]) ** 2).sum(2))
+    power = per_tile((blur[1] ** 2).sum(2))
+    floor = count * fb.shape[2] * (.08 * sigma ** 2)       # 흐림 뒤에 남는 잡음의 몫
+    typical = np.median(power[count > 0] / count[seen])
+    enough = (count > .3 * h * w / (rows * cols)) & (power / np.maximum(count, 1) > .1 * typical)
+    share = np.where(enough, np.maximum(0, left - floor) / np.maximum(power, 1e-6), np.nan)
+    out.tiles = share.reshape(rows, cols)
+    if not enough.any():
+        out.hold('비교할 무늬가 있는 부분이 거의 없습니다', FAIL)
+        return out
+    out.bad_share = float((share[enough] > BAD_TILE).mean())
+
+    # 윤곽의 또렷함: 잡음보다 굵고 무늬보다 가는 대역(흐림 1~2 px)의 세기.  .036은 이 대역에 남는 잡음 분산의 비율
+    fine = [f - _3d(cv2.GaussianBlur(f, (0, 0), math.sqrt(3))) for f in blur]
+    eb = per_tile((fine[0] ** 2).sum(2)) - count * .036 * float((nb ** 2).sum())
+    ea = per_tile((fine[1] ** 2).sum(2)) - count * .036 * float((na ** 2).sum()) * each ** 2
+    usable = enough & (ea > count * .05 * float((na ** 2).sum()))
+    if usable.any():
+        out.sharpness = float(np.median(np.sqrt(np.maximum(eb[usable], 0) / ea[usable])))
+    out.typical_gap = float(np.median(share[enough]))
+    gx, gy = (_3d(cv2.Sobel(blur[1], cv2.CV_32F, i, 1 - i, scale=1 / 8))[m] for i in (1, 0))
+    e = np.linalg.eigvalsh([[float((gx * gx).sum()), float((gx * gy).sum())], [float((gx * gy).sum()), float((gy * gy).sum())]])
+    one_way = e[0] < .02 * e[1]
+
+    if abs(out.scale - 1) > SCALE_LIMIT:
+        out.hold(f'배율이 {abs(out.scale - 1) * 100:.1f}% 다릅니다', FAIL if abs(out.scale - 1) > .05 else CHECK)
+    if abs(out.angle) > MAX_ANGLE + .5:
+        out.hold(f'회전이 {MAX_ANGLE:.0f}도보다 큽니다', CHECK)
+    if one_way:
+        out.hold('한 방향으로는 위치를 정할 무늬가 없습니다')
+    if out.bad_share > LOST_SHARE:
+        out.hold('정상 사진과 겹쳐지지 않습니다 (다른 무늬이거나 초점·촬영 조건이 다름)', FAIL)
+    elif out.bad_share > BAD_SHARE or out.typical_gap > EVEN_GAP:
+        out.hold('사진의 많은 부분이 정상과 어긋납니다. 위치가 틀렸거나 한 층 전체가 밀렸을 수 있습니다')
+    if out.error_px > ERROR_LIMIT:
+        out.hold(f'사진 부분마다 맞는 위치가 {out.error_px:.1f} px 다릅니다')
+    if out.sharpness is None:
+        out.hold('두 사진 모두 윤곽이 흐려 초점이 같은지 알 수 없습니다')
+    elif not BLUR_RATIO < out.sharpness < 1 / BLUR_RATIO:
+        out.hold('초점이 정상 사진과 다릅니다')
+    return out

@@ -1018,6 +1018,27 @@ MUTATIONS = [
      '"유지 확인"), review=moved_review)', '"유지 확인"), review=moved_review and len(plan.mapping) < 3)',
      ["test_pc_bugfixes.MovedTogether371.test_a_move_is_asked_however_many_values_fit",
       "test_pc_bugfixes.MovedTogether371.test_missing_values_never_mix_places_through_the_app"]),
+    # 현미경 비교 1단계 위치 맞춤 (작업방 #398)
+    ('다른 칸도 같은 자리로 봄 (#398)', 'modules/pattern_compare/align.py',
+     '    if differ.sum() < 6:',
+     '    if True:',
+     ['test_pattern_align.PatternAlign398.test_cells_that_repeat_every_three_are_not_matched_one_cell_off']),
+    ('결함을 피해 덜 겹치는 칸에 맞춤 (#398)', 'modules/pattern_compare/align.py',
+     'if p[3] > 1.02 * chosen[3])',
+     'if False)',
+     ['test_pattern_align.PatternAlign398.test_defects_neither_pull_the_fit_nor_drop_out_of_the_compared_area']),
+    ('층 전체 밀림을 맞음으로 (#398)', 'modules/pattern_compare/align.py',
+     '    elif out.bad_share > BAD_SHARE or out.typical_gap > EVEN_GAP:',
+     '    elif False:',
+     ['test_pattern_align.PatternAlign398.test_a_layer_moved_as_a_whole_is_never_called_matched']),
+    ('배율이 달라도 맞음 (#398)', 'modules/pattern_compare/align.py',
+     '    if abs(out.scale - 1) > SCALE_LIMIT:',
+     '    if False:',
+     ['test_pattern_align.PatternAlign398.test_doubtful_pictures_say_why']),
+    ('결과를 사진 폴더 안에 씀 (#398)', 'modules/pattern_compare/check_align.py',
+     '        if out == Path(folder).resolve() or Path(folder).resolve() in out.parents:',
+     '        if False:',
+     ['test_pattern_align.PatternAlign398.test_folder_check_keeps_the_originals_and_lists_every_picture']),
 ]
 
 

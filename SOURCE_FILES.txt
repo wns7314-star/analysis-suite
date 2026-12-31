@@ -13,6 +13,7 @@ checks/fixtures/eds_report_table.pdf
 checks/fixtures/make_pdf_capture.py
 checks/mutation_child.py
 checks/mutations.py
+checks/pattern_scenes.py
 checks/real_input.py
 checks/samples/Comparison/A_Normal.png
 checks/samples/Comparison/B_Defect.png
@@ -27,6 +28,7 @@ checks/test_data_accuracy.py
 checks/test_metrology.py
 checks/test_mutation_harness.py
 checks/test_packaging.py
+checks/test_pattern_align.py
 checks/test_pc_bugfixes.py
 checks/test_responsiveness.py
 checks/test_runtat.py
@@ -101,6 +103,8 @@ modules/ocr/tests/test_measurement_ocr_v2.py
 modules/ocr/tests/test_offline_policy.py
 modules/ocr/tests/test_ordering_v23.py
 modules/ocr/tests/test_regressions_v22.py
+modules/pattern_compare/align.py
+modules/pattern_compare/check_align.py
 modules/statistics_tool/data_verdict.py
 requirements.txt
 run_module.py
