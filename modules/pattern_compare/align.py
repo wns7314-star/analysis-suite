@@ -6,6 +6,8 @@
   - 사진 전체에 변환 하나만 쓴다.  일부 무늬만 밀린 곳을 따라가 맞추지 않는다: 그것이 찾으려는 차이다.
   - 한 칸 옆에 맞아도 정상 사진끼리 똑같은 칸이면 같은 자리로 본다.  다른 칸이면 B가 어느 쪽인지
     다른 부분에서 뚜렷이 갈려야 하고, 갈리지 않으면 '확인 필요'다.
+  - 밝기 차이가 큰 층이 맞춤을 끌고 갈 수 있으므로, 윤곽을 구조(양쪽 밝기)·방향별로 나누어 저마다 가리키는 위치가
+    같은지 따로 본다 (작업방 #401).  다르면 어느 층이 기준인지 알 수 없으므로 '확인 필요'다.
   - '맞음'은 위치가 맞았다는 뜻일 뿐, 차이가 없다는 뜻이 아니다.
 
 변환 matrix(2×3)는 B의 원본 픽셀 → A의 원본 픽셀.  원본 사진은 읽기만 한다.
@@ -26,7 +28,8 @@ MIN_OVERLAP = 0.30       # 후보로 볼 최소 겹침 (B 면적 대비)
 ALIKE = 0.7              # 정상 사진이 한 칸 옆의 자기와 이만큼 닮으면 헷갈릴 수 있는 칸
 MIN_COVERAGE = 0.6       # B를 이보다 적게 비교하면 '맞음'이라 하지 않는다: 나머지에 결함이 있을 수 있다
 SCALE_LIMIT = 0.01       # 배율이 이보다 다르면 같은 배율이 아님
-ERROR_LIMIT = 0.7        # 원본 px: 서로 다른 부분으로 따로 맞춘 두 결과의 차이
+ERROR_LIMIT = 0.7        # 원본 px: 서로 다른 부분·서로 다른 구조가 말하는 위치의 차이
+CLICK_LIMIT = 5.0        # 원본 px: 사용자가 찍은 자리에서 자동 맞춤이 이보다 멀어지면 찍은 자리를 지킨다
 BAD_TILE = 0.12          # 칸 안 무늬 중 A로 설명되지 않는 비율
 BAD_SHARE = 0.40         # 어긋난 칸이 이보다 많으면 위치(또는 층 전체)를 의심
 LOST_SHARE = 0.75        # 이보다 많으면 같은 무늬가 아님
@@ -50,6 +53,8 @@ class Alignment:
     sharpness: float | None = None       # B 잔무늬 / A 잔무늬
     same_places: int = 0                 # 정상 사진에서 똑같은 것으로 확인된 다른 후보 수
     manual: bool = False
+    layer_gap: float | None = None       # 원본 px: 구조끼리 말하는 위치의 최대 차이 (다르지만 양을 못 재면 None)
+    layers: list = field(default_factory=list)   # 구조별 (윤곽에 수직인 방향(도), matrix 기준으로 B에서 밀린 양(px), 윤곽 점 수, 믿을 값인지)
 
     def hold(self, reason, status=CHECK):
         self.reasons.append(reason)
@@ -294,6 +299,112 @@ def _versus(fa, ma, fb, mb, t0, t1, sigma):
     return 'unclear'
 
 
+def _same_look(a, b, m):
+    """밝기 배율과 초점 차이를 없앤 두 무늬: 윤곽이 번진 만큼을 밀린 것으로 재지 않게 한다."""
+    import cv2
+    inner = cv2.erode(m.astype(np.uint8), np.ones((9, 9), np.uint8)) > 0
+    if not inner.any():
+        return a, b
+    best = None
+    for s in (0, .6, .9, 1.2, 1.5, 1.8, 2.2):
+        for on_a in (True, False)[:2 if s else 1]:
+            p, q = (_3d(cv2.GaussianBlur(x, (0, 0), s)) if s and on_a == first else x for x, first in ((a, True), (b, False)))
+            u, v = p[inner], q[inner]
+            gain = float((u * v).sum() / max((u * u).sum(), 1e-6))
+            # 흐리게 하면 잡음도 줄어 유리해 보이므로 잡음을 뺀 굵기에서 견준다
+            d = _3d(cv2.GaussianBlur(q - gain * p, (0, 0), 1.0))[inner]
+            left = float((d ** 2).sum() / max((v * v).sum(), 1e-6))
+            if best is None or left < .9 * best[0]:
+                best = left, gain * p, q
+    return best[1], best[2]
+
+
+def _layers(fa, ma, fb, mb, matrix, sigma, most=24_000):
+    """구조별 위치: A의 윤곽을 방향과 양쪽 밝기로 나누고, 묶음마다 B에서 윤곽에 수직으로 얼마나 밀렸는지 잰다.
+    밝기 차이의 크기로 무게를 주지 않으므로 뚜렷한 층이 약한 층을 가리지 못한다.  묶음은 정상 사진으로만 정하고
+    가운데값을 쓰므로 B의 일부에만 있는 결함은 층 밀림이 되지 않는다.
+    [(수직 방향 0~180도, 밀린 양 px, 점 수, 모양이 맞아 믿을 수 있는 값인지)]"""
+    import cv2
+    h, w = fb.shape[:2]
+    aw = _3d(_warp(fa, matrix, (w, h)))
+    m = ((_warp(ma, matrix, (w, h)) > .99) & (mb > .5)).astype(np.float32)
+    aw, fb = _same_look(aw, fb, m)
+    soft = _3d(cv2.GaussianBlur(aw, (0, 0), 1.0))
+    gx, gy = (np.stack([cv2.Sobel(soft[..., c], cv2.CV_32F, i, 1 - i, scale=1 / 8) for c in range(soft.shape[2])], 2) for i in (1, 0))
+    power = gx ** 2 + gy ** 2
+    main = power.argmax(2)[..., None]
+    gx, gy = (np.take_along_axis(g, main, 2)[..., 0] for g in (gx, gy))
+    size = np.sqrt(gx ** 2 + gy ** 2)
+    nx, ny = gx / np.maximum(size, 1e-6), gy / np.maximum(size, 1e-6)
+    y, x = np.mgrid[0:h, 0:w].astype(np.float32)
+    ridge = size > max(.6 * sigma, .5)                       # 잡음만 넘으면 약한 윤곽도 쓴다
+    for s in (-1, 1):                                        # 윤곽의 꼭대기만
+        ridge &= size >= cv2.remap(size, x + s * nx, y + s * ny, cv2.INTER_LINEAR)
+    at = np.flatnonzero(ridge & (m > .5))
+    if len(at) > most:
+        at = np.sort(np.random.default_rng(0).choice(at, most, replace=False))
+    if not len(at):
+        return []
+    # 윤곽을 가로지르는 단면 (윤곽을 따라 7 px 평균)
+    half, reach, fine = 3, 6, 2                              # 비교 폭 ±3 px, 찾는 범위 ±6 px, 0.5 px 간격
+    across = np.arange(-(half + reach) * fine, (half + reach) * fine + 1, dtype=np.float32) / fine
+    along = np.arange(-3, 4, dtype=np.float32)
+    px, py, ux, uy = (v.ravel()[at][:, None, None] for v in (x, y, nx, ny))
+    sx = (px + across[:, None] * ux - along * uy).reshape(len(at), -1)
+    sy = (py + across[:, None] * uy + along * ux).reshape(len(at), -1)
+
+    def cut(image):
+        got = _3d(cv2.remap(image, sx, sy, cv2.INTER_LINEAR, borderMode=cv2.BORDER_CONSTANT, borderValue=0))
+        return got.reshape(len(at), len(across), len(along), -1)
+    inside = cut(m).min((1, 2, 3)) > .99
+    pa, pb = cut(aw)[inside].mean(2), cut(fb)[inside].mean(2)
+    if not len(pa):
+        return []
+    mid, side = reach * fine, 2 * half * fine + 1
+    pa = pa[:, mid:mid + side]
+    zero = pa - pa.mean(1, keepdims=True)
+    cost = []
+    for s in range(2 * mid + 1):
+        q = pb[:, s:s + side]
+        cost.append(((q - q.mean(1, keepdims=True) - zero) ** 2).sum((1, 2)))
+    cost = np.stack(cost, 1)
+    best = np.clip(cost.argmin(1), 1, 2 * mid - 1)
+    row = np.arange(len(best))
+    c0, c1, c2 = (cost[row, best + i] for i in (-1, 0, 1))
+    shift = (best - mid + np.clip((c0 - c2) / np.maximum(2 * (c0 - 2 * c1 + c2), 1e-6), -1, 1)) / fine
+
+    lost = c1 > .15 * (zero ** 2).sum((1, 2)) + side * pa.shape[2] * sigma ** 2 / 2      # 어디에 놓아도 모양이 다름
+
+    # 묶음: 방향 8개(밝아지는 쪽 구분)와 양쪽 밝기
+    angle = np.degrees(np.arctan2(uy, ux)).ravel()[inside]
+    sector = np.round(angle / 45).astype(int) % 8
+    grain = max(4 * sigma, 8.0)
+    sides = np.round(np.concatenate([pa[:, 0], pa[:, -1]], 1) / grain).astype(int)
+    _, group = np.unique(np.column_stack([sector, sides]), axis=0, return_inverse=True)
+    group = group.ravel()
+    ax, ay = px.ravel()[inside], py.ravel()[inside]
+    place = (ay * 3 // h).astype(int) * 4 + (ax * 4 // w).astype(int)
+    found = []
+    for g in np.flatnonzero(np.bincount(group) >= 40):
+        mine = group == g
+        if len(np.unique(place[mine])) < 4:                  # 사진 몇 곳에만 있는 것은 층이라 할 수 없다
+            continue
+        turn = int(sector[mine][0])
+        value = float(np.median(shift[mine]))
+        found.append((float(turn % 4 * 45), value if turn < 4 else -value, int(mine.sum()),
+                      bool(lost[mine].mean() < .5 and abs(value) < reach - .5)))
+    return found
+
+
+def _layer_gap(layers):
+    """같은 방향을 재는 구조끼리의 차이와, 맞춘 자리에서 벗어난 양 가운데 가장 큰 값."""
+    gap = 0.0
+    for turn in {d for d, *_ in layers}:
+        moved = [s for d, s, *_ in layers if d == turn] + [0.0]
+        gap = max(gap, max(moved) - min(moved))
+    return gap
+
+
 # --------------------------------------------------------------------------- 전체
 def from_points(points_a, points_b):
     """사용자가 찍은 같은 자리 2~3점 → 이동·회전 (배율은 1로 둔다)."""
@@ -414,6 +525,29 @@ def align(a, b, exclude_a=(), exclude_b=(), points=None):
     board = ((ty[:, None] + tx[None, :]) % 2).astype(np.float32)
     halves = [_fit(fa, ma, fb, mb, matrix, sigma, 4, part)[0] for part in (board, 1 - board)]
     out.error_px = apart(halves[0], halves[1], (w, h)) / k
+    # 두 부분이 같은 층에 함께 끌려갈 수 있으므로, 구조별로도 같은 위치를 말하는지 본다
+    layers = _layers(fa, ma, fb, mb, matrix, sigma)
+    split = _layer_gap(layers) / k > ERROR_LIMIT             # 모양이 달라 양을 못 재는 구조도 어긋난 근거로 센다
+    out.layer_gap = _layer_gap([g for g in layers if g[3]]) / k
+    if split:
+        much = f'{out.layer_gap:.1f} px ' if out.layer_gap > ERROR_LIMIT else ''
+        out.layer_gap = out.layer_gap if much else None
+        out.hold(f'층(구조)마다 맞는 위치가 {much}다릅니다. 한 층이 밀렸을 수 있고 어느 층이 기준인지 알 수 없습니다')
+    elif len({g[0] for g in layers if g[3]}) < 2:
+        out.hold('구조별로 위치를 견줄 윤곽이 부족해 층이 밀렸는지 알 수 없습니다')
+    kept = False                                             # 자동 맞춤은 됐지만 층이 갈려 찍은 자리를 지킨 사진
+    if points is not None:
+        # 사용자가 찍은 자리가 기준이다: 다른 층을 따라가거나 멀리 옮긴 자동 맞춤으로 바꾸지 않는다
+        clicked = _at_scale(from_points(*points), k)
+        spots = np.column_stack([np.asarray(points[1], float), np.ones(len(points[1]))]).T
+        pulled = float(np.linalg.norm(((_rescale(matrix, k) - from_points(*points)) @ spots)[:2], axis=0).max())
+        if pulled > CLICK_LIMIT:
+            out.hold(f'자동 맞춤이 찍은 자리에서 {pulled:.1f} px 벗어나 찍은 자리를 그대로 두었습니다')
+        if pulled > CLICK_LIMIT or split:
+            matrix = clicked
+            kept = pulled <= CLICK_LIMIT
+            layers = _layers(fa, ma, fb, mb, matrix, sigma)
+    out.layers = [(d, s / k, n, sure) for d, s, n, sure in layers]
     out.matrix = _rescale(matrix, k)
     out.scale = float(math.hypot(out.matrix[0, 0], out.matrix[1, 0]))
     out.angle = math.degrees(math.atan2(out.matrix[1, 0], out.matrix[0, 0]))
@@ -467,7 +601,7 @@ def align(a, b, exclude_a=(), exclude_b=(), points=None):
         out.hold(f'불량 사진의 {out.coverage * 100:.0f}%만 정상 사진과 겹칩니다. 나머지는 비교하지 못합니다')
     if one_way:
         out.hold('한 방향으로는 위치를 정할 무늬가 없습니다')
-    if out.bad_share > LOST_SHARE:
+    if out.bad_share > LOST_SHARE and not kept:
         out.hold('정상 사진과 겹쳐지지 않습니다 (다른 무늬이거나 초점·촬영 조건이 다름)', FAIL)
     elif out.bad_share > BAD_SHARE or out.typical_gap > EVEN_GAP:
         out.hold('사진의 많은 부분이 정상과 어긋납니다. 위치가 틀렸거나 한 층 전체가 밀렸을 수 있습니다')

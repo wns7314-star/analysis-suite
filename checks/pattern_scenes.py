@@ -58,6 +58,28 @@ def canvas(kind='plain', layer=(0, 0), seed=0, defects=(), cell=CELL):
     return cv2.resize(img, (BIG, BIG), interpolation=cv2.INTER_AREA)
 
 
+def stack(contrast=140, layer=(0, 0), n=1400):
+    """Dot이 #401에서 쓴 회색 무늬 판: 전극·Gate(밝기 contrast)는 약하고 Data 층(세로선·S/D)은 뚜렷하다.  layer: Data 층만 밀린 px."""
+    img = np.full((n, n), 100, np.uint8)
+    dx, dy = layer
+
+    def box(x0, y0, x1, y1, v):
+        cv2.rectangle(img, (x0, y0), (x1, y1), v, -1)
+    cells = [(x, y) for y in range(0, n, CELL[1]) for x in range(0, n, CELL[0])]
+    for x, y in cells:
+        box(x + 20, y + 34, x + 82, y + 117, contrast)                               # 화소 전극
+    for y in range(0, n, CELL[1]):
+        box(0, y + 8, n, y + 18, contrast)                                           # Gate line
+    for x, y in cells:
+        box(x + 14, y + 8, x + 43, y + 26, 180)                                      # TFT 섬
+    for x in range(0, n, CELL[0]):
+        box(x + 3 + dx, 0, x + 15 + dx, n, 220)                                      # Data line
+    for x, y in cells:
+        box(x + 18 + dx, y + 12 + dy, x + 28 + dx, y + 23 + dy, 200)                 # Source
+        box(x + 34 + dx, y + 12 + dy, x + 45 + dx, y + 37 + dy, 210)                 # Drain
+    return cv2.cvtColor(img, cv2.COLOR_GRAY2RGB)
+
+
 def shot(board, at, angle=0.0, size=(800, 600), scale=1.0, blur=.9, noise=2.5, light=1.0, tilt=0.0, seed=0, overlay=False):
     """판을 찍은 사진과 정답 변환(사진 px → 판 px).  at: 사진 가운데가 놓인 판 좌표."""
     rng = np.random.default_rng(seed)

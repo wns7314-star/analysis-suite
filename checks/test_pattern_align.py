@@ -19,12 +19,19 @@ from pattern_scenes import CELL, miss, shot  # noqa: E402
 
 SIZE = (560, 420)
 canvas = lru_cache(None)(pattern_scenes.canvas)
+CONTRASTS = (110, 120, 130, 140)
 
 
 def pair(kind='plain', other=None, at=(1010, 1160), angle=1.4, layer=(0, 0), defects=(), size=SIZE, **b):
     """정상 사진, 불량 사진, 두 정답."""
     ia, ta = shot(canvas(kind), (1200, 1200), -.3, size, seed=1)
     ib, tb = shot(canvas(other or kind, layer, 0, tuple(defects)), at, angle, size, seed=2, **b)
+    return ia, ib, ta, tb
+
+
+def stacked(contrast, layer=(0, 0), camera=(0, 0), angle=0.0):
+    ia, ta = shot(pattern_scenes.stack(contrast), (700, 700), 0, SIZE, blur=.9, noise=1.2, seed=10)
+    ib, tb = shot(pattern_scenes.stack(contrast, layer), (700 + camera[0], 700 + camera[1]), angle, SIZE, blur=.9, noise=1.2, seed=11)
     return ia, ib, ta, tb
 
 
@@ -88,7 +95,35 @@ class PatternAlign398(unittest.TestCase):
                 ia, ib, *_ = pair(layer=layer)
                 r = align(ia, ib)
                 self.assertEqual(r.status, CHECK)
-                self.assertTrue(any('층' in x for x in r.reasons), r.reasons)
+                self.assertTrue(any('한 층 전체' in x for x in r.reasons), r.reasons)
+
+    def test_a_strong_layer_that_moved_does_not_pass_as_the_place(self):
+        # Dot #401: 뚜렷한 Data 층만 밀리면 맞춤이 그 층을 따라가고, 사진을 둘로 나눠도 둘 다 같은 층에 끌려간다
+        for contrast in CONTRASTS:
+            with self.subTest(contrast):
+                r = align(*stacked(contrast, (2, 0))[:2])
+                self.assertEqual(r.status, CHECK)
+                self.assertTrue(any('층(구조)마다' in x for x in r.reasons), r.reasons)
+                self.assertAlmostEqual(r.layer_gap, 2, delta=.2)          # 층끼리의 실제 차이를 다음 단계로 넘긴다
+
+    def test_a_moved_camera_is_not_taken_for_a_moved_layer(self):
+        for contrast in CONTRASTS:
+            with self.subTest(contrast):
+                ia, ib, ta, tb = stacked(contrast, camera=(2, 0))
+                r = align(ia, ib)
+                self.right(r, ta, tb, limit=.1)
+                self.assertLess(r.layer_gap, .5)
+        ia, ib, ta, tb = stacked(140, camera=(31, -17), angle=1.7)
+        self.right(align(ia, ib), ta, tb, limit=.1)
+
+    def test_clicked_points_are_kept_when_the_layers_disagree(self):
+        ia, ib, ta, tb = stacked(140, (2, 0))
+        spots = [(80, 90), (460, 330)]                                    # 움직이지 않은 층의 같은 자리
+        r = align(ia, ib, points=(spots, spots))
+        self.assertEqual(r.status, CHECK)
+        self.assertLess(miss(r.matrix, ta, tb, SIZE, None), .01)          # Data 층을 따라 2 px 옮기지 않는다
+        self.assertTrue(any(abs(s - 2) < .3 for d, s, n, sure in r.layers if d == 0 and sure), r.layers)
+        self.assertTrue(any(abs(s) < .3 for d, s, n, sure in r.layers if d == 0 and sure), r.layers)
 
     def test_what_cannot_be_compared_is_not_called_matched(self):
         cases = {'다른 제품': dict(other='other'), '12도 회전': dict(angle=12), '배율 10%': dict(scale=1.1)}
