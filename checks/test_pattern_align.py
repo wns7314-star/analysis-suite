@@ -21,17 +21,17 @@ SIZE = (560, 420)
 canvas = lru_cache(None)(pattern_scenes.canvas)
 
 
-def pair(kind='plain', other=None, at=(1010, 1160), angle=1.4, layer=(0, 0), defects=(), **b):
+def pair(kind='plain', other=None, at=(1010, 1160), angle=1.4, layer=(0, 0), defects=(), size=SIZE, **b):
     """정상 사진, 불량 사진, 두 정답."""
-    ia, ta = shot(canvas(kind), (1200, 1200), -.3, SIZE, seed=1)
-    ib, tb = shot(canvas(other or kind, layer, 0, tuple(defects)), at, angle, SIZE, seed=2, **b)
+    ia, ta = shot(canvas(kind), (1200, 1200), -.3, size, seed=1)
+    ib, tb = shot(canvas(other or kind, layer, 0, tuple(defects)), at, angle, size, seed=2, **b)
     return ia, ib, ta, tb
 
 
 class PatternAlign398(unittest.TestCase):
-    def right(self, r, ta, tb, period=CELL, limit=.3):
+    def right(self, r, ta, tb, period=CELL, limit=.3, size=SIZE):
         self.assertEqual((r.status, r.reasons), (OK, []))
-        self.assertLess(miss(r.matrix, ta, tb, SIZE, period), limit)
+        self.assertLess(miss(r.matrix, ta, tb, size, period), limit)
 
     def test_another_place_of_the_same_pattern_with_turn_and_light(self):
         ia, ib, ta, tb = pair(light=.85, tilt=.1)
@@ -42,8 +42,8 @@ class PatternAlign398(unittest.TestCase):
     def test_cells_that_repeat_every_three_are_not_matched_one_cell_off(self):
         for i in range(3):
             with self.subTest(i=i):
-                ia, ib, ta, tb = pair('trio', at=(1010 + 96 * i, 1160))
-                self.right(align(ia, ib), ta, tb, (3 * CELL[0], CELL[1]))
+                ia, ib, ta, tb = pair('trio', at=(1010 + 96 * i, 1160), size=(800, 600))
+                self.right(align(ia, ib), ta, tb, (3 * CELL[0], CELL[1]), size=(800, 600))
 
     def test_defects_neither_pull_the_fit_nor_drop_out_of_the_compared_area(self):
         spots = [('particle', 1000, 1150), ('bridge', 900, 1230), ('open', 1060, 1060)]
@@ -54,6 +54,26 @@ class PatternAlign398(unittest.TestCase):
         self.assertGreater(r.coverage, clean.coverage - .02)     # 결함을 피해 덜 겹치는 칸을 고르지 않는다
         self.assertGreater(r.coverage, .8)
         self.assertGreater(np.nanmax(r.tiles), .12)              # 결함은 맞춰 없애지 않고 어긋난 채로 남긴다
+
+    def test_the_widest_equal_cell_is_taken_with_defects_at_the_middle(self):
+        # 반복 시험에서 실제로 절반만 겹치는 칸을 골랐던 장면 (고치기 전 겹침 49%)
+        size = (800, 600)
+        ia, ta = shot(canvas('plain'), (1119.81, 1019.58), -0.0453, size, seed=3)
+        spots = (('open', 768.23, 1597.03),
+                 ('bridge', 964.34, 1521.67),
+                 ('particle', 564.28, 1380.86),
+                 ('particle', 842.29, 1128.26))
+        ib, tb = shot(canvas('plain', (0, 0), 0, spots), (788.56, 1353.19), -0.6817, size, seed=1002)
+        r = align(ia, ib)
+        self.assertEqual((r.status, r.reasons), (OK, []))
+        self.assertLess(miss(r.matrix, ta, tb, size), .3)
+        self.assertGreater(r.coverage, .8)
+
+    def test_a_small_overlap_is_not_called_matched(self):
+        ia, ib, *_ = pair()
+        r = align(ia[:230], ib)
+        self.assertEqual(r.status, CHECK)
+        self.assertTrue(any('겹칩니다' in x for x in r.reasons), r.reasons)
 
     def test_a_stain_over_a_large_part_does_not_move_the_fit(self):
         ia, ib, ta, tb = pair(defects=[('stain', 1100, 1220)])

@@ -23,6 +23,8 @@ MAX_ANGLE = 5.0          # 도: '작은 회전'으로 찾는 범위
 SEARCH_SIDE = 1024       # 위치 후보를 찾을 때의 긴 변
 REFINE_SIDE = 2048       # 마지막 맞춤의 긴 변
 MIN_OVERLAP = 0.30       # 후보로 볼 최소 겹침 (B 면적 대비)
+ALIKE = 0.7              # 정상 사진이 한 칸 옆의 자기와 이만큼 닮으면 헷갈릴 수 있는 칸
+MIN_COVERAGE = 0.6       # B를 이보다 적게 비교하면 '맞음'이라 하지 않는다: 나머지에 결함이 있을 수 있다
 SCALE_LIMIT = 0.01       # 배율이 이보다 다르면 같은 배율이 아님
 ERROR_LIMIT = 0.7        # 원본 px: 서로 다른 부분으로 따로 맞춘 두 결과의 차이
 BAD_TILE = 0.12          # 칸 안 무늬 중 A로 설명되지 않는 비율
@@ -157,7 +159,7 @@ def _angles(fa, fb):
     return steps[best] * .05, best in (0, len(steps) - 1)
 
 
-def _ncc(fa, ma, fb, mb):
+def _ncc(fa, ma, fb, mb, least=MIN_OVERLAP):
     """겹친 부분만으로 계산한 상관: [dy, dx] = B를 (dx, dy)만큼 옮겨 A에 놓았을 때."""
     from scipy import fft
     h, w = fa.shape[0] + fb.shape[0], fa.shape[1] + fb.shape[1]
@@ -173,7 +175,7 @@ def _ncc(fa, ma, fb, mb):
     ea = corr(F((fa ** 2).sum(2)), Fmb)
     eb = corr(Fma, F((fb ** 2).sum(2)))
     n = corr(Fma, Fmb)
-    good = n > MIN_OVERLAP * min(ma.sum(), mb.sum())
+    good = n > least * min(ma.sum(), mb.sum())
     return np.where(good, cross / np.sqrt(np.maximum(ea * eb, 1e-6)), -1).astype(np.float32), n
 
 
@@ -254,13 +256,13 @@ def apart(m1, m2, size):
 
 def _versus(fa, ma, fb, mb, t0, t1, sigma):
     """A에서 두 후보 자리가 서로 다른 곳만 골라 B가 어느 쪽인지 본다.
-    'same' 정상끼리 같은 자리 / 'first' / 'second' / 'unclear'"""
+    'same' 정상끼리 같은 자리 / 'first' / 'second' / 'unclear' / 'apart' 함께 볼 부분이 없음"""
     import cv2
     h, w = fb.shape[:2]
     m = (_warp(ma, t0, (w, h)) > .99) & (_warp(ma, t1, (w, h)) > .99) & (mb > .5)
     m = cv2.erode(m.astype(np.uint8), np.ones((5, 5), np.uint8)) > 0
-    if m.sum() < 400:
-        return 'same'
+    if m.sum() < .05 * m.size:
+        return 'apart'                       # 두 자리를 함께 볼 부분이 거의 없다: 같다는 증거도 아니다
     # A(t1)를 A(t0)에 꼭 맞춘 뒤 비교: 1 px 안쪽 반올림 차이는 다른 칸이라는 증거가 아니다
     a0 = _3d(_warp(fa, t0, (w, h)))
     t1, _ = _fit(fa, ma, a0, m.astype(np.float32), t1, sigma, 6, free=2)
@@ -357,12 +359,20 @@ def align(a, b, exclude_a=(), exclude_b=(), points=None):
 
         def place(p):
             return _move(p[1], p[2]) @ turn
+        # 정상 사진을 자기와 겹쳐 본 값: 실제로 한 칸 옆인 후보만 골라, 칸이 아닌 약한 봉우리가 확인 순번을 차지하지 않게 한다
+        itself = cv2.dilate(_ncc(fa, ma, fa, ma, .05)[0], np.ones((3, 3), np.uint8))
+
+        def cells(chosen):
+            def alike(p):
+                x, y = p[1] - chosen[1], p[2] - chosen[2]
+                return (x or y) and abs(x) < fa.shape[1] and abs(y) < fa.shape[0] and itself[y, x] > ALIKE
+            return [p for p in peaks if alike(p)]
         matrix, _ = _fit(fa, ma, fb, mb, place(peaks[0]), sigma)
         chosen, unclear, seen = peaks[0], False, set()
         for _ in range(6):                    # 더 맞는 자리가 나오면 그 자리에서 다시 확인
             seen.add(chosen[1:3])
-            near = sorted(peaks, key=lambda p: math.hypot(p[1] - chosen[1], p[2] - chosen[2]))
-            rivals = list(dict.fromkeys(p for p in near[1:9] + peaks[:5] if p[1:3] != chosen[1:3]))
+            near = sorted(cells(chosen), key=lambda p: math.hypot(p[1] - chosen[1], p[2] - chosen[2]))
+            rivals = list(dict.fromkeys(p for p in near[:8] + peaks[:5] if p[1:3] != chosen[1:3]))
             unclear, better, out.same_places = False, None, 0
             for p in rivals:
                 rival = _move(p[1] - chosen[1], p[2] - chosen[2]) @ matrix
@@ -378,7 +388,7 @@ def align(a, b, exclude_a=(), exclude_b=(), points=None):
             matrix, _ = _fit(fa, ma, fb, mb, place(chosen), sigma)
         # 정상끼리 똑같은 자리 가운데 가장 많이 겹치는 곳으로 옮긴다.  점수만 따르면 결함을 피해 덜 겹치는 칸을
         # 고르게 되고, 그 결함은 비교하는 범위 밖으로 빠져 놓치게 된다.
-        for p in sorted((p for p in peaks if p[3] > 1.02 * chosen[3]), key=lambda p: -p[3])[:8]:
+        for p in sorted((p for p in cells(chosen) if p[3] > 1.02 * chosen[3]), key=lambda p: -p[3])[:8]:
             moved = _move(p[1] - chosen[1], p[2] - chosen[2]) @ matrix
             if _versus(fa, ma, fb, mb, matrix, moved, sigma) == 'same':
                 matrix, _ = _fit(fa, ma, fb, mb, moved, sigma)
@@ -453,6 +463,8 @@ def align(a, b, exclude_a=(), exclude_b=(), points=None):
         out.hold(f'배율이 {abs(out.scale - 1) * 100:.1f}% 다릅니다', FAIL if abs(out.scale - 1) > .05 else CHECK)
     if abs(out.angle) > MAX_ANGLE + .5:
         out.hold(f'회전이 {MAX_ANGLE:.0f}도보다 큽니다', CHECK)
+    if out.coverage < MIN_COVERAGE:
+        out.hold(f'불량 사진의 {out.coverage * 100:.0f}%만 정상 사진과 겹칩니다. 나머지는 비교하지 못합니다')
     if one_way:
         out.hold('한 방향으로는 위치를 정할 무늬가 없습니다')
     if out.bad_share > LOST_SHARE:
