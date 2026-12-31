@@ -109,12 +109,14 @@ class PatternAlign398(unittest.TestCase):
                 self.assertTrue(any(word in x for x in r.reasons), r.reasons)
 
     def test_two_clicked_points_get_the_same_checks(self):
-        ia, ib, ta, tb = pair('trio')
+        ia, ib, ta, tb = pair('trio', at=(1130, 1170))
         to_a = np.linalg.inv(ta) @ tb @ [[80, 460], [90, 330], [1, 1]]
         near = [(x + 2, y - 2) for x, y in to_a[:2].T]
         self.right(align(ia, ib, points=(near, [(80, 90), (460, 330)])), ta, tb, None)
         wrong = [(x + 40, y + 50) for x, y in to_a[:2].T]
-        self.assertNotEqual(align(ia, ib, points=(wrong, [(80, 90), (460, 330)])).status, OK)
+        r = align(ia, ib, points=(wrong, [(80, 90), (460, 330)]))
+        self.assertNotEqual(r.status, OK)
+        self.assertTrue(any('어긋' in x or '겹쳐지지' in x for x in r.reasons), r.reasons)   # 겹침 부족이 아니라 자리가 틀려서
         for bad in (([(1, 1)], [(1, 1)]), ([(1, 1), (2, 1)], [(1, 1), (2, 1)])):
             with self.assertRaises(ValueError):
                 from_points(*bad)
