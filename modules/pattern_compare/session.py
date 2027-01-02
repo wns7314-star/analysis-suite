@@ -25,6 +25,8 @@ KINDS = {'.png', '.jpg', '.jpeg', '.bmp', '.tif', '.tiff'}
 HEADER = ['종류', '파일', '결과', '이유', '기준점', '회전(도)', '배율', '부분끼리 차이(px)', '층끼리 차이(px)',
           '비교 가능 면적(%)', '어긋난 칸(%)', '선명도(정상=1)']
 RECORD = '위치맞춤.json'
+SCHEMA = 2                          # 2: 결과마다 계산에 쓴 사진 버전·정보 띠(basis)를 함께 남긴다.  1: 남기지 않던 이전 시험판
+OLD_NOTE = '이전 시험판 기록이므로 다시 맞춰 주세요.'
 
 
 def read(path):
@@ -156,6 +158,7 @@ class Session:
         self.items: list[Photo] = []
         self.band_percent = 0
         self.changed: list[Path] = []     # 다시 열 때 저장 뒤 바뀐 사진
+        self.old_record = False           # 이전 시험판 기록에서 사진 목록과 정보 띠만 가져왔다
         self._images = {}
 
     # 사진 고르기 ---------------------------------------------------------
@@ -300,7 +303,7 @@ class Session:
             items.append(self._record(photo))
         with (out / '위치맞춤.csv').open('w', encoding='utf-8-sig', newline='') as f:
             csv.writer(f).writerows([HEADER, *rows])
-        record = {'schema': 1, 'tool': 'pattern_compare', 'band_percent': self.band_percent,
+        record = {'schema': SCHEMA, 'tool': 'pattern_compare', 'band_percent': self.band_percent,
                   'base': {'path': str(self.base.path), 'sha256': self.base.digest}, 'items': items}
         path = out / RECORD
         temp = out / f'.{RECORD}.tmp'
@@ -319,6 +322,8 @@ class Session:
         item = {'kind': photo.kind, 'path': str(photo.path), 'sha256': photo.digest or '', 'note': photo.note,
                 'points': None if photo.points is None else [np.asarray(p).tolist() for p in photo.points]}
         if r is not None:
+            base_digest, digest, percent = photo.basis
+            item['basis'] = {'base_sha256': base_digest, 'sha256': digest, 'band_percent': percent}
             item['result'] = {'status': r.status, 'reasons': list(r.reasons), 'manual': r.manual,
                               'matrix': None if r.matrix is None else np.asarray(r.matrix).tolist(),
                               'angle': r.angle, 'scale': r.scale, 'error_px': r.error_px, 'coverage': r.coverage,
@@ -328,12 +333,19 @@ class Session:
 
     @classmethod
     def reopen(cls, path):
-        """저장한 위치맞춤.json을 연다.  사진이 저장 뒤 바뀌었거나 없어졌으면 옛 맞춤을 쓰지 않고 이름을 알려 준다."""
+        """저장한 위치맞춤.json을 연다.  사진이 저장 뒤 바뀌었거나 없어졌으면 옛 맞춤을 쓰지 않고 이름을 알려 준다.
+        이전 시험판 기록(schema 1)은 바뀐 사진의 SHA-256에 옛 맞춤이 붙어 있을 수 있고 파일만으로 가려낼 수 없다:
+        사진 목록과 정보 띠만 가져오고 결과와 기준점은 쓰지 않는다 (Dot #419)."""
         data = json.loads(Path(path).read_text(encoding='utf-8'))
-        if data.get('schema') != 1 or data.get('tool') != 'pattern_compare':
+        if data.get('schema') not in (1, SCHEMA) or data.get('tool') != 'pattern_compare':
             raise ValueError('현미경 비교에서 저장한 위치맞춤.json이 아닙니다.')
         work = cls()
         work.band_percent = data.get('band_percent', 0)
+        work.old_record = data['schema'] != SCHEMA
+        if work.old_record:
+            work.base = Photo(Path(data['base']['path']), '정상')
+            work.items = [Photo(Path(e['path']), e['kind'], note=OLD_NOTE) for e in data['items']]
+            return work
 
         def same(entry):
             p = Path(entry['path'])
@@ -348,22 +360,23 @@ class Session:
             work.base.digest = None
         for entry in data['items']:
             photo = Photo(Path(entry['path']), entry['kind'], entry['sha256'], note=entry.get('note', ''))
-            if entry.get('points') is not None:
-                photo.points = tuple(np.asarray(p, float) for p in entry['points'])
-            stored = entry.get('result')
+            stored, basis = entry.get('result'), entry.get('basis') or {}
+            basis = tuple(basis.get(key) for key in ('base_sha256', 'sha256', 'band_percent'))
             if not same(entry) or work.base.path in work.changed:                # 기준이 바뀌면 모든 맞춤이 무효
                 if not same(entry):
                     work.changed.append(photo.path)
                 photo.note = '사진이 저장 뒤 바뀜(또는 없어짐, 기준 정상 사진 포함): 다시 맞춰 주세요.'
-                photo.points = None
                 if not same(entry):
                     photo.digest = None
+            elif stored is not None and basis != (base['sha256'], entry['sha256'], work.band_percent):
+                photo.note = '이 결과를 계산한 사진·정보 띠가 기록과 다름: 다시 맞춰 주세요.'
             elif stored is not None:
                 r = Alignment(stored['status'], list(stored['reasons']), manual=stored['manual'])
                 r.matrix = None if stored['matrix'] is None else np.asarray(stored['matrix'], float)
                 for key in ('angle', 'scale', 'error_px', 'coverage', 'bad_share', 'typical_gap', 'sharpness', 'layer_gap'):
                     setattr(r, key, stored.get(key))
-                photo.result = r
-                photo.basis = (base['sha256'], entry['sha256'], work.band_percent)
+                photo.result, photo.basis = r, basis
+                if entry.get('points') is not None:
+                    photo.points = tuple(np.asarray(p, float) for p in entry['points'])
             work.items.append(photo)
         return work

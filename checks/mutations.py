@@ -1119,6 +1119,26 @@ MUTATIONS = [
      "        if self.band_changed():\n            messagebox",
      "        if False:\n            messagebox",
      ['test_pattern_app.Screen404.test_a_typed_band_is_applied_before_matching_and_saving']),
+    ('계산 기준이 없는 결과에 지금 사진을 기준으로 붙임 (#419)', 'modules/pattern_compare/session.py',
+     "            stored, basis = entry.get('result'), entry.get('basis') or {}",
+     "            stored, basis = entry.get('result'), entry.get('basis') or dict(\n"
+     "                base_sha256=base['sha256'], sha256=entry['sha256'], band_percent=work.band_percent)",
+     ['test_pattern_app.Record419.test_a_result_whose_basis_is_missing_or_different_is_not_used']),
+    ('이전 시험판 기록의 결과를 다시 인정 (#419)', 'modules/pattern_compare/session.py',
+     "        if work.old_record:\n            work.base = Photo(Path(data['base']['path']), '정상')",
+     "        for e in data['items'] if work.old_record else ():\n"
+     "            e['basis'] = dict(base_sha256=data['base']['sha256'], sha256=e['sha256'], band_percent=work.band_percent)\n"
+     "        if False:\n            work.base = Photo(Path(data['base']['path']), '정상')",
+     ['test_pattern_app.Record419.test_a_spoiled_old_record_is_never_taken_as_a_match_even_after_saving_again',
+      'test_pattern_app.Record419.test_a_sound_old_record_gives_back_only_the_photos_and_the_band']),
+    ('결과의 계산 기준을 대조하지 않음 (#419)', 'modules/pattern_compare/session.py',
+     "            elif stored is not None and basis != (base['sha256'], entry['sha256'], work.band_percent):",
+     "            elif False:",
+     ['test_pattern_app.Record419.test_a_result_whose_basis_is_missing_or_different_is_not_used']),
+    ('이전 시험판 기록이라고 알리지 않음 (#419)', 'modules/pattern_compare/compare_app.py',
+     "        if work.old_record:\n            messagebox",
+     "        if False:\n            messagebox",
+     ['test_pattern_app.Screen404.test_opening_an_old_record_says_to_match_again_and_shows_no_result']),
 ]
 
 

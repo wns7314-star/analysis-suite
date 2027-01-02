@@ -324,6 +324,92 @@ class Version412(unittest.TestCase):
         self.assertEqual(work.align_one(work.items[1], points).status, OK)        # 새 사진을 알고 다시 찍으면 쓴다
 
 
+def old_record(saved):
+    """이전 시험판(schema 1)이 남기던 모양으로 바꾼다: 결과마다의 계산 기준이 없다."""
+    data = json.loads(saved.read_text(encoding='utf-8'))
+    data['schema'] = 1
+    for entry in data['items']:
+        entry.pop('basis', None)
+    saved.write_text(json.dumps(data, ensure_ascii=False), encoding='utf-8')
+    return data
+
+
+def spoiled_record(saved, d1):
+    """#412 오류가 남긴 기록: D1은 단색 사진으로 바뀌었는데 새 SHA-256에 옛 맞춤이 붙어 있다."""
+    flat(d1, 70)
+    data = old_record(saved)
+    data['items'][1]['sha256'] = sha(d1)
+    saved.write_text(json.dumps(data, ensure_ascii=False), encoding='utf-8')
+
+
+class Record419(unittest.TestCase):
+    """저장 기록은 결과마다 계산에 쓴 사진 버전·정보 띠가 적혀 있을 때만 결과로 인정한다 (Dot #419)."""
+
+    setUp, fast, matched = Version412.setUp, Version412.fast, Version412.matched
+
+    def test_a_spoiled_old_record_is_never_taken_as_a_match_even_after_saving_again(self):
+        saved = self.matched().save(self.dir / '저장')                              # 실제 위치 계산
+        spoiled_record(saved, self.d1)
+        work = session.Session.reopen(saved)
+        for name in ('다시 저장', '또 저장'):
+            self.assertEqual([(p.result, p.basis, p.points) for p in work.items], [(None, None, None)] * 2)
+            self.assertEqual({session.verdict(p) for p in work.items}, {'이전 시험판 기록이므로 다시 맞춰 주세요.'})
+            work = session.Session.reopen(work.save(self.dir / name))
+        work.align_all()
+        self.assertEqual([p.result.status for p in work.items], [OK, FAIL])        # 지금 사진의 실제 결과
+
+    def test_a_sound_old_record_gives_back_only_the_photos_and_the_band(self):
+        self.fast()
+        work = self.matched()
+        work.set_band(4)
+        work.align_all()
+        work.align_one(work.items[1], ([(60, 50), (480, 330)], [(60, 50), (480, 330)]))
+        saved = work.save(self.dir / '저장')
+        self.assertIsNotNone(old_record(saved)['items'][1]['points'])
+        again = session.Session.reopen(saved)
+        self.assertTrue(again.old_record)
+        self.assertEqual((again.base.path, again.band_percent), (self.n1, 4))
+        self.assertEqual([(p.path, p.kind) for p in again.items], [(self.n2, '정상'), (self.d1, '불량')])
+        self.assertEqual([(p.result, p.points) for p in again.items], [(None, None)] * 2)
+        again.align_all()
+        self.assertEqual([(p.result.status, p.note) for p in again.items], [(OK, '')] * 2)
+        fresh = session.Session.reopen(again.save(self.dir / '새 저장'))
+        self.assertFalse(fresh.old_record)
+        self.assertEqual([p.result.status for p in fresh.items], [OK, OK])
+
+    def test_a_new_record_keeps_each_result_with_what_it_was_computed_from(self):
+        work = self.matched()                                                     # 실제 위치 계산
+        saved = work.save(self.dir / '저장')
+        data = json.loads(saved.read_text(encoding='utf-8'))
+        self.assertEqual(data['schema'], 2)
+        self.assertEqual([e['basis'] for e in data['items']],
+                         [{'base_sha256': sha(self.n1), 'sha256': sha(p), 'band_percent': 0} for p in (self.n2, self.d1)])
+        again = session.Session.reopen(saved)
+        self.assertEqual((again.old_record, again.changed), (False, []))
+        for old, new in zip(work.items, again.items):
+            self.assertEqual((new.result.status, new.result.reasons, new.basis, new.note),
+                             (old.result.status, old.result.reasons, old.basis, old.note))
+            np.testing.assert_array_equal(new.result.matrix, old.result.matrix)
+        self.assertEqual(json.loads(again.save(self.dir / '다시 저장').read_text(encoding='utf-8')), data)
+
+    def test_a_result_whose_basis_is_missing_or_different_is_not_used(self):
+        self.fast()
+        saved = self.matched().save(self.dir / '저장')
+        good = saved.read_text(encoding='utf-8')
+        for key, value in (('base_sha256', '0' * 64), ('sha256', '0' * 64), ('band_percent', 5), (None, None)):
+            with self.subTest(key):
+                data = json.loads(good)
+                if key:
+                    data['items'][1]['basis'][key] = value
+                else:
+                    del data['items'][1]['basis']
+                saved.write_text(json.dumps(data), encoding='utf-8')
+                n2, d1 = session.Session.reopen(saved).items
+                self.assertEqual(n2.result.status, OK)
+                self.assertEqual((d1.result, d1.basis, d1.points), (None, None, None))
+                self.assertIn('다시 맞춰', d1.note)
+
+
 @unittest.skipUnless(os.environ.get('DISPLAY') or sys.platform == 'win32', 'needs a display')
 class Screen404(unittest.TestCase):
     def setUp(self):
@@ -478,6 +564,24 @@ class Screen404(unittest.TestCase):
             n1.unlink()                                                                    # 기준이 없어지면 전부
             self.app.show()
             self.assertEqual([self.app.tree.item(r, 'values')[2] for r in rows], ['다시 맞춤'] * 2)
+
+    def test_opening_an_old_record_says_to_match_again_and_shows_no_result(self):
+        with tempfile.TemporaryDirectory() as d, patch.object(session, 'align', quick):
+            _n1, _n2, d1 = self.loaded(d)
+            self.app.start_align()
+            self.settle()
+            saved = self.app.save_to(Path(d) / '결과')
+            spoiled_record(saved, d1)
+            with patch('compare_app.messagebox') as box:
+                self.assertTrue(self.app.reopen(saved))
+            self.assertTrue(box.showwarning.called, '이전 시험판 기록이라고 알리지 않았습니다')
+            self.assertIn('이전 시험판 기록이므로 다시 맞춰 주세요', box.showwarning.call_args.args[1])
+            self.root.update()
+            rows = self.app.tree.get_children()
+            self.assertEqual([self.app.tree.item(r, 'values')[2] for r in rows], ['다시 맞춤'] * 2)
+            self.app.tree.selection_set(rows[1])
+            self.root.update()
+            self.assertIn('이전 시험판 기록', self.app.status_text.get())
 
     def test_points_being_picked_are_dropped_when_the_photo_changes(self):
         with tempfile.TemporaryDirectory() as d:

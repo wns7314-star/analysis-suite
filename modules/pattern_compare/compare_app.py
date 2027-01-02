@@ -442,6 +442,9 @@ class CompareApp:
         self.refresh()
         if work.items:
             self.tree.selection_set('0')
+        if work.old_record:
+            messagebox.showwarning(TITLE, f'{session.OLD_NOTE}\n사진 목록과 정보 띠만 가져왔고, 저장된 결과와 기준점은 쓰지 않았습니다. '
+                                   '[위치 맞추기]를 눌러 주세요.', parent=self.root)
         if work.changed:
             names = '\n'.join(p.name for p in work.changed)
             messagebox.showwarning(TITLE, f'저장 뒤 바뀌었거나 없어진 사진이 있어 그 결과는 쓰지 않았습니다. 다시 맞춰 주세요.\n{names}',
