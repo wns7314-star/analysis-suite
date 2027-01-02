@@ -29,7 +29,7 @@ def sha(path):
 
 def photos(folder, layer=(0, 0)):
     """정상 두 장과 불량 한 장을 PNG로: 불량은 같은 무늬의 다른 자리, 작은 회전."""
-    folder = Path(folder)
+    folder = Path(folder).resolve()        # Windows 임시 폴더의 짧은 이름(RUNNER~1)도 실제 이름으로: 화면은 실제 경로로 기억한다
     (folder / '정상').mkdir()
     (folder / '불량').mkdir()
     a, ta = shot(canvas('plain'), (1200, 1200), -.3, SIZE, seed=1)
@@ -43,7 +43,7 @@ def photos(folder, layer=(0, 0)):
 
 def stacked(folder, layer):
     """Dot #401 판: Data 층만 밀린 불량 → 위치는 '확인 필요'."""
-    folder = Path(folder) / '사진'
+    folder = Path(folder).resolve() / '사진'
     folder.mkdir()
     a, ta = shot(pattern_scenes.stack(140), (700, 700), 0, SIZE, blur=.9, noise=1.2, seed=10)
     b, tb = shot(pattern_scenes.stack(140, layer), (700, 700), 0, SIZE, blur=.9, noise=1.2, seed=11)
