@@ -1018,6 +1018,10 @@ MUTATIONS = [
      '"유지 확인"), review=moved_review)', '"유지 확인"), review=moved_review and len(plan.mapping) < 3)',
      ["test_pc_bugfixes.MovedTogether371.test_a_move_is_asked_however_many_values_fit",
       "test_pc_bugfixes.MovedTogether371.test_missing_values_never_mix_places_through_the_app"]),
+    ('원칙 문서가 배포본에 섞임 (#424)', 'tools/build_windows.py',
+     '                "docs/": "개발 원칙 문서 (작업방 #424, 배포본에는 넣지 않음)"}',
+     '                }',
+     ['test_packaging.PrincipleDocs424.test_the_three_principle_documents_are_kept_in_the_repository_not_shipped']),
 ]
 
 

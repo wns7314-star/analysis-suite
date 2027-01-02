@@ -51,6 +51,35 @@ class PackageList(unittest.TestCase):
         self.assertIn("시작하기.html", str(caught.exception))
 
 
+class PrincipleDocs424(unittest.TestCase):
+    """작업방 #424 (쥬드님 결정): 제품·화면·보안 원칙 문서 3종을 저장소에 두고, 배포본에는 넣지 않는다."""
+    DOCS = ("docs/PRODUCT.md", "docs/DESIGN.md", "docs/SECURITY.md")
+
+    def test_the_three_principle_documents_are_kept_in_the_repository_not_shipped(self):
+        import build_windows as b
+        listed = (BASE / "SOURCE_FILES.txt").read_text("utf-8").splitlines()
+        for name in self.DOCS:
+            self.assertTrue((BASE / name).is_file(), name)
+            self.assertIn(name, listed)
+        for product in b.PRODUCTS.values():
+            try:
+                ship, excluded = b.plan(BASE, product=product)
+            except b.PackagingError as e:
+                self.fail(f'{product.name} 배포 목록이 원칙 문서를 어디에도 두지 못함: {e}')
+            self.assertEqual([n for n in ship if n.startswith("docs/")], [], product.name)
+            self.assertTrue(set(self.DOCS) <= set(excluded), product.name)
+
+    def test_the_documents_keep_the_rules_the_team_works_by(self):
+        text = {n: (BASE / n).read_text("utf-8") for n in self.DOCS}
+        security = text["docs/SECURITY.md"]
+        for rule in ("회사 사진", "외부", "합성 데이터", "읽기 전용", "토큰"):
+            self.assertIn(rule, security, rule)
+        self.assertIn("위치가 맞았다는 뜻", text["docs/PRODUCT.md"])         # 현미경 비교 '맞음'의 뜻
+        self.assertIn("RunTAT", text["docs/PRODUCT.md"])
+        for rule in ("영문", "1280", "schema", "검토"):
+            self.assertIn(rule, text["docs/DESIGN.md"], rule)
+
+
 class FinalZip(unittest.TestCase):
     """The ZIP that is unpacked, run and uploaded: a declared web file, a runtime or launcher file missing fails."""
 

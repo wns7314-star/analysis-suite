@@ -33,6 +33,9 @@ checks/test_runtat.py
 checks/test_tool_restructure.py
 checks/test_user_flow.py
 checks/test_ux_p0.py
+docs/DESIGN.md
+docs/PRODUCT.md
+docs/SECURITY.md
 modules/comparison/comparison_data.py
 modules/comparison/guide.json
 modules/comparison/module.json

@@ -35,7 +35,8 @@ EXCLUDE = {
     "run_tat.py": "별도 프로그램 RunTAT", "RunTAT_안내.html": "별도 프로그램 RunTAT",
     "checks/test_runtat.py": "별도 프로그램 RunTAT의 검사",
 }
-EXCLUDE_DIRS = {"tools/": "빌드 도구 (고지문은 runtime에 따로 복사)", "runtat/": "별도 프로그램 RunTAT"}
+EXCLUDE_DIRS = {"tools/": "빌드 도구 (고지문은 runtime에 따로 복사)", "runtat/": "별도 프로그램 RunTAT",
+                "docs/": "개발 원칙 문서 (작업방 #424, 배포본에는 넣지 않음)"}
 REQUIRED = (
     "시작하기.html", "모듈_추가.md", "modules/ocr/README_사용방법.md",
     "modules/ocr/examples/정상불량_비교표_예제.json",
