@@ -55,7 +55,8 @@ class MenuRestructure(unittest.TestCase):
         self.assertEqual(errors, [])
         shown = [t.id for t in tools if not t.hidden]
         # Run · TAT 현황은 별도 프로그램(run_tat.py)으로 나감 (쥬드님 #277): 메뉴에 없음
-        self.assertEqual(shown, ["comparison", "ocr", "eds", "metrology", "image"])
+        # 현미경 다른 점 찾기(시험판, 작업방 #404)는 맨 뒤에 더해짐: 기존 도구의 순서와 단계는 그대로
+        self.assertEqual(shown, ["comparison", "ocr", "eds", "metrology", "image", "pattern_compare"])
         titles = {t.id: t.title for t in tools}
         self.assertEqual(titles["comparison"], "두 장 겹쳐 비교")
         comparison = next(t for t in tools if t.id == "comparison")
@@ -82,6 +83,7 @@ class MenuRestructure(unittest.TestCase):
                 self.assertNotIn("statistics_tool", hub.step_cards)
                 menu = [i for g in hub.tool_tree.get_children() for i in hub.tool_tree.get_children(g)]
                 self.assertEqual(menu[0], "comparison")
+                self.assertEqual(menu[-1], "pattern_compare")
                 self.assertNotIn("statistics_tool", menu)
                 self.assertNotIn("runtat", menu)
                 self.assertFalse(hub.tool_tree.exists("statistics_tool"))

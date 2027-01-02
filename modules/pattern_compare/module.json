@@ -1,0 +1,11 @@
+{
+  "schema": 1,
+  "id": "pattern_compare",
+  "title": "현미경 다른 점 찾기",
+  "version": "0.1.0",
+  "order": 60,
+  "description": "정상 사진 여러 장과 불량 사진을 같은 반복 무늬끼리 겹쳐, 정상과 다르게 보이는 곳의 후보를 표시합니다. 시험판이며 불량 판정이 아닙니다. 사진은 이 PC 안에서만 씁니다.",
+  "entry": "panel.py",
+  "panel_entry": "panel.py",
+  "runtime": "python"
+}

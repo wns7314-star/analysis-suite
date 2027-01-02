@@ -29,6 +29,7 @@ checks/test_metrology.py
 checks/test_mutation_harness.py
 checks/test_packaging.py
 checks/test_pattern_align.py
+checks/test_pattern_detect.py
 checks/test_pc_bugfixes.py
 checks/test_responsiveness.py
 checks/test_runtat.py
@@ -105,6 +106,11 @@ modules/ocr/tests/test_ordering_v23.py
 modules/ocr/tests/test_regressions_v22.py
 modules/pattern_compare/align.py
 modules/pattern_compare/check_align.py
+modules/pattern_compare/detect.py
+modules/pattern_compare/guide.json
+modules/pattern_compare/module.json
+modules/pattern_compare/panel.py
+modules/pattern_compare/session.py
 modules/statistics_tool/data_verdict.py
 requirements.txt
 run_module.py

@@ -1314,6 +1314,7 @@ from test_tool_restructure import MenuRestructure, TagRules, ReviewScreenTags, T
 from test_user_flow import CaseResults, HubFlow, NoReferenceCycles, Warmup, BackgroundGivesWay62, SlowFiles62
 from test_responsiveness import AddingInTheBackground327, Responsiveness306  # noqa: E402  작업방 #306·#327
 from test_pattern_align import PatternAlign398  # noqa: E402  현미경 비교 1단계 위치 맞춤
+from test_pattern_detect import PatternDetect404, PatternJpeg404, PatternScreen404, PatternWork404  # noqa: E402  2단계 다른 점 찾기·화면
 
 
 def unexpected_window(kind):
