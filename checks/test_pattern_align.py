@@ -1,6 +1,7 @@
 """현미경 비교 1단계 위치 맞춤 (작업방 #398): 정답을 아는 합성 사진으로만 확인한다."""
 import csv
 import hashlib
+import io
 import sys
 import tempfile
 import unittest
@@ -176,6 +177,32 @@ class PatternAlign398(unittest.TestCase):
             self.assertEqual(len(list((t / '결과').glob('*.png'))), 2)
             for bad in (t / '불량', t / '불량/안쪽', t / '결과'):          # 사진 폴더 안, 이미 쓴 폴더는 거절
                 self.assertEqual(check_align.main(['--normal', str(t / '정상'), '--defect', str(t / '불량'), '--out', str(bad)]), 2)
+
+
+def jpeg(a, quality=88):
+    f = io.BytesIO()
+    Image.fromarray(a).save(f, 'JPEG', quality=quality)
+    return np.asarray(Image.open(f))
+
+
+class PatternJpeg404(unittest.TestCase):
+    """JPEG 압축 흔적을 다른 칸·밀린 층으로 보아 모든 사진이 '확인 필요'가 되던 문제 (작업방 #404)."""
+
+    def test_compressed_pictures_are_matched(self):
+        ia, ta = shot(canvas('plain'), (1200, 1200), -.3, SIZE, seed=0, tilt=.05)
+        ib, tb = shot(canvas('plain'), (1010, 1160), .9, SIZE, seed=99, light=.9)
+        for quality in (95, 88):
+            with self.subTest(quality):
+                r = align(jpeg(ia, quality), jpeg(ib, quality))
+                self.assertEqual((r.status, r.reasons), (OK, []))
+                self.assertLess(miss(r.matrix, ta, tb, SIZE, CELL), .3)
+
+    def test_a_moved_layer_is_still_held_back_when_compressed(self):
+        for contrast in (110, 140):
+            with self.subTest(contrast):
+                a, _ = shot(pattern_scenes.stack(contrast), (700, 700), 0, SIZE, noise=1.2, seed=10)
+                b, _ = shot(pattern_scenes.stack(contrast, (2, 0)), (717, 690), .7, SIZE, noise=1.2, seed=11)
+                self.assertEqual(align(jpeg(a), jpeg(b)).status, CHECK)
 
 
 if __name__ == '__main__':

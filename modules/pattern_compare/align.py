@@ -36,6 +36,7 @@ LOST_SHARE = 0.75        # 이보다 많으면 같은 무늬가 아님
 EVEN_GAP = 0.012         # 칸들의 가운데값: 사진 전체에 고르게 남는 어긋남 (층 전체 밀림)
 BLUR_RATIO = 0.75        # 잔무늬 세기의 비율이 이보다 작으면 초점이 다름
 TILES = (6, 8)
+GRAIN_LIMIT = 3.0        # 밝기: 굵은 잡음으로 인정하는 최대
 
 
 @dataclass
@@ -109,6 +110,18 @@ def noise_of(a):
     k = np.array([[1, -2, 1], [-2, 4, -2], [1, -2, 1]], np.float32) / 6
     r = _3d(cv2.filter2D(a, -1, k))[1:-1, 1:-1]
     return np.array([np.median(np.abs(r[..., c])) / 0.6745 for c in range(r.shape[2])], np.float32)
+
+
+def _grain(a):
+    """무늬가 아닌 얼룩까지 본 잡음.  JPEG는 가는 잡음을 지우고 굵은 얼룩과 윤곽 둘레의 번짐을 남겨 화소 잡음만으로는 몇 배 작게
+    재이고, 그러면 압축 흔적을 다른 칸·다른 층으로 본다.  가는 무늬를 잡음으로 여기지 않게 굵은 쪽에서 잰 값에는 상한을 둔다."""
+    import cv2
+    fine = noise_of(a)
+    wide = 0
+    for n, more in ((2, 1.2), (4, 1.7)):
+        small = _3d(cv2.resize(a, (a.shape[1] // n, a.shape[0] // n), interpolation=cv2.INTER_AREA))
+        wide = np.maximum(wide, more * n * noise_of(small))
+    return np.maximum(fine, np.minimum(wide, GRAIN_LIMIT))
 
 
 def _warp(a, matrix, size, linear=True):
@@ -323,7 +336,7 @@ def _layers(fa, ma, fb, mb, matrix, sigma, most=24_000):
     """구조별 위치: A의 윤곽을 방향과 양쪽 밝기로 나누고, 묶음마다 B에서 윤곽에 수직으로 얼마나 밀렸는지 잰다.
     밝기 차이의 크기로 무게를 주지 않으므로 뚜렷한 층이 약한 층을 가리지 못한다.  묶음은 정상 사진으로만 정하고
     가운데값을 쓰므로 B의 일부에만 있는 결함은 층 밀림이 되지 않는다.
-    [(수직 방향 0~180도, 밀린 양 px, 점 수, 모양이 맞아 믿을 수 있는 값인지)]"""
+    [(수직 방향 0~180도, 밀린 양 px, 점 수, 모양이 맞아 믿을 수 있는 값인지, 그 가운데값의 불확실한 폭 px)]"""
     import cv2
     h, w = fb.shape[:2]
     aw = _3d(_warp(fa, matrix, (w, h)))
@@ -391,16 +404,21 @@ def _layers(fa, ma, fb, mb, matrix, sigma, most=24_000):
             continue
         turn = int(sector[mine][0])
         value = float(np.median(shift[mine]))
-        found.append((float(turn % 4 * 45), value if turn < 4 else -value, int(mine.sum()),
-                      bool(lost[mine].mean() < .5 and abs(value) < reach - .5)))
+        sure = bool(lost[mine].mean() < .5 and abs(value) < reach - .5)
+        # 점마다 제각각이면(압축 흔적) 가운데값도 흔들린다.  한 윤곽의 이웃 점 8개쯤은 같은 것을 보므로 하나로 센다.
+        # 밀린 층은 점들이 같은 양을 말하므로 이 폭이 작다.  모양을 못 알아보는 구조에는 봐주지 않는다
+        rough = 1.4826 * float(np.median(np.abs(shift[mine] - value))) if sure else 0.0
+        found.append((float(turn % 4 * 45), value if turn < 4 else -value, int(mine.sum()), sure,
+                      2.5 * rough / math.sqrt(mine.sum() / 8)))
     return found
 
 
-def _layer_gap(layers):
-    """같은 방향을 재는 구조끼리의 차이와, 맞춘 자리에서 벗어난 양 가운데 가장 큰 값."""
+def _layer_gap(layers, certain=False):
+    """같은 방향을 재는 구조끼리의 차이와, 맞춘 자리에서 벗어난 양 가운데 가장 큰 값.  certain: 불확실한 폭을 뺀 만큼만 센다."""
     gap = 0.0
     for turn in {d for d, *_ in layers}:
-        moved = [s for d, s, *_ in layers if d == turn] + [0.0]
+        moved = [math.copysign(max(0.0, abs(s) - loose), s) if certain else s
+                 for d, s, _n, _sure, loose in layers if d == turn] + [0.0]
         gap = max(gap, max(moved) - min(moved))
     return gap
 
@@ -440,7 +458,7 @@ def align(a, b, exclude_a=(), exclude_b=(), points=None):
     wide = .08 * max(sa.shape[:2])
     fa, fb = _flat(sa, ma, wide), _flat(sb, mb, wide)
     na, nb = noise_of(sa), noise_of(sb)
-    sigma = float(max(np.sqrt((na ** 2 + nb ** 2).mean()), .3))
+    sigma = float(max(np.sqrt((_grain(sa) ** 2 + _grain(sb) ** 2).mean()), .3))
     for f, m, n, name in ((fa, ma, na, '정상'), (fb, mb, nb, '불량')):
         smooth = _3d(cv2.GaussianBlur(f, (0, 0), 1.5))[m > 0]
         if m.mean() < .3 or float(np.sqrt((smooth ** 2).mean())) < max(1.5, 1.0 * float(n.mean())):
@@ -515,7 +533,7 @@ def align(a, b, exclude_a=(), exclude_b=(), points=None):
     wide = .08 * max(sa.shape[:2])
     fa, fb = _flat(sa, ma, wide), _flat(sb, mb, wide)
     na, nb = noise_of(sa), noise_of(sb)
-    sigma = float(max(np.sqrt((na ** 2 + nb ** 2).mean()), .3))
+    sigma = float(max(np.sqrt((_grain(sa) ** 2 + _grain(sb) ** 2).mean()), .3))
     matrix, _ = _fit(fa, ma, fb, mb, _at_scale(matrix, k), sigma, most=400_000)
 
     # 3. 믿을 수 있는지: 서로 겹치지 않는 두 부분으로 따로 맞춰 본다
@@ -527,8 +545,8 @@ def align(a, b, exclude_a=(), exclude_b=(), points=None):
     out.error_px = apart(halves[0], halves[1], (w, h)) / k
     # 두 부분이 같은 층에 함께 끌려갈 수 있으므로, 구조별로도 같은 위치를 말하는지 본다
     layers = _layers(fa, ma, fb, mb, matrix, sigma)
-    split = _layer_gap(layers) / k > ERROR_LIMIT             # 모양이 달라 양을 못 재는 구조도 어긋난 근거로 센다
-    out.layer_gap = _layer_gap([g for g in layers if g[3]]) / k
+    split = _layer_gap(layers, True) / k > ERROR_LIMIT             # 모양이 달라 양을 못 재는 구조도 어긋난 근거로 센다
+    out.layer_gap = _layer_gap([g for g in layers if g[3]], not split) / k
     if split:
         much = f'{out.layer_gap:.1f} px ' if out.layer_gap > ERROR_LIMIT else ''
         out.layer_gap = out.layer_gap if much else None
@@ -547,7 +565,7 @@ def align(a, b, exclude_a=(), exclude_b=(), points=None):
             matrix = clicked
             kept = pulled <= CLICK_LIMIT
             layers = _layers(fa, ma, fb, mb, matrix, sigma)
-    out.layers = [(d, s / k, n, sure) for d, s, n, sure in layers]
+    out.layers = [(d, s / k, n, sure) for d, s, n, sure, _loose in layers]
     out.matrix = _rescale(matrix, k)
     out.scale = float(math.hypot(out.matrix[0, 0], out.matrix[1, 0]))
     out.angle = math.degrees(math.atan2(out.matrix[1, 0], out.matrix[0, 0]))

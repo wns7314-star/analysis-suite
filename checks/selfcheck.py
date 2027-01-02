@@ -1313,8 +1313,8 @@ from test_tool_restructure import MenuRestructure, TagRules, ReviewScreenTags, T
 # Run · TAT 현황은 별도 프로그램(RunTAT): 검사 checks/test_runtat.py는 그 설치본에서 실행
 from test_user_flow import CaseResults, HubFlow, NoReferenceCycles, Warmup, BackgroundGivesWay62, SlowFiles62
 from test_responsiveness import AddingInTheBackground327, Responsiveness306  # noqa: E402  작업방 #306·#327
-from test_pattern_align import PatternAlign398  # noqa: E402  현미경 비교 1단계 위치 맞춤
-from test_pattern_app import Session404, Screen404  # noqa: E402  현미경 비교 화면 (작업방 #404)
+from test_pattern_align import PatternAlign398, PatternJpeg404  # noqa: E402  현미경 비교 1단계 위치 맞춤
+from test_pattern_app import Session404, Screen404, Version412  # noqa: E402  현미경 비교 화면 (작업방 #404)
 
 
 def unexpected_window(kind):

@@ -1,13 +1,17 @@
 """현미경 비교 화면 (작업방 #404): 정상·불량 사진을 골라 위치를 맞추고, 겹쳐 보고, 결과를 저장·다시 연다.
 합성 사진으로만 확인한다.  회사 사진이 아니며 실제 사진에서의 정확도를 뜻하지 않는다."""
+import gc
 import hashlib
 import json
 import os
 import sys
 import tempfile
+import threading
+import time
 import unittest
 from functools import lru_cache
 from pathlib import Path
+from unittest.mock import patch
 
 import numpy as np
 from PIL import Image
@@ -16,7 +20,7 @@ BASE = Path(__file__).resolve().parents[1]
 sys.path[:0] = [str(BASE), str(BASE / 'modules/pattern_compare'), str(BASE / 'checks')]
 import pattern_scenes  # noqa: E402
 import session  # noqa: E402
-from align import CHECK, OK  # noqa: E402
+from align import CHECK, FAIL, OK, Alignment  # noqa: E402
 from pattern_scenes import CELL, miss, shot  # noqa: E402
 
 SIZE = (560, 420)
@@ -172,6 +176,154 @@ class Session404(unittest.TestCase):
         self.assertEqual(session.band((1000, 800), 10), ((0, 720.0, 1000, 800),))
 
 
+def flat(path, value=90):
+    """같은 이름의 다른 사진으로 바꾼다 (무늬 없음: 실제로 맞추면 '비교 못 함')."""
+    Image.fromarray(np.full((SIZE[1], SIZE[0], 3), value, np.uint8)).save(path)
+
+
+def quick(a, b, *_exclude, points=None):
+    """위치 계산을 대신한다: 여기서 보는 것은 결과가 어느 사진·설정의 것인지다."""
+    r = Alignment(OK, [], manual=points is not None)
+    r.matrix = np.eye(3)
+    return r
+
+
+class Version412(unittest.TestCase):
+    """맞춘 결과는 계산에 쓴 사진 버전과 설정에만 속한다 (Dot #412 블로커 A·B)."""
+
+    def setUp(self):
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        self.dir = Path(folder.name).resolve()
+        (self.n1, self.n2, self.d1), _ = photos(self.dir)
+
+    def fast(self):
+        p = patch.object(session, 'align', quick)
+        p.start()
+        self.addCleanup(p.stop)
+
+    def matched(self):
+        work = session.Session()
+        work.add([self.n1, self.n2], '정상')
+        work.add([self.d1], '불량')
+        work.align_all()
+        return work
+
+    def reopened(self, name='첫 저장'):
+        return session.Session.reopen(self.matched().save(self.dir / name))
+
+    def test_a_photo_swapped_after_reopening_never_takes_over_the_old_match(self):
+        work = self.reopened()                                                    # 실제 위치 계산으로 Dot의 재현 그대로
+        n2, d1 = work.items
+        self.assertEqual((n2.result.status, d1.result.status), (OK, OK))
+        flat(self.d1)
+        self.assertEqual(work.recheck([d1]), [d1])
+        work.image(d1)
+        self.assertIsNone(d1.result)
+        self.assertIn('다시 맞춰', session.verdict(d1))
+        self.assertEqual(n2.result.status, OK)                                    # 바뀌지 않은 사진의 맞춤은 그대로
+        saved = work.save(self.dir / '다시 저장')
+        entry = json.loads(saved.read_text(encoding='utf-8'))['items'][1]
+        self.assertNotIn('result', entry)
+        self.assertIsNone(session.Session.reopen(saved).items[1].result)
+        work.align_all()
+        self.assertEqual(d1.result.status, FAIL)                                  # 새 사진의 실제 결과
+        self.assertEqual(d1.basis, (sha(self.n1), sha(self.d1), 0))
+
+    def test_a_photo_swapped_between_the_check_and_the_read_is_caught(self):
+        self.fast()
+        work = self.reopened()
+        flat(self.d1)
+        work.image(work.items[1])                                                 # 대조를 건너뛰고 바로 읽어도
+        self.assertIsNone(work.items[1].result)
+
+    def test_saving_checks_the_files_whether_or_not_they_were_looked_at(self):
+        self.fast()
+        for seen in (True, False):
+            for how in ('change', 'delete'):
+                with self.subTest(seen=seen, how=how):
+                    original = self.d1.read_bytes()
+                    work = self.matched() if seen else self.reopened(f'저장 {how}')
+                    flat(self.d1) if how == 'change' else self.d1.unlink()
+                    out = self.dir / f'결과 {seen} {how}'
+                    with self.assertRaisesRegex(ValueError, 'D1.png'):
+                        work.save(out)
+                    self.assertFalse(out.exists())
+                    self.assertIsNone(work.items[1].result)
+                    saved = work.save(out)                                        # 알린 뒤에는 결과 없이 저장한다
+                    self.assertNotIn('result', json.loads(saved.read_text(encoding='utf-8'))['items'][1])
+                    self.d1.write_bytes(original)
+
+    def test_a_changed_or_deleted_base_drops_every_match(self):
+        self.fast()
+        original = self.n1.read_bytes()
+        for seen in (True, False):
+            for how in ('change', 'delete'):
+                with self.subTest(seen=seen, how=how):
+                    work = self.matched() if seen else self.reopened(f'저장 {how}')
+                    flat(self.n1) if how == 'change' else self.n1.unlink()
+                    self.assertEqual(work.recheck([work.items[1]]), [work.base])
+                    self.assertEqual([(p.result, p.points) for p in work.items], [(None, None)] * 2)
+                    self.assertTrue(all('기준' in p.note for p in work.items))
+                    self.n1.write_bytes(original)
+                    work.align_all()
+                    self.assertEqual([p.result.status for p in work.items], [OK, OK])
+
+    def test_changed_then_restored_or_replaced_photos_can_be_matched_again(self):
+        self.fast()
+        original = self.d1.read_bytes()
+        saved = self.matched().save(self.dir / '저장')
+        for restore in (True, False):
+            with self.subTest(restore=restore):
+                flat(self.d1)
+                work = session.Session.reopen(saved)
+                self.assertEqual(work.changed, [self.d1])
+                if restore:
+                    self.d1.write_bytes(original)
+                self.assertIsNone(work.items[1].result)                           # 되돌려도 저절로 살아나지 않는다
+                work.align_all()
+                self.assertIsNotNone(work.items[1].result, '바뀌었다고 알린 사진을 다시 맞추지 않았습니다')
+                self.assertEqual((work.items[1].result.status, work.items[1].note), (OK, ''))
+                self.assertEqual(work.items[1].basis[1], sha(self.d1))
+
+    def test_a_photo_that_was_missing_is_matched_once_it_is_back(self):
+        self.fast()
+        for path in (self.d1, self.n1):
+            with self.subTest(path.name):
+                original = path.read_bytes()
+                path.unlink()
+                work = self.matched()
+                self.assertEqual(work.items[1].result.status, FAIL)
+                path.write_bytes(original)
+                work.align_all()
+                self.assertEqual(work.items[1].result.status, OK)
+
+    def test_a_photo_or_band_changed_while_matching_leaves_no_result(self):
+        self.fast()
+        for what in ('불량', '기준', '정보 띠'):
+            with self.subTest(what):
+                work = session.Session()
+                work.add([self.n1], '정상')
+                work.add([self.d1], '불량')
+                path = self.n1 if what == '기준' else self.d1
+                original = path.read_bytes()
+                done = next(work.begin().run())                                   # 계산은 끝났고 아직 남기지 않았다
+                work.set_band(5) if what == '정보 띠' else flat(path)
+                self.assertIsNone(work.commit(done))
+                self.assertIsNone(work.items[0].result)
+                self.assertIn('다시 맞춰', work.items[0].note)
+                path.write_bytes(original)
+
+    def test_points_are_not_used_on_another_version_of_the_photo(self):
+        self.fast()
+        work = self.matched()
+        points = ([(60, 50), (480, 330)], [(60, 50), (480, 330)])
+        flat(self.d1)
+        self.assertIsNone(work.align_one(work.items[1], points))
+        self.assertIsNone(work.items[1].points)
+        self.assertEqual(work.align_one(work.items[1], points).status, OK)        # 새 사진을 알고 다시 찍으면 쓴다
+
+
 @unittest.skipUnless(os.environ.get('DISPLAY') or sys.platform == 'win32', 'needs a display')
 class Screen404(unittest.TestCase):
     def setUp(self):
@@ -184,9 +336,10 @@ class Screen404(unittest.TestCase):
 
     def tearDown(self):
         self.root.destroy()
+        self.app = self.root = None
+        gc.collect()                   # 닫은 창은 여기서 치운다: 다음 검사의 작업 스레드가 치우면 Tcl이 멈춘다
 
     def settle(self, seconds=60):
-        import time
         end = time.time() + seconds
         while self.app.busy() and time.time() < end:
             self.root.update()
@@ -236,6 +389,133 @@ class Screen404(unittest.TestCase):
             item = self.app.work.items[0]
             self.assertTrue(item.result.manual)
             self.assertEqual(self.app.tree.item(self.app.tree.get_children()[0], 'values')[2], item.result.status)
+
+    def loaded(self, d):
+        (n1, n2, d1), _ = photos(d)
+        self.app.add_files([n1, n2], '정상')
+        self.app.add_files([d1], '불량')
+        return n1, n2, d1
+
+    def press_up(self, times):
+        """정보 띠의 위 화살표를 실제로 누른다."""
+        spin = self.app.spin
+        self.root.update()
+        x = y = None
+        for px in range(spin.winfo_width() - 1, 0, -1):
+            for py in range(spin.winfo_height()):
+                if 'uparrow' in spin.identify(px, py):
+                    x, y = px, py + 2
+                    break
+            if x:
+                break
+        self.assertIsNotNone(x, '위 화살표를 찾지 못했습니다')
+        for _ in range(times):
+            spin.event_generate('<ButtonPress-1>', x=x, y=y)
+            spin.event_generate('<ButtonRelease-1>', x=x, y=y)
+        self.root.update()
+
+    def test_the_band_cannot_drift_from_what_is_matched_and_saved(self):
+        gate, used = threading.Event(), []
+
+        def slow(a, b, exclude_a, exclude_b, points=None):
+            gate.wait(20)
+            used.append((exclude_a, exclude_b))
+            return quick(a, b)
+        with tempfile.TemporaryDirectory() as d, patch.object(session, 'align', slow):
+            self.loaded(d)
+            self.press_up(2)
+            self.assertEqual((self.app.band.get(), self.app.work.band_percent), (2, 2))    # 평소에는 눌린다
+            self.app.start_align()
+            first = self.app.thread
+            try:
+                self.press_up(5)
+                self.assertEqual((self.app.band.get(), self.app.work.band_percent), (2, 2))
+                self.assertTrue(all(w.instate(['disabled']) for w in self.app.locked))
+                self.app.band.set(7)                                                       # 다른 길로 바뀌어도 되돌린다
+                self.app.band_changed()
+                self.assertEqual(self.app.band.get(), 2)
+                self.app.start_align()                                                     # 겹쳐 시작하지 않는다
+                self.assertIs(self.app.thread, first)
+                self.assertIsNone(self.app.save_to(Path(d) / '도중'))
+            finally:
+                gate.set()
+            self.settle()
+            self.assertFalse(any(w.instate(['disabled']) for w in self.app.locked))
+            self.assertEqual(used, [(session.band(SIZE, 2),) * 2] * 2)
+            saved = json.loads(self.app.save_to(Path(d) / '결과').read_text(encoding='utf-8'))
+            self.assertEqual((saved['band_percent'], self.app.band.get()), (2, 2))
+            self.assertEqual([i['result']['status'] for i in saved['items']], [OK, OK])
+
+    def test_a_typed_band_is_applied_before_matching_and_saving(self):
+        """ttk 단추는 눌러도 입력 칸의 포커스를 가져가지 않아, 적은 값이 반영되지 않은 채 맞추고 저장할 수 있었다."""
+        with tempfile.TemporaryDirectory() as d, patch.object(session, 'align', quick):
+            self.loaded(d)
+            self.app.band.set(6)
+            self.app.start_align()
+            self.settle()
+            self.assertEqual({p.basis[2] for p in self.app.work.items}, {6})
+            self.app.band.set(9)
+            with patch('compare_app.messagebox') as box:
+                self.assertIsNone(self.app.save_to(Path(d) / '결과'))
+            self.assertTrue(box.showwarning.called)
+            self.assertFalse((Path(d) / '결과').exists())
+            self.assertEqual([p.result for p in self.app.work.items], [None, None])
+
+    def test_choosing_a_photo_swapped_after_reopening_shows_it_must_be_matched_again(self):
+        with tempfile.TemporaryDirectory() as d, patch.object(session, 'align', quick):
+            n1, n2, d1 = self.loaded(d)
+            self.app.start_align()
+            self.settle()
+            saved = self.app.save_to(Path(d) / '결과')
+            self.assertTrue(self.app.reopen(saved))
+            self.root.update()
+            flat(d1)
+            rows = self.app.tree.get_children()
+            self.app.tree.selection_set(rows[1])
+            self.root.update()
+            self.assertEqual([self.app.tree.item(r, 'values')[2] for r in rows], [OK, '다시 맞춤'])
+            self.assertIn('다시 맞춰', self.app.status_text.get())
+            n1.unlink()                                                                    # 기준이 없어지면 전부
+            self.app.show()
+            self.assertEqual([self.app.tree.item(r, 'values')[2] for r in rows], ['다시 맞춤'] * 2)
+
+    def test_points_being_picked_are_dropped_when_the_photo_changes(self):
+        with tempfile.TemporaryDirectory() as d:
+            _n1, _n2, d1 = self.loaded(d)
+            self.app.tree.selection_set(self.app.tree.get_children()[1])
+            self.root.update()
+            self.app.start_points()
+            self.app.pick_at_image(50, 50)
+            self.app.pick_at_image(50, 50)
+            self.assertEqual(len(self.app.picks[1]), 1)
+            flat(d1)
+            self.app.pick_at_image(300, 200)
+            self.assertIsNone(self.app.picks)
+
+    def test_closing_while_matching_waits_for_the_photo_in_hand_and_leaves_nothing_scheduled(self):
+        gate, calls = threading.Event(), []
+
+        def slow(a, b, *_exclude, points=None):
+            calls.append(1)
+            gate.wait(20)
+            return quick(a, b)
+        with tempfile.TemporaryDirectory() as d, patch.object(session, 'align', slow):
+            self.loaded(d)
+            self.app.start_align()
+            worker, closed = self.app.thread, []
+            end = time.time() + 20
+            while not calls and time.time() < end:
+                time.sleep(.01)
+            with patch.object(self.root, 'destroy', lambda: closed.append(worker.is_alive())):
+                self.app.close()
+                self.root.update()
+                self.assertEqual(closed, [])
+                gate.set()
+                while not closed and time.time() < end:
+                    self.root.update()
+                    time.sleep(.01)
+            self.assertEqual((closed, len(calls)), ([False], 1))                           # 다음 사진은 시작하지 않는다
+            self.assertIsNone(self.app.poll)
 
 
 if __name__ == '__main__':

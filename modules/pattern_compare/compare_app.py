@@ -40,7 +40,10 @@ class CompareApp:
         self.work = session.Session()
         self.jobs: queue.Queue = queue.Queue()
         self.thread: threading.Thread | None = None
+        self.stop = threading.Event()  # 창을 닫는 중: 다음 사진부터는 맞추지 않는다
+        self.poll = None
         self.picks = None              # 기준점 찍는 중: ([정상 점], [불량 점])
+        self.picking = None            # 그 기준점을 찍고 있는 사진
         self.blink = None
         self.frame = None              # 지금 그린 사진: (배율, 왼쪽 여백, 위 여백)
         self.mode = tk.StringVar(value='겹침')
@@ -48,21 +51,28 @@ class CompareApp:
         self.status_text = tk.StringVar(value='정상 사진을 고르세요. 처음 고른 정상 사진이 기준입니다.')
         self.progress_text = tk.StringVar(value='')
         self._build()
+        root.protocol('WM_DELETE_WINDOW', self.close)
+        self.view.bind('<Destroy>', lambda _e: self._quiet())
 
     # 화면 -----------------------------------------------------------------
     def _build(self):
         top = ttk.Frame(self.root, padding=(10, 8))
         top.pack(fill='x')
-        ttk.Button(top, text='정상 사진 고르기', command=lambda: self.choose('정상')).pack(side='left')
-        ttk.Button(top, text='불량 사진 고르기', command=lambda: self.choose('불량')).pack(side='left', padx=(6, 0))
+        normal = ttk.Button(top, text='정상 사진 고르기', command=lambda: self.choose('정상'))
+        normal.pack(side='left')
+        defect = ttk.Button(top, text='불량 사진 고르기', command=lambda: self.choose('불량'))
+        defect.pack(side='left', padx=(6, 0))
         ttk.Label(top, text='아래 정보 띠 빼기(%)').pack(side='left', padx=(14, 4))
-        spin = ttk.Spinbox(top, from_=0, to=30, width=4, textvariable=self.band, command=self.band_changed)
+        self.spin = spin = ttk.Spinbox(top, from_=0, to=30, width=4, textvariable=self.band, command=self.band_changed)
         spin.pack(side='left')
         spin.bind('<FocusOut>', lambda _e: self.band_changed())
+        spin.bind('<Return>', lambda _e: self.band_changed())
         self.align_button = ttk.Button(top, text='위치 맞추기', style='Primary.TButton', command=self.start_align)
         self.align_button.pack(side='left', padx=(14, 0))
-        ttk.Button(top, text='저장한 결과 열기', command=self.choose_reopen).pack(side='right')
-        ttk.Button(top, text='결과 저장', command=self.choose_save).pack(side='right', padx=(0, 6))
+        opener = ttk.Button(top, text='저장한 결과 열기', command=self.choose_reopen)
+        opener.pack(side='right')
+        saver = ttk.Button(top, text='결과 저장', command=self.choose_save)
+        saver.pack(side='right', padx=(0, 6))
 
         body = ttk.Panedwindow(self.root, orient='horizontal')
         body.pack(fill='both', expand=True, padx=10, pady=(0, 6))
@@ -85,11 +95,12 @@ class CompareApp:
             ttk.Radiobutton(bar, text=m + ' 보기', value=m, variable=self.mode, command=self.show).pack(side='left', padx=(0, 8))
         self.points_button = ttk.Button(bar, text='기준점 찍기', command=self.start_points)
         self.points_button.pack(side='right')
+        self.locked = (normal, defect, spin, self.align_button, opener, saver, self.points_button)   # 맞추는 동안 잠근다
         self.cancel_button = ttk.Button(bar, text='취소', command=self.cancel_points)
         self.finish_button = ttk.Button(bar, text='찍은 점으로 맞추기', command=self.finish_points, state='disabled')
         self.view = tk.Canvas(right, bg='#20242a', highlightthickness=0, width=760, height=520)
         self.view.pack(fill='both', expand=True, pady=(6, 0))
-        self.view.bind('<Configure>', lambda _e: self.show())
+        self.view.bind('<Configure>', lambda _e: self.show(check=False))
         self.view.bind('<Button-1>', self.clicked)
         self.status = ttk.Label(right, textvariable=self.status_text, wraplength=740, justify='left')
         self.status.pack(fill='x', pady=(6, 0))
@@ -102,14 +113,18 @@ class CompareApp:
         chosen = self.current_index()
         self.tree.delete(*self.tree.get_children())
         for i, photo in enumerate(self.work.items):
-            r = photo.result
-            status = r.status if r else ('다시 맞춤' if photo.note else '')
-            self.tree.insert('', 'end', iid=str(i), values=(photo.kind, photo.path.name, status), tags=(r.status,) if r else ())
+            self.tree.insert('', 'end', iid=str(i), **self._row(photo))
         base = self.work.base
         self.progress_text.set(f'기준 정상: {base.path.name}' if base else '기준 정상 사진이 없습니다.')
         if chosen is not None and chosen < len(self.work.items):
             self.tree.selection_set(str(chosen))
         self.show()
+
+    @staticmethod
+    def _row(photo):
+        r = photo.result
+        status = r.status if r else ('다시 맞춤' if photo.note else '')
+        return {'values': (photo.kind, photo.path.name, status), 'tags': (r.status,) if r else ()}
 
     def current_index(self):
         sel = self.tree.selection()
@@ -137,52 +152,87 @@ class CompareApp:
         return added
 
     def band_changed(self):
-        """정보 띠를 바꾸면 비교할 곳이 달라지므로 맞춘 결과를 지운다."""
+        """화면의 정보 띠를 작업에 옮긴다.  바뀌면 맞춘 결과를 지우고 True.  맞추는 동안에는 쓰고 있는 값으로 되돌린다."""
+        if self.busy():
+            self.band.set(self.work.band_percent)
+            return False
         try:
             value = max(0, min(30, int(self.band.get())))
         except (tk.TclError, ValueError):
             value = 0
         self.band.set(value)
-        if value != self.work.band_percent and not self.busy():
-            self.work.band_percent = value
-            for photo in self.work.items:
-                photo.result, photo.points = None, None
-            self.refresh()
-            self.status_text.set('정보 띠를 바꿨습니다. [위치 맞추기]를 다시 누르세요.')
+        if not self.work.set_band(value):
+            return False
+        self.refresh()
+        self.status_text.set('정보 띠를 바꿨습니다. [위치 맞추기]를 다시 누르세요.')
+        return True
 
     # 위치 맞춤 (화면이 멈추지 않게 따로 돈다) ---------------------------------
     def busy(self):
-        return bool(self.thread and self.thread.is_alive()) or not self.jobs.empty()
+        return self.thread is not None
 
     def _run(self, job, done):
-        """job을 따로 돌리고, 끝나면 done(글 또는 글을 돌려주는 함수)을 아래에 적는다."""
+        """job(시작할 때의 사진·설정)을 따로 계산하고, 결과는 화면 쪽에서 대조한 뒤 남긴다.  끝나면 done()을 아래에 적는다."""
+        if self.busy():
+            return
+
         def work():
             try:
-                job()
-                self.jobs.put(('done', done() if callable(done) else done))
+                for outcome in job.run():
+                    self.jobs.put(('result', outcome))
+                    if self.stop.is_set():
+                        break
+                self.jobs.put(('done', None))
             except Exception as e:                                            # 화면에 알리고 계속 쓸 수 있게
                 self.jobs.put(('error', str(e)))
+        self.done, self.count, self.total = done, 0, len(job.todo)
         self.thread = threading.Thread(target=work, daemon=True)
+        for widget in self.locked:
+            widget.state(['disabled'])
         self.thread.start()
-        self.align_button.state(['disabled'])
-        self.root.after(50, self._poll)
+        self.poll = self.root.after(50, self._poll)
 
     def _poll(self):
-        while not self.jobs.empty():
-            what, text = self.jobs.get()
-            if what == 'step':
-                self.progress_text.set(text)
+        self.poll = None
+        ended = None
+        while ended is None and not self.jobs.empty():
+            what, value = self.jobs.get()
+            if what == 'result':
+                self.count += 1
+                self.work.commit(value)
                 self.refresh()
-            elif what == 'error':
-                self.align_button.state(['!disabled'])
-                self.refresh()
-                messagebox.showerror(TITLE, text, parent=self.root)
+                self.progress_text.set(f'맞추는 중 {self.count}/{self.total}: {value.photo.path.name}')
             else:
-                self.align_button.state(['!disabled'])
-                self.progress_text.set(text)
-                self.refresh()
+                ended = what, value
+        if ended is None:
+            self.poll = self.root.after(50, self._poll)
+            return
+        self.thread.join()
+        self.thread = None
+        for widget in self.locked:
+            widget.state(['!disabled'])
+        self.refresh()
+        if ended[0] == 'error':
+            messagebox.showerror(TITLE, ended[1], parent=self.root)
+        else:
+            self.progress_text.set(self.done())
+
+    def _quiet(self):
+        """예약해 둔 일을 모두 거둔다."""
+        self.stop.set()
+        for waiting in (self.poll, self.blink):
+            if waiting:
+                self.root.after_cancel(waiting)
+        self.poll = self.blink = None
+
+    def close(self):
+        """맞추는 중이면 창을 먼저 감추고, 계산하던 한 장이 끝난 뒤 닫는다."""
+        self._quiet()
         if self.thread and self.thread.is_alive():
-            self.root.after(50, self._poll)
+            self.root.withdraw()
+            self.poll = self.root.after(50, self.close)
+            return
+        self.root.destroy()
 
     def start_align(self):
         if self.busy():
@@ -190,36 +240,49 @@ class CompareApp:
         if self.work.base is None or not self.work.items:
             self.status_text.set('정상 사진과 불량 사진을 먼저 고르세요.')
             return
+        if self.picks is not None:
+            self.cancel_points()
+        self.band_changed()                                                   # 적어 놓고 아직 반영하지 않은 값도 쓴다
         started = time.time()
-
-        def step(n, total, photo):
-            self.jobs.put(('step', f'맞추는 중 {n}/{total}: {photo.path.name}'))
 
         def done_text():
             counts = [p.result.status for p in self.work.items if p.result]
-            return f'맞춤 끝 ({time.time() - started:.0f}초): ' + ' · '.join(f'{s} {counts.count(s)}' for s in (OK, CHECK, FAIL))
-        self._run(lambda: self.work.align_all(step), done_text)
+            again = sum(p.result is None for p in self.work.items)
+            return (f'맞춤 끝 ({time.time() - started:.0f}초): ' + ' · '.join(f'{s} {counts.count(s)}' for s in (OK, CHECK, FAIL))
+                    + (f' · 다시 맞춤 {again}' if again else ''))
+        self._run(self.work.begin(), done_text)
 
     # 보기 -----------------------------------------------------------------
     def selected_changed(self):
-        if self.picks is not None:
+        if self.picks is not None and self.current() is not self.picking:
             self.cancel_points()
         self.show()
 
-    def show(self):
+    def show(self, check=True):
+        """고른 사진을 그린다.  check: 실제 파일과 대조해, 맞춘 뒤 바뀐 사진이면 옛 결과를 먼저 버린다."""
         if self.blink:
             self.root.after_cancel(self.blink)
             self.blink = None
         photo = self.current()
+        if check and self.work.recheck([photo] if photo else []):
+            for i, item in enumerate(self.work.items):
+                self.tree.item(str(i), **self._row(item))
+            if self.picks is not None:                                        # 바뀐 사진에 찍던 점은 쓸 수 없다
+                self.cancel_points()
+                return
         if photo is None:
-            self._draw(self.work.image(self.work.base) if self.work.base and not self.busy() else None)
+            try:
+                self._draw(self.work.image(self.work.base) if self.work.base and not self.busy() else None)
+            except (OSError, ValueError) as e:
+                self._draw(None)
+                self.status_text.set(f'사진을 읽지 못했습니다: {e}')
             return
         self.status_text.set(session.verdict(photo))
         self.status.configure(foreground=COLORS.get(photo.result.status if photo.result else '', '#333333'))
-        if self.picks is not None:
-            self._draw_picking()
-            return
         try:
+            if self.picks is not None:
+                self._draw_picking()
+                return
             a, b = self.work.image(self.work.base), self.work.image(photo)
         except (OSError, ValueError) as e:
             self._draw(None)
@@ -265,7 +328,8 @@ class CompareApp:
         if self.current() is None or self.work.base is None or self.busy():
             self.status_text.set('목록에서 맞출 사진을 먼저 고르세요.')
             return
-        self.picks = ([], [])
+        self.band_changed()
+        self.picks, self.picking = ([], []), self.current()
         self.points_button.pack_forget()
         self.finish_button.pack(side='right')
         self.cancel_button.pack(side='right', padx=(0, 6))
@@ -311,7 +375,7 @@ class CompareApp:
         self.show()
 
     def cancel_points(self):
-        self.picks = None
+        self.picks = self.picking = None
         self.finish_button.pack_forget()
         self.cancel_button.pack_forget()
         self.points_button.pack(side='right')
@@ -321,13 +385,15 @@ class CompareApp:
         if not self.picks or len(self.picks[0]) != len(self.picks[1]) or len(self.picks[1]) < 2:
             return
         photo, points = self.current(), (list(self.picks[0]), list(self.picks[1]))
+        self.band_changed()
+        job = self.work.begin(photo, points)                                   # 점을 찍을 때 보던 사진 버전에 묶는다
         self.cancel_points()
         try:
             session.from_points_check(points)
         except ValueError as e:
             messagebox.showwarning(TITLE, str(e), parent=self.root)
             return
-        self._run(lambda: self.work.align_one(photo, points=points), '찍은 점으로 맞췄습니다.')
+        self._run(job, lambda: '찍은 점으로 맞췄습니다.' if photo.result else '맞추지 못했습니다. 다시 맞춰 주세요.')
 
     # 저장·다시 열기 ---------------------------------------------------------
     def choose_save(self):
@@ -342,9 +408,15 @@ class CompareApp:
                 messagebox.showinfo(TITLE, f'저장했습니다.\n{out}', parent=self.root)
 
     def save_to(self, out):
+        if self.busy():
+            return None
+        if self.band_changed():
+            messagebox.showwarning(TITLE, '정보 띠가 바뀌어 저장하지 않았습니다. 다시 맞춘 뒤 저장해 주세요.', parent=self.root)
+            return None
         try:
             return self.work.save(out)
         except (OSError, ValueError) as e:
+            self.refresh()
             messagebox.showerror(TITLE, str(e), parent=self.root)
             return None
 
@@ -357,6 +429,8 @@ class CompareApp:
             self.reopen(path)
 
     def reopen(self, path):
+        if self.busy():
+            return False
         try:
             work = session.Session.reopen(path)
         except (OSError, ValueError, KeyError) as e:
